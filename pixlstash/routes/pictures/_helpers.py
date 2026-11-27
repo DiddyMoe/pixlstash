@@ -24,6 +24,7 @@ from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sqlite_ints import parse_sqlite_int
 
 
 logger = get_logger(__name__)
@@ -66,7 +67,10 @@ def _face_cluster_ids(
         return None
     server.auth.require_unscoped_owner(request)
     if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
+        try:
+            character_id = parse_sqlite_int(character_id)
+        except ValueError:
+            character_id = None  # "²", or no id SQLite can store: the 422 below
     if not isinstance(character_id, int):
         raise HTTPException(
             status_code=422, detail="face_cluster needs one person's character_id"

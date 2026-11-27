@@ -958,6 +958,12 @@ def test_id_past_sqlite_range_answers_422(env, method, path, body, value):
         ("PUT", "/picture_sets/{set}/members", {"picture_ids": [2**63]}, 400),
         ("GET", "/pictures?character_id=UNASSIGNED&id={v}", None, 200),
         ("GET", "/pictures/count?character_id=UNASSIGNED&id={v}", None, 200),
+        (
+            "GET",
+            "/pictures/search?query=x&set_id={set}&character_id={v}&face_cluster=1",
+            None,
+            422,
+        ),
     ],
     ids=[
         "set",
@@ -981,6 +987,7 @@ def test_id_past_sqlite_range_answers_422(env, method, path, body, value):
         "set-members-replace",
         "unassigned",
         "unassigned-count",
+        "face-cluster",
     ],
 )
 def test_parsed_id_past_sqlite_range_is_not_a_500(env, method, path, body, status):

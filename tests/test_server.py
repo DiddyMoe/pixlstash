@@ -1387,6 +1387,69 @@ def test_unassigned_project_filter_with_id_returns_matching_picture(client):
     assert pic_assigned not in {item.get("id") for item in resp_assigned.json()}
 
 
+@pytest.mark.parametrize("bad_id", ["²", "1" * 4301], ids=["superscript", "long"])
+def test_an_id_that_is_not_a_picture_id_narrows_every_view_to_nothing(
+    server, client, bad_id
+):
+    """``str.isdigit`` passes ``"²"`` and a digit run past int()'s 4,300-digit
+    limit, and int() refuses both: every branch that narrows the view by ``id``
+    drops such an id rather than answering 500."""
+    picture = upload_pictures_and_wait(
+        client, [("file", ("bad-id.png", random_images[0], "image/png"))]
+    )["results"][0]["picture_id"]
+    character_id = client.post("/characters", json={"name": "Bad Id"}).json()[
+        "character"
+    ]["id"]
+
+    def create_face(session):
+        session.add(
+            Face(
+                picture_id=picture,
+                frame_index=0,
+                face_index=0,
+                character_id=character_id,
+                bbox=[0, 0, 16, 16],
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(create_face)
+    set_id = client.post("/picture_sets", json={"name": "Bad Id"}).json()[
+        "picture_set"
+    ]["id"]
+    assert client.post(f"/picture_sets/{set_id}/members/{picture}").status_code == 200
+    token = client.post(
+        "/users/me/token",
+        json={
+            "description": "bad id",
+            "scope": "READ",
+            "resource_type": "picture_set",
+            "resource_id": set_id,
+        },
+    ).json()["token"]
+
+    views = [
+        ("/pictures", {"set_id": set_id}),
+        ("/pictures", {"character_id": character_id}),
+        ("/pictures", {"character_ids": character_id}),
+        ("/pictures", {"project_id": "UNASSIGNED"}),
+        ("/pictures", {"character_id": "UNASSIGNED"}),
+        ("/pictures/count", {"character_id": "UNASSIGNED"}),
+        ("/pictures", {"shared_only": "true"}),
+    ]
+    for path, params in views:
+        resp = client.get(path, params={**params, "id": bad_id})
+        assert resp.status_code == 200, (params, resp.text)
+        assert resp.json() in ([], {"count": 0}), params
+    scoped = TestClient(server.api).get(
+        "/pictures",
+        params={"id": bad_id},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json() == []
+
+
 def test_stack_query_respects_project_filter(server, client):
     """Stack endpoint should honor project_id filters when building candidates."""
     imports = [

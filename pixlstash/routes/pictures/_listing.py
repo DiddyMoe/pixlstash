@@ -66,6 +66,19 @@ from ._helpers import (
 logger = get_logger(__name__)
 
 
+def _picture_id(value) -> int | None:
+    """*value* as a picture id, or None, which matches no picture.
+
+    ``isdigit`` alone passes "²" and digit runs that ``int`` refuses.
+    """
+    if not str(value).isdigit():
+        return None
+    try:
+        return parse_sqlite_int(value)
+    except ValueError:
+        return None
+
+
 class GridPicture(BaseModel):
     """A single picture row as returned by the grid listing endpoints.
 
@@ -906,7 +919,7 @@ def select_pictures_for_listing(
             # narrowing.
             if existing_ids is not None:
                 query_params["id"] = [
-                    i for i in existing_ids if int(i) in shared_id_set
+                    i for i in existing_ids if _picture_id(i) in shared_id_set
                 ]
             else:
                 query_params["id"] = [str(i) for i in shared_id_set]
@@ -1219,9 +1232,7 @@ def select_pictures_for_listing(
             # already-empty scope intersection as unset.
             if requested is not None:
                 allowed = [
-                    str(i)
-                    for i in requested
-                    if str(i).isdigit() and int(i) in scope_allowed_ids
+                    str(i) for i in requested if _picture_id(i) in scope_allowed_ids
                 ]
             else:
                 allowed = [str(i) for i in scope_allowed_ids]
@@ -1278,9 +1289,9 @@ def select_pictures_for_listing(
                 unprocessable_ids=unprocessable_ids,
                 picture_ids=(
                     [
-                        int(i)
-                        for i in query_params["id"]
-                        if str(i).isdigit() and int(i) <= SQLITE_INT_MAX
+                        pid
+                        for pid in map(_picture_id, query_params["id"])
+                        if pid is not None
                     ]
                     if query_params.get("id")
                     else None
@@ -1326,11 +1337,7 @@ def select_pictures_for_listing(
             tag_state=tag_state,
             unprocessable_ids=unprocessable_ids,
             picture_ids=(
-                [
-                    int(i)
-                    for i in query_params["id"]
-                    if str(i).isdigit() and int(i) <= SQLITE_INT_MAX
-                ]
+                [pid for pid in map(_picture_id, query_params["id"]) if pid is not None]
                 if query_params.get("id")
                 else None
             ),
@@ -1409,7 +1416,7 @@ def select_pictures_for_listing(
                 # two directly with mismatched types silently yields an empty
                 # set every time, which is why a scoped token's ?split= query
                 # came back empty instead of narrowed. Normalize to int first.
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                existing_id_set = {_picture_id(i) for i in existing_ids}
                 query_params["id"] = list(existing_id_set & set_candidate_ids)
             else:
                 query_params["id"] = list(set_candidate_ids)
@@ -1477,7 +1484,7 @@ def select_pictures_for_listing(
             # intersection as unset and hand back every picture for this
             # character, discarding the scope narrowing.
             if existing_ids is not None:
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                existing_id_set = {_picture_id(i) for i in existing_ids}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1570,7 +1577,7 @@ def select_pictures_for_listing(
             # "nothing matches this token's scope" result), which is falsy
             # but distinct from "no id filter was ever set" (None).
             if existing_ids is not None:
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                existing_id_set = {_picture_id(i) for i in existing_ids}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1612,7 +1619,7 @@ def select_pictures_for_listing(
                     # set every time, so `?id=5&project_id=UNASSIGNED` returned
                     # nothing instead of the matching picture. Normalize to int
                     # first, mirroring the set_filter_ids / character branches.
-                    existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                    existing_id_set = {_picture_id(i) for i in existing_ids}
                     query_params["id"] = list(existing_id_set & set(project_pic_ids))
                 else:
                     query_params["id"] = project_pic_ids
