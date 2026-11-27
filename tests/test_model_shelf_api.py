@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from send2trash import TrashPermissionError
@@ -5967,6 +5968,57 @@ def test_a_symlinked_sample_file_is_refused_too(tmp_path):
         sample_path_within(str(run_dir), "innocent.png")
 
 
+def _swap_at_open(monkeypatch, swap):
+    """Run *swap* once, after the route's checks and before the file is opened.
+
+    Returns the paths the response opened, so a test can prove the swap ran.
+    """
+    opened = []
+    open_file = anyio.open_file
+
+    async def swap_then_open(path, *args, **kwargs):
+        if not opened:
+            swap()
+        opened.append(path)
+        return await open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(anyio, "open_file", swap_then_open)
+    return opened
+
+
+def _body_unless_refused(get):
+    """The bytes a request receives, or none when the response is aborted."""
+    try:
+        return get().content
+    except OSError as exc:
+        assert "changed after it was checked" in str(exc), exc
+        return b""
+
+
+def test_a_sample_swapped_for_a_link_after_the_check_is_not_sent(
+    shelf_env, import_folders, tmp_path, monkeypatch
+):
+    """The samples directory is the trainer's to write, so a sample can become a
+    link out of the root between the containment check and the open."""
+    samples = import_folders.run_dir / "samples"
+    samples.mkdir(exist_ok=True)
+    sample = samples / "sample_000000500_0.png"
+    sample.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    secret = tmp_path / "private.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\n" + b"s" * 32)
+
+    def swap():
+        sample.unlink()
+        sample.symlink_to(secret)
+
+    opened = _swap_at_open(monkeypatch, swap)
+    body = _body_unless_refused(
+        lambda: _sample(shelf_env, import_folders, "Clementine", sample.name)
+    )
+    assert opened, "the response never opened the sample"
+    assert body != secret.read_bytes()
+
+
 def test_a_video_models_clip_preview_is_served_as_mp4(shelf_env, import_folders):
     """A video model's previews are MP4 clips; refusing them left a motion
     run's board with nothing on it."""
@@ -6146,6 +6198,31 @@ def test_the_sample_routes_serve_previews_and_not_the_owners_own_pictures(
     served = shelf_env.owner.get(f"{API}/models/{model_id}/samples/holiday-photo.jpg")
     assert served.status_code == 400, served.text
     assert b"private" not in served.content
+
+
+def test_a_model_sample_swapped_for_a_link_after_the_check_is_not_sent(
+    shelf_env, real_files, tmp_path, monkeypatch
+):
+    """The model route's twin of the run route's swap: a preview made a link out
+    of the model folder between the containment check and the open."""
+    model_id = shelf_env.model_ids["alice.safetensors"]
+    directory = real_files / "alice_samples"
+    directory.mkdir()
+    sample = directory / "1712345678901__000000500_0.jpg"
+    sample.write_bytes(b"\xff\xd8\xff" + b"\x00" * 16)
+    secret = tmp_path / "private.jpg"
+    secret.write_bytes(b"\xff\xd8\xff" + b"s" * 16)
+
+    def swap():
+        sample.unlink()
+        sample.symlink_to(secret)
+
+    opened = _swap_at_open(monkeypatch, swap)
+    body = _body_unless_refused(
+        lambda: shelf_env.owner.get(f"{API}/models/{model_id}/samples/{sample.name}")
+    )
+    assert opened, "the response never opened the sample"
+    assert body != secret.read_bytes()
 
 
 def test_an_unknown_model_id_is_a_404_on_both_sample_routes(shelf_env):
@@ -9743,6 +9820,71 @@ def test_a_model_linked_into_a_restricted_system_directory_is_not_served(
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 409, r.text
     assert r.content != real.read_bytes()
+
+
+def _restricted_secret(tmp_path, monkeypatch, size):
+    """A file in a directory the blocklist refuses, standing in for ``/etc``."""
+    system = tmp_path / "system"
+    system.mkdir()
+    secret = system / "secret.safetensors"
+    secret.write_bytes(b"s" * size)
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(system)}),
+    )
+    return secret
+
+
+def test_a_link_repointed_after_the_check_does_not_change_what_is_served(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The link passes the blocklist and is then repointed into a restricted
+    directory before the open. The file the check resolved is what is sent."""
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real = elsewhere / "real.safetensors"
+    write_adapter(real)
+    link = folder / "alice.safetensors"
+    os.symlink(real, link)
+    _seeded_folder_at(shelf_env.server, str(folder))
+    secret = _restricted_secret(tmp_path, monkeypatch, real.stat().st_size)
+
+    def repoint():
+        link.unlink()
+        os.symlink(secret, link)
+
+    opened = _swap_at_open(monkeypatch, repoint)
+    r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    assert opened, "the response never opened the file"
+    assert r.status_code == 200, r.text
+    assert r.content == real.read_bytes()
+
+
+def test_a_model_swapped_for_a_link_after_the_check_is_not_sent(
+    shelf_env, tmp_path, monkeypatch
+):
+    """A plain file resolves to itself, inside the folder, so whoever can write
+    there can replace it with a link between the check and the open."""
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    model = folder / "alice.safetensors"
+    write_adapter(model)
+    _seeded_folder_at(shelf_env.server, str(folder))
+    secret = _restricted_secret(tmp_path, monkeypatch, model.stat().st_size)
+
+    def swap():
+        model.unlink()
+        os.symlink(secret, model)
+
+    opened = _swap_at_open(monkeypatch, swap)
+    body = _body_unless_refused(
+        lambda: shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    )
+    assert opened, "the response never opened the file"
+    assert body != secret.read_bytes()
 
 
 # ---- authorization: this route is on the §16.3 locality tier ---------------

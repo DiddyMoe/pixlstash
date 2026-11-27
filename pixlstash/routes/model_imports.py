@@ -53,6 +53,7 @@ from send2trash import TrashPermissionError, send2trash
 
 from pixlstash.hub.training_runs import busy_runs
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import CheckedFileResponse, regular_file_stat
 from pixlstash.services.model_folder_scanner import STATE_PRESENT
 from pixlstash.services.model_mover import SHELF_IO_LOCK, MoveRefused, samples_relpath
 from pixlstash.services.run_importer import RunImporter
@@ -617,9 +618,12 @@ def create_router(server) -> APIRouter:
                 os.path.splitext(sample_path)[1],
             )
             raise HTTPException(status_code=400, detail="No such sample.")
-        if not os.path.isfile(sample_path):
+        checked = regular_file_stat(sample_path)
+        if checked is None:
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(sample_path, media_type=media_type)
+        return CheckedFileResponse(
+            sample_path, stat_result=checked, media_type=media_type
+        )
 
     def _samples_location(model_id: int) -> Optional[dict]:
         """The first present copy of a model whose samples directory is there.
@@ -753,9 +757,12 @@ def create_router(server) -> APIRouter:
                 sample_path,
             )
             raise HTTPException(status_code=400, detail="No such sample.")
-        if not os.path.isfile(sample_path):
+        checked = regular_file_stat(sample_path)
+        if checked is None:
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(sample_path, media_type=media_type)
+        return CheckedFileResponse(
+            sample_path, stat_result=checked, media_type=media_type
+        )
 
     @router.post(
         "/model-imports",

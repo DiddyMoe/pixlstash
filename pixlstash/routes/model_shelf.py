@@ -101,6 +101,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import CheckedFileResponse, regular_file_stat
 from pixlstash.services.comfyui_service import probe_comfyui
 from pixlstash.services.model_kind_suggestions import (
     REFILEABLE_KINDS,
@@ -189,7 +190,7 @@ from pixlstash.utils.known_base_models import (
     tile_canonical,
 )
 from pixlstash.utils.model_utils import canonical_quant, derive_model_name
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.utils.sqlite_ints import SqliteInt
 
@@ -2017,8 +2018,15 @@ class CheckpointListResponse(BaseModel):
     )
 
 
-def _present_copy(locations: list[dict]) -> Optional[str]:
-    """The path of a readable copy, or ``None`` when there is none.
+def _present_copy(
+    locations: list[dict],
+) -> Optional[tuple[str, str, os.stat_result]]:
+    """A readable copy as ``(path, resolved, checked)``, or ``None``.
+
+    *path* is the copy as the shelf records it, *resolved* the file it leads
+    to, and *checked* that file's :func:`regular_file_stat`. Serve *resolved*
+    with *checked* through ``CheckedFileResponse``: *path* opened again would
+    follow a link repointed since this check.
 
     ``present`` only. ``missing`` says the scan looked and the file was gone,
     ``unreachable`` says its drive is unplugged, and a forgotten folder leaves
@@ -2049,12 +2057,14 @@ def _present_copy(locations: list[dict]) -> Optional[str]:
                 folder,
             )
             continue
-        restricted = validate_reference_folder_path(path)
+        resolved = real_path(path)
+        restricted = validate_reference_folder_path(resolved)
         if restricted:
             logger.error("Refusing to serve %s: %s", path, restricted)
             continue
-        if os.path.isfile(path):
-            return path
+        checked = regular_file_stat(resolved)
+        if checked is not None:
+            return path, resolved, checked
         logger.warning(
             "The shelf records a present copy at %s but there is no file "
             "there; the folder's next scan corrects the row.",
@@ -2500,8 +2510,8 @@ def create_router(server) -> APIRouter:
             )
 
         model_id = int(row["id"])
-        path = _present_copy(fetch_locations(server.hub, model_id).get(model_id, []))
-        if path is None:
+        copy = _present_copy(fetch_locations(server.hub, model_id).get(model_id, []))
+        if copy is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -2509,12 +2519,14 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
+        path, resolved, checked = copy
         # `attachment`, and not because a browser is expected here. Nothing sets
         # X-Content-Type-Options on this app, so a served file is sniffable; a
         # disposition of `attachment` is what stops any of these bytes being
         # rendered as a document on our own origin.
-        return FileResponse(
-            path,
+        return CheckedFileResponse(
+            resolved,
+            stat_result=checked,
             media_type="application/octet-stream",
             filename=row["filename"] or os.path.basename(path),
         )
@@ -3585,8 +3597,8 @@ def create_router(server) -> APIRouter:
         ):
             raise HTTPException(status_code=404, detail="No such model.")
 
-        path = _present_copy(fetch_locations(server.hub, model_id).get(model_id, []))
-        if path is None:
+        copy = _present_copy(fetch_locations(server.hub, model_id).get(model_id, []))
+        if copy is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -3594,6 +3606,7 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
+        path = copy[0]
         if not open_in_file_manager(os.path.dirname(path)):
             # Named rather than swallowed: the usual cause is a headless or
             # containerised server, which has no file manager at all, and the

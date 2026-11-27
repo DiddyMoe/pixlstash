@@ -1,8 +1,13 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
 import json
+import os
+import stat
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -108,3 +113,37 @@ async def read_json_object(request: Request) -> dict:
             status_code=422, detail="The request body must be a JSON object."
         )
     return body
+
+
+def regular_file_stat(path: str) -> os.stat_result | None:
+    """The ``os.lstat`` of *path* when it is a regular file, else ``None``.
+
+    A link at *path* is not a regular file here; pass the resolved path.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
+
+
+class CheckedFileResponse(FileResponse):
+    """A ``FileResponse`` that sends only the file its ``stat_result`` describes.
+
+    The route checks a path, takes its :func:`regular_file_stat` and passes it
+    as ``stat_result``. The file is opened later, while the response is sent,
+    and whatever stands at the path by then is what would go out: a link put
+    there after the check leads anywhere. The opened handle is compared with
+    the check, and a mismatch ends the response before any byte of the file.
+    ``_open_file`` is Starlette's private opener, used on every send path
+    uvicorn takes; the tests that swap the file at the open fail if it is not.
+    """
+
+    @asynccontextmanager
+    async def _open_file(self) -> AsyncIterator:
+        async with super()._open_file() as file:
+            if not os.path.samestat(os.fstat(file.wrapped.fileno()), self.stat_result):
+                raise OSError(
+                    f"{self.path} changed after it was checked, so it was not sent."
+                )
+            yield file
