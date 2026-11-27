@@ -1360,8 +1360,8 @@ def test_watch_folder_imports_a_file_whose_sampled_hash_collides(
     assert (len(incoming) == len(existing)) is same_size
     monkeypatch.setattr(
         ImageUtils,
-        "calculate_hash_from_file_path",
-        staticmethod(lambda _path: "forced-watch-collision"),
+        "calculate_hash_from_file",
+        staticmethod(lambda _file, source_label=None: "forced-watch-collision"),
     )
     assert _staging_import(client, [("existing.bmp", existing)])["imported_count"] == 1
 
@@ -1414,16 +1414,14 @@ def test_watch_folder_reads_a_file_in_full_only_when_a_picture_shares_its_key(
         ]
         == 1
     )
-    real_full_hash = ImageUtils.calculate_full_hash_from_file_path
+    real_full_hash = ImageUtils.calculate_full_hash_from_file
     full_reads = []
 
-    def _spy(path):
-        full_reads.append(path)
-        return real_full_hash(path)
+    def _spy(file):
+        full_reads.append(file)
+        return real_full_hash(file)
 
-    monkeypatch.setattr(
-        ImageUtils, "calculate_full_hash_from_file_path", staticmethod(_spy)
-    )
+    monkeypatch.setattr(ImageUtils, "calculate_full_hash_from_file", staticmethod(_spy))
 
     result = _watch_folder_pass(srv, tmp_path, "fresh.bmp", _bmp_bytes((1, 1, 99)))
 

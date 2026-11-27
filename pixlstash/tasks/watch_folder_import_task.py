@@ -13,7 +13,7 @@ from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
 from pixlstash.utils.caption_file_utils import attach_sidecars, read_caption_text
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.links import is_link_or_missing
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
     session_tag_exclusions,
@@ -32,12 +32,13 @@ from pixlstash.tasks.base_task import BaseTask
 
 logger = get_logger(__name__)
 
-# Delete-after-import reaches the file through directory descriptors where the
-# platform has them: every folder from "/" down is opened with O_NOFOLLOW, so a
-# link anywhere on the path fails the walk instead of steering the unlink
-# elsewhere. Windows has no dir_fd; there each folder on the path is checked
-# for a link, a junction included, before the remove.
-_UNLINK_BY_DIR_FD = (
+# The reads and delete-after-import reach the file through directory
+# descriptors where the platform has them: each folder on the path is opened
+# with O_NOFOLLOW, so a link on it fails the walk instead of steering the open
+# or the unlink elsewhere. Windows has no dir_fd; there the reads check the
+# file they opened against the path resolved again, and the delete checks each
+# folder on the path for a link, a junction included, before the remove.
+_BY_DIR_FD = (
     os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
@@ -57,19 +58,20 @@ def _is_file_read(read: os.stat_result, now: os.stat_result) -> bool:
     )
 
 
-def _open_parent_by_dir_fd(path: str) -> tuple[int, str]:
-    """Open the folder holding absolute *path* without following any link.
+def _open_parent_by_dir_fd(path: str, top: str = os.sep) -> tuple[int, str]:
+    """Open the folder holding absolute *path* without following any link
+    below *top*, a folder above it.
 
     Returns its descriptor, which the caller closes, and *path*'s last name.
     O_NOFOLLOW checks only the last component of a path, so each folder is
-    opened in turn from "/"; one that is a link fails with ELOOP or ENOTDIR.
+    opened in turn from *top*; one that is a link fails with ELOOP or ENOTDIR.
     """
     parent, name = os.path.split(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in parent.split(os.sep):
-            if part:
+        for part in os.path.relpath(parent, top).split(os.sep):
+            if part != os.curdir:
                 next_fd = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = next_fd
@@ -91,7 +93,7 @@ def _delete_imported_source(file_path: str, read: os.stat_result) -> str | None:
         OSError: the path could not be walked, checked or removed.
     """
     path = os.path.abspath(file_path)
-    if _UNLINK_BY_DIR_FD:
+    if _BY_DIR_FD:
         fd, name = _open_parent_by_dir_fd(path)
         try:
             if not _is_file_read(read, os.stat(name, dir_fd=fd, follow_symlinks=False)):
@@ -116,28 +118,63 @@ def _delete_imported_source(file_path: str, read: os.stat_result) -> str | None:
     return None
 
 
-def _leads_outside(path: str, root: str) -> bool:
-    """Whether *path*, through any link on it, lies outside the folder *root*."""
+def _open_watched(path: str, root: str) -> int:
+    """Open *path*, found in the watch folder *root*, to read in binary.
+
+    Returns the descriptor, which the caller closes. The file opened is the
+    one checked: *path* must resolve, through any link on it, inside *root*,
+    and the open file must be a regular file. Below *root* the resolved path
+    is opened with no link followed, so a folder swapped for a link after the
+    check fails the open.
+
+    Raises:
+        ValueError: *path* leads outside *root*, or not to a regular file.
+        OSError: it could not be opened, or changed while it was opened.
+    """
+    real = resolve_path_within(root, path)
+    if _BY_DIR_FD:
+        dir_fd, name = _open_parent_by_dir_fd(real, real_path(root))
+        try:
+            # O_NONBLOCK: a named pipe opens without waiting for a writer, and
+            # is refused below.
+            fd = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+            )
+        finally:
+            os.close(dir_fd)
+    else:
+        fd = os.open(real, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     try:
-        resolve_path_within(root, path)
-    except ValueError:
-        return True
-    return False
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("it is not a regular file")
+        if not _BY_DIR_FD:
+            # The path, resolved again, must lead inside to the file opened.
+            # A junction swapped in for the open and out again before this
+            # check is refused; one swapped back in between this check's
+            # resolve and its stat is not ruled out.
+            now = os.stat(resolve_path_within(root, path))
+            if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+                raise OSError(f"{path} changed while it was opened")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _caption_reader(root: str):
-    """A caption reader for `attach_sidecars` that refuses a caption file
-    leading outside the watch folder *root*."""
+    """A caption reader for `attach_sidecars` that reads a caption file
+    through `_open_watched`, so never one leading outside the watch folder
+    *root*."""
 
     def read_text(path: str) -> str | None:
-        if _leads_outside(path, root):
-            logger.warning(
-                "Not reading caption file %s: it leads outside the watch folder %s",
-                path,
-                root,
+        try:
+            return read_caption_text(
+                path, opener=lambda name, _flags: _open_watched(name, root)
             )
+        except ValueError as exc:
+            logger.warning("Not reading caption file %s: %s", path, exc)
             return None
-        return read_caption_text(path)
 
     return read_text
 
@@ -198,27 +235,15 @@ class WatchFolderImportTask(BaseTask):
             if not file_path:
                 continue
             root = candidate["import_source_folder"]
-            # Checked by name: a link swapped in between this check and the
-            # reads below is not ruled out here.
-            if _leads_outside(file_path, root):
-                logger.warning(
-                    "Not importing watched file %s: it leads outside the watch "
-                    "folder %s",
-                    file_path,
-                    root,
-                )
+            try:
+                source = os.fdopen(_open_watched(file_path, root), "rb")
+            except ValueError as exc:
+                logger.warning("Not importing watched file %s: %s", file_path, exc)
                 self._processed_count += 1
                 continue
-
-            try:
-                # Taken before the reads, so a change while they run keeps
-                # the file from delete-after-import.
-                read_stat = os.lstat(file_path)
-                pixel_sha = ImageUtils.calculate_hash_from_file_path(file_path)
-                size_bytes = os.path.getsize(file_path)
-            except Exception as exc:
+            except OSError as exc:
                 logger.warning(
-                    "Failed to hash watched file %s: %s (will retry on next scan)",
+                    "Failed to open watched file %s: %s (will retry on next scan)",
                     file_path,
                     exc,
                 )
@@ -226,85 +251,103 @@ class WatchFolderImportTask(BaseTask):
                 self._processed_count += 1
                 continue
 
-            # The sampled hash only narrows the search: a file is skipped only
-            # when a picture has the same size and the same full content. A
-            # match in the Scrapheap is skipped too and left there, because a
-            # file kept in a watch folder is offered again after every restart
-            # and restoring it each time would undo the owner's cleanup.
-            candidates = self._db.run_task(
-                import_dedup_service.load_match_candidates_in_session,
-                [(pixel_sha, size_bytes)],
-            )
-            existing = None
-            if candidates:
+            with source:
                 try:
-                    full_sha = ImageUtils.calculate_full_hash_from_file_path(file_path)
+                    # Taken before the reads, so a change while they run keeps
+                    # the file from delete-after-import.
+                    read_stat = os.fstat(source.fileno())
+                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    size_bytes = read_stat.st_size
                 except Exception as exc:
                     logger.warning(
-                        "Failed to read watched file %s in full: %s "
-                        "(will retry on next scan)",
+                        "Failed to hash watched file %s: %s (will retry on next scan)",
                         file_path,
                         exc,
                     )
                     failed_paths.append(file_path)
                     self._processed_count += 1
                     continue
-                existing = import_dedup_service.confirmed_match(
-                    candidates,
-                    (pixel_sha, size_bytes, full_sha),
-                    self._db.image_root,
+
+                # The sampled hash only narrows the search: a file is skipped only
+                # when a picture has the same size and the same full content. A
+                # match in the Scrapheap is skipped too and left there, because a
+                # file kept in a watch folder is offered again after every restart
+                # and restoring it each time would undo the owner's cleanup.
+                candidates = self._db.run_task(
+                    import_dedup_service.load_match_candidates_in_session,
+                    [(pixel_sha, size_bytes)],
                 )
-            if existing is not None:
-                logger.debug(
-                    "Already have picture %d with the content of %s, skipping",
-                    existing.id,
-                    file_path,
-                )
-                self._processed_count += 1
-                continue
+                existing = None
+                if candidates:
+                    try:
+                        full_sha = ImageUtils.calculate_full_hash_from_file(source)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to read watched file %s in full: %s "
+                            "(will retry on next scan)",
+                            file_path,
+                            exc,
+                        )
+                        failed_paths.append(file_path)
+                        self._processed_count += 1
+                        continue
+                    existing = import_dedup_service.confirmed_match(
+                        candidates,
+                        (pixel_sha, size_bytes, full_sha),
+                        self._db.image_root,
+                    )
+                if existing is not None:
+                    logger.debug(
+                        "Already have picture %d with the content of %s, skipping",
+                        existing.id,
+                        file_path,
+                    )
+                    self._processed_count += 1
+                    continue
 
-            try:
-                pic = ImageUtils.create_picture_from_file(
-                    image_root_path=self._db.image_root,
-                    source_file_path=file_path,
-                    pixel_sha=pixel_sha,
-                    # Placement on write (v1.11 Phase 4b). A watch folder knows
-                    # nothing about the picture's projects or people, so this is
-                    # the unfiled folder in a laid-out library and nothing at
-                    # all in one without a layout. The picture leaves the moment
-                    # something files it.
-                    subfolder=resolve_placement(self._db),
-                )
-                pic.imported_at = datetime.now(timezone.utc)
-                import_source_folder = candidate.get("import_source_folder")
-                if isinstance(import_source_folder, str) and import_source_folder:
-                    pic.import_source_folder = import_source_folder
+                try:
+                    pic = ImageUtils.create_picture_from_file(
+                        image_root_path=self._db.image_root,
+                        source_file_path=file_path,
+                        source_file=source,
+                        pixel_sha=pixel_sha,
+                        # Placement on write (v1.11 Phase 4b). A watch folder knows
+                        # nothing about the picture's projects or people, so this is
+                        # the unfiled folder in a laid-out library and nothing at
+                        # all in one without a layout. The picture leaves the moment
+                        # something files it.
+                        subfolder=resolve_placement(self._db),
+                    )
+                    pic.imported_at = datetime.now(timezone.utc)
+                    import_source_folder = candidate.get("import_source_folder")
+                    if isinstance(import_source_folder, str) and import_source_folder:
+                        pic.import_source_folder = import_source_folder
 
-                # Detect tags + description sidecars next to the source image.
-                # Import folders have no per-folder suffix config, so probe the
-                # known conventions; any tags are stashed on the row for the
-                # inserter below.
-                attach_sidecars(pic, file_path, read_text=_caption_reader(root))
+                    # Detect tags + description sidecars next to the source image.
+                    # Import folders have no per-folder suffix config, so probe the
+                    # known conventions; any tags are stashed on the row for the
+                    # inserter below.
+                    attach_sidecars(pic, file_path, read_text=_caption_reader(root))
 
-                new_pictures.append(pic)
+                    new_pictures.append(pic)
 
-                # A manual workflow's run tags its output's name (#1688).
-                pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
+                    # A manual workflow's run tags its output's name (#1688).
+                    pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
 
-                stack_id, source_id = parse_stack_tags_from_filename(file_path)
-                if stack_id or source_id:
-                    stack_assignments.append((pic, stack_id, source_id))
-                if bool(candidate.get("delete_after_import", False)):
-                    delete_paths.append((file_path, read_stat))
-            except Exception as exc:
-                logger.warning(
-                    "Failed to import watched file %s: %s (will retry on next scan)",
-                    file_path,
-                    exc,
-                )
-                failed_paths.append(file_path)
-            finally:
-                self._processed_count += 1
+                    stack_id, source_id = parse_stack_tags_from_filename(file_path)
+                    if stack_id or source_id:
+                        stack_assignments.append((pic, stack_id, source_id))
+                    if bool(candidate.get("delete_after_import", False)):
+                        delete_paths.append((file_path, read_stat))
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to import watched file %s: %s (will retry on next scan)",
+                        file_path,
+                        exc,
+                    )
+                    failed_paths.append(file_path)
+                finally:
+                    self._processed_count += 1
 
         changed = []
         imported_ids = []

@@ -17,8 +17,10 @@ from PIL import Image
 from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.services import import_dedup_service
 from pixlstash.tasks import missing_watch_folder_import_finder, watch_folder_import_task
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 API_PREFIX = "/api/v1"
 
@@ -360,7 +362,7 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
     could never become a candidate again. The fix has the task report the failed
     path back to the finder, which forgets it and re-discovers it on the next
     scan. We simulate the transient failure by making
-    ``ImageUtils.calculate_hash_from_file_path`` raise once for the target file,
+    ``ImageUtils.calculate_hash_from_file`` raise once for the target file,
     then succeed, and assert the file is eventually imported.
     """
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -392,23 +394,23 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         os.utime(target_dst, (old_ts, old_ts))
 
         target_normcase = os.path.normcase(os.path.abspath(target_dst))
-        real_calculate_hash = ImageUtils.calculate_hash_from_file_path
+        real_calculate_hash = ImageUtils.calculate_hash_from_file
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(file_path):
+        def flaky_calculate_hash(file, source_label=None):
             if (
                 not failed_once["done"]
-                and os.path.normcase(os.path.abspath(file_path)) == target_normcase
+                and os.path.normcase(os.path.abspath(source_label)) == target_normcase
             ):
                 failed_once["done"] = True
                 raise PermissionError(
-                    f"[Errno 13] Permission denied (simulated): {file_path}"
+                    f"[Errno 13] Permission denied (simulated): {source_label}"
                 )
-            return real_calculate_hash(file_path)
+            return real_calculate_hash(file, source_label)
 
         monkeypatch.setattr(
             ImageUtils,
-            "calculate_hash_from_file_path",
+            "calculate_hash_from_file",
             staticmethod(flaky_calculate_hash),
         )
 
@@ -1113,6 +1115,103 @@ def test_a_link_out_of_the_watch_folder_is_not_imported(watch_server, tmp_path, 
     result = _watch_pass(watch_server, paths, root)
 
     assert list(_imported(watch_server, result)) == ["in.png"]
+
+
+@pytest.mark.parametrize(
+    "swapped",
+    [
+        "before the open",
+        pytest.param(
+            "after the open",
+            marks=pytest.mark.skipif(
+                os.name == "nt",
+                reason="Windows will not rename a folder holding an open file",
+            ),
+        ),
+    ],
+)
+def test_a_folder_swapped_for_a_link_is_not_read_through(
+    watch_server, tmp_path, monkeypatch, swapped
+):
+    """The file checked inside the watch folder is the file read. A folder on
+    its path swapped for a link out of the watch folder after the check is not
+    read through, whether the swap comes before the file is opened or between
+    its reads. Wrong if the outside bytes, or the outside file's date (2001),
+    end up in the library."""
+    root = tmp_path / "watch"
+    inside = _write_picture(root / "sub" / "picture.png")
+    outside = _write_picture(tmp_path / "outside" / "picture.png")
+    os.utime(tmp_path / "outside" / "picture.png", (1e9, 1e9))
+    swaps = []
+
+    def swap_in_link(*args):
+        if not swaps:
+            swaps.append(swapped)
+            os.replace(root / "sub", tmp_path / "moved")
+            _link_folder(tmp_path / "outside", root / "sub")
+
+    def after(module, name):
+        real = getattr(module, name)
+
+        def wrapper(*args, **kwargs):
+            result = real(*args, **kwargs)
+            swap_in_link()
+            return result
+
+        monkeypatch.setattr(module, name, wrapper)
+
+    if swapped == "before the open":
+        after(watch_folder_import_task, "resolve_path_within")
+    else:
+        after(import_dedup_service, "load_match_candidates_in_session")
+
+    result = _watch_pass(watch_server, [root / "sub" / "picture.png"], root)
+
+    assert swaps == [swapped]
+    pictures = list(_imported(watch_server, result).values())
+    stored = []
+    for picture in pictures:
+        path = ImageUtils.resolve_picture_path(
+            watch_server.vault.image_root, picture.file_path
+        )
+        with open(path, "rb") as handle:
+            stored.append(handle.read())
+    assert outside not in stored
+    assert stored == ([] if swapped == "before the open" else [inside])
+    assert 2001 not in [picture.created_at.year for picture in pictures]
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows will not rename a folder holding an open file"
+)
+def test_a_caption_folder_swapped_for_a_link_is_not_read_through(
+    watch_server, tmp_path, monkeypatch
+):
+    """The caption file checked is the caption file read: its folder swapped
+    for a link out of the watch folder after the check is not read through.
+    Wrong if the outside text becomes the picture's tags."""
+    root = tmp_path / "watch"
+    _write_picture(root / "sub" / "picture.png")
+    (root / "sub" / "picture.txt").write_text("kept, tags")
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "picture.txt").write_text("private, words")
+    real_resolve = watch_folder_import_task.resolve_path_within
+
+    def resolve_then_swap(base_dir, path):
+        resolved = real_resolve(base_dir, path)
+        if path.endswith(".txt") and not (tmp_path / "moved").exists():
+            os.replace(root / "sub", tmp_path / "moved")
+            _link_folder(tmp_path / "outside", root / "sub")
+        return resolved
+
+    monkeypatch.setattr(
+        watch_folder_import_task, "resolve_path_within", resolve_then_swap
+    )
+
+    result = _watch_pass(watch_server, [root / "sub" / "picture.png"], root)
+
+    assert (tmp_path / "moved").exists()
+    assert _imported(watch_server, result)["picture.png"].tags_file is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a file link needs a privilege on Windows")

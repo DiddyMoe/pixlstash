@@ -331,14 +331,19 @@ def writeback_path(
         return None
 
 
-def read_caption_text(path: str) -> str | None:
+def read_caption_text(
+    path: str, opener: Callable[[str, int], int] | None = None
+) -> str | None:
     """The raw text of a caption file, or ``None`` when it could not be read.
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
-    caption from a read that failed.
+    caption from a read that failed. *opener* is `open`'s, for a caller that
+    must check the file it opens.
     """
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+        with open(
+            path, "r", encoding="utf-8-sig", errors="replace", opener=opener
+        ) as fh:
             return fh.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)

@@ -18,7 +18,7 @@ from fractions import Fraction
 import json
 
 from io import BytesIO
-from typing import Callable, Optional
+from typing import BinaryIO, Callable, Optional
 
 import numpy as np
 from PIL import ExifTags, Image, TiffImagePlugin
@@ -644,7 +644,7 @@ class ImageUtils:
     def extract_created_at_from_path(
         file_path: str,
         *,
-        mtime_source: Optional[str] = None,
+        mtime_source: Optional[str | int] = None,
         is_video: Optional[bool] = None,
     ) -> Optional[datetime]:
         """When a media file on disk was made, read from the file itself.
@@ -658,9 +658,10 @@ class ImageUtils:
 
         Args:
             file_path: The file to read the metadata from.
-            mtime_source: The file whose mtime is the fallback, when that is
-                not *file_path* - the original a working copy was made from,
-                whose mtime is the one that still means something.
+            mtime_source: The file, by path or open descriptor, whose mtime is
+                the fallback, when that is not *file_path* - the original a
+                working copy was made from, whose mtime is the one that still
+                means something.
             is_video: Whether the file is a video, when the caller has already
                 found that out from its content (an import's working copy may
                 have no extension). ``None`` decides by the extension.
@@ -682,7 +683,7 @@ class ImageUtils:
         if created_at is not None:
             return created_at
 
-        mtime_path = mtime_source or file_path
+        mtime_path = file_path if mtime_source is None else mtime_source
         try:
             return datetime.fromtimestamp(os.path.getmtime(mtime_path), tz=timezone.utc)
         except OSError as exc:
@@ -936,18 +937,24 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
+            return ImageUtils.calculate_hash_from_file(f, source_label=file_path)
 
-            def _read_chunk(offset, size):
-                f.seek(offset)
-                return f.read(size)
+    @staticmethod
+    def calculate_hash_from_file(
+        f: BinaryIO, source_label: Optional[str] = None
+    ) -> str:
+        """:meth:`calculate_hash_from_file_path` for a file open to read in binary."""
 
-            return ImageUtils._calculate_sha256_digest(
-                file_size=file_size,
-                read_chunk=_read_chunk,
-                source_label=file_path,
-            )
+        def _read_chunk(offset, size):
+            f.seek(offset)
+            return f.read(size)
+
+        return ImageUtils._calculate_sha256_digest(
+            file_size=os.fstat(f.fileno()).st_size,
+            read_chunk=_read_chunk,
+            source_label=source_label,
+        )
 
     @staticmethod
     def calculate_full_hash_from_file_path(file_path: str) -> str:
@@ -958,10 +965,17 @@ class ImageUtils:
         Import de-duplication calls this method only after ``(sampled hash,
         size)`` has selected a small candidate set.
         """
-        sha256 = hashlib.sha256()
         with open(file_path, "rb") as file_handle:
-            while chunk := file_handle.read(1024 * 1024):
-                sha256.update(chunk)
+            return ImageUtils.calculate_full_hash_from_file(file_handle)
+
+    @staticmethod
+    def calculate_full_hash_from_file(file_handle: BinaryIO) -> str:
+        """:meth:`calculate_full_hash_from_file_path` for a file open to read in
+        binary, read from its start."""
+        file_handle.seek(0)
+        sha256 = hashlib.sha256()
+        while chunk := file_handle.read(1024 * 1024):
+            sha256.update(chunk)
         return sha256.hexdigest()
 
     @staticmethod
@@ -1059,6 +1073,7 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         record_source_name: bool = True,
+        source_file: Optional[BinaryIO] = None,
     ) -> Picture:
         """Create a Picture from a file on disk, copying it into the library.
 
@@ -1080,15 +1095,33 @@ class ImageUtils:
                 the picture's ``original_file_name``. False for a file named
                 only for the fetch that brought it, such as a ComfyUI output:
                 that name is not the picture's own.
+            source_file: The source, already open to read in binary. The copy
+                and the mtime are then read from it, from its start, and
+                ``source_file_path`` only names it, so what the caller checked
+                about the file it opened holds for the bytes published.
         """
-        if not os.path.exists(source_file_path):
-            raise ValueError(f"Source file path does not exist: {source_file_path}")
+        if source_file is None:
+            if not os.path.exists(source_file_path):
+                raise ValueError(f"Source file path does not exist: {source_file_path}")
+
+            def write_part(part_path: str) -> None:
+                shutil.copyfile(source_file_path, part_path)
+
+            mtime_source: str | int = source_file_path
+        else:
+
+            def write_part(part_path: str) -> None:
+                source_file.seek(0)
+                with open(part_path, "wb") as part:
+                    shutil.copyfileobj(source_file, part)
+
+            mtime_source = source_file.fileno()
         return ImageUtils._publish_picture(
             image_root_path,
-            lambda part_path: shutil.copyfile(source_file_path, part_path),
+            write_part,
             source_label=source_file_path,
             part_suffix=os.path.splitext(source_file_path)[1].lower(),
-            mtime_source=source_file_path,
+            mtime_source=mtime_source,
             picture_uuid=picture_uuid,
             pixel_sha=pixel_sha,
             created_at=None,
@@ -1174,7 +1207,7 @@ class ImageUtils:
         *,
         source_label: str,
         part_suffix: str,
-        mtime_source: Optional[str],
+        mtime_source: Optional[str | int],
         picture_uuid: Optional[str],
         pixel_sha: Optional[str],
         created_at: Optional[datetime],
@@ -1202,8 +1235,9 @@ class ImageUtils:
             part_suffix: Extension (with its dot) for the in-progress file, so
                 OpenCV picks the demuxer for the video's own container. Empty
                 for content with no name, which OpenCV is handed as ``.mp4``.
-            mtime_source: The file whose mtime is the ``created_at`` fallback,
-                when that is not the in-progress file.
+            mtime_source: The file, by path or open descriptor, whose mtime is
+                the ``created_at`` fallback, when that is not the in-progress
+                file.
         """
         inferred_ext = ImageUtils._extension_of(picture_uuid)
         if output_dir:
