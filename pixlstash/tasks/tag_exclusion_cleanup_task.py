@@ -44,7 +44,6 @@ from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority, TaskSta
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_TAGS_SUFFIX,
     SIDECAR_TYPE_TAGS,
-    get_sidecar_mtime,
     write_sidecar,
     writeback_target,
 )
@@ -296,20 +295,11 @@ class TagExclusionCleanupTask(BaseTask):
                 SIDECAR_TYPE_TAGS,
                 plan["suffix"],
                 picture.tags_file,
+                picture.tags_file_mtime,
                 bool(plan["content"]),
             )
             if target is None:
                 continue
-            if target == picture.tags_file and picture.tags_file_mtime is not None:
-                on_disk = get_sidecar_mtime(target)
-                if on_disk is not None and on_disk != picture.tags_file_mtime:
-                    logger.info(
-                        "Not rewriting %s for picture %s: it changed on disk "
-                        "since it was read in; the folder scan imports it.",
-                        target,
-                        picture.id,
-                    )
-                    continue
             mtime = write_sidecar(target, plan["content"])
             if mtime is None:
                 failed.add(picture.id)
