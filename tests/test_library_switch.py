@@ -613,7 +613,7 @@ class TestFailingToSwitch:
         monkeypatch.setattr(
             comfyui_service,
             "_import_comfyui_outputs",
-            lambda *_args, **_kwargs: imported.append(True) or ([1], []),
+            lambda *_args, **_kwargs: imported.append(True) or ([1], [], []),
         )
         monkeypatch.setattr(
             comfyui_service,

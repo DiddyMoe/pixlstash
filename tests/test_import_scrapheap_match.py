@@ -827,7 +827,7 @@ def test_staging_and_comfy_batches_keep_sampled_collisions_distinct(
     fourth = tmp_path / "test-fourth.bmp"
     fourth.write_bytes(_bmp_bytes((90, 80, 70)))
     outputs = [(str(third), ".bmp"), (str(fourth), ".bmp")]
-    new_ids, duplicate_ids = _import_comfyui_outputs(srv, outputs)
+    new_ids, duplicate_ids, _restored = _import_comfyui_outputs(srv, outputs)
     assert len(new_ids) == 2
     assert duplicate_ids == []
 
@@ -846,7 +846,7 @@ def test_staging_and_comfy_batches_keep_sampled_collisions_distinct(
             published.add(handle.read())
     assert published == {third.read_bytes(), fourth.read_bytes()}
 
-    repeated_new, repeated_duplicates = _import_comfyui_outputs(srv, outputs)
+    repeated_new, repeated_duplicates, _restored = _import_comfyui_outputs(srv, outputs)
     assert repeated_new == []
     assert sorted(repeated_duplicates) == sorted(new_ids)
 
@@ -875,7 +875,7 @@ def test_comfy_batch_searches_its_hashes_and_leaves_the_scrapheap_out(
     )
 
     with key_list_plan(*plan):
-        new_ids, duplicate_ids = _import_comfyui_outputs(
+        new_ids, duplicate_ids, _restored = _import_comfyui_outputs(
             srv, outputs, restore_scrapheaped=False
         )
     assert duplicate_ids == [kept_id]
@@ -973,6 +973,37 @@ def test_a_generation_run_matching_a_scrapheaped_picture_brings_it_back_unless_h
         assert outcome["picture_ids"] == []
         assert _picture_ids(srv) == [heaped_id]
         assert _picture_ids(srv, deleted=False) == [heaped_id]
+
+
+def test_a_generation_run_that_brings_a_picture_back_says_so(owner_server, monkeypatch):
+    """Not that nothing was added: the picture is back in the grid."""
+    srv, client = owner_server
+    first, second, third, kept, new = (
+        _png_bytes((81, 82, n)) for n in (83, 84, 85, 86, 87)
+    )
+    ids, _duplicates, _ordered = _import_output_images(
+        srv, [(data, ".png") for data in (first, second, third, kept)]
+    )
+    for heaped_id in ids[:3]:
+        _scrapheap(client, heaped_id)
+    runs = (
+        {"test-first.png": first},
+        {"test-second.png": second, "test-kept.png": kept},
+        {"test-third.png": third, "test-new.png": new},
+    )
+
+    messages = [
+        _comfyui_run(srv, monkeypatch, served)(f"test-restore-{n}")["message"]
+        for n, served in enumerate(runs)
+    ]
+
+    back = "The run made a picture that was in the Scrapheap and brought it back."
+    assert messages == [
+        back,
+        f"{back} The run also made a picture this library already has, "
+        "not added again.",
+        back,
+    ]
 
 
 def test_restore_announces_exactly_the_pictures_it_restored(owner_server):
@@ -1414,7 +1445,7 @@ def test_generation_import_overlapping_a_staged_import_adds_one_picture(
     assert _row_count(srv) == 1
     staged_ids = results["first"]["imported_picture_ids"]
     assert len(staged_ids) == 1, results
-    assert results["second"] == ([], staged_ids), results
+    assert results["second"] == ([], staged_ids, []), results
 
 
 def _edit_of(srv, folder, data) -> None:

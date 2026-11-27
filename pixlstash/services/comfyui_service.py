@@ -1846,8 +1846,9 @@ def _import_comfyui_outputs(
     source_file_stem: str | None = None,
     on_output_failed: Callable[[int, Exception], None] | None = None,
     restore_scrapheaped: bool = True,
-) -> tuple[list[int], list[int]]:
-    """Import a run's fetched outputs; return ``(new ids, duplicate ids)``.
+) -> tuple[list[int], list[int], list[int]]:
+    """Import a run's fetched outputs; return ``(new ids, duplicate ids,
+    restored ids)``.
 
     *image_entries* are ``(path, extension)`` of files fetched for this run
     (``_download_comfyui_image``). Each is fingerprinted and copied into the
@@ -1856,8 +1857,9 @@ def _import_comfyui_outputs(
     under is not recorded as the picture's own.
 
     An entry matching a picture in the Scrapheap restores it, as an import of
-    the same bytes does, and counts as a duplicate. With *restore_scrapheaped*
-    off such an entry is imported new.
+    the same bytes does, and counts as a duplicate; the restored ids are also
+    returned on their own. With *restore_scrapheaped* off such an entry is
+    imported new.
 
     *on_output_failed* is called ``(index, exc)`` for an entry that cannot be
     published; that entry is left out and the rest are imported. Without it
@@ -1865,7 +1867,7 @@ def _import_comfyui_outputs(
     removed.
     """
     if not image_entries:
-        return [], []
+        return [], [], []
 
     fingerprints = [
         (
@@ -1884,6 +1886,7 @@ def _import_comfyui_outputs(
     existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root
     )
+    restored = set()
     if scrapheaped_map:
         restored = set(
             scrapheap_service.restore_pictures(
@@ -1986,7 +1989,7 @@ def _import_comfyui_outputs(
                 duplicate_ids.append(pic.id)
         else:
             seen_new.add(fingerprint)
-    return new_ids, duplicate_ids
+    return new_ids, duplicate_ids, sorted(restored)
 
 
 def _assign_outputs_to_stack_top(
@@ -2362,19 +2365,34 @@ def _held_before(server, picture_ids: list[int], started: datetime) -> list[int]
     return server.vault.db.run_immediate_read_task(read)
 
 
-def _duplicates_notice(added: int, duplicates: int) -> str:
+def _duplicates_notice(added: int, duplicates: int, restored: int) -> str:
     """What to say of a run whose output the library already had.
 
     Exact duplicates are not imported twice, so a run repeated on its own seed
-    ends with nothing to show for it and has to say why.
+    ends with nothing to show for it and has to say why. *restored* pictures
+    matched the Scrapheap and are back in the grid, which the notice says
+    instead of "nothing was added".
     """
-    made = "a picture" if duplicates == 1 else f"{duplicates} pictures"
-    if not added:
-        return (
-            f"The run made {made} this library already has, so nothing was "
-            "added. Change the seed or a setting to get a new one."
+    sentences = []
+    if restored:
+        sentences.append(
+            "The run made a picture that was in the Scrapheap and brought it back."
+            if restored == 1
+            else f"The run made {restored} pictures that were in the Scrapheap "
+            "and brought them back."
         )
-    return f"The run also made {made} this library already has, not added again."
+    if duplicates:
+        made = "a picture" if duplicates == 1 else f"{duplicates} pictures"
+        if added or restored:
+            sentences.append(
+                f"The run also made {made} this library already has, not added again."
+            )
+        else:
+            sentences.append(
+                f"The run made {made} this library already has, so nothing was "
+                "added. Change the seed or a setting to get a new one."
+            )
+    return " ".join(sentences)
 
 
 def _process_comfyui_outputs(
@@ -2701,9 +2719,10 @@ def _process_comfyui_outputs(
                 )
                 failed_outputs.append(exc)
 
-            # Already-existing re-imports (`duplicate_ids`) get no import event:
-            # they are already in the grid. The ending says so instead.
-            new_ids, duplicate_ids = _import_comfyui_outputs(
+            # Re-imports (`duplicate_ids`) get no import event: a live picture is
+            # already in the grid, and a restored one (`restored_ids`) gets
+            # `restore_pictures`' own `restored` event. The ending says so instead.
+            new_ids, duplicate_ids, restored_ids = _import_comfyui_outputs(
                 pinned_server,
                 entries,
                 output_dir=output_dir,
@@ -2809,7 +2828,12 @@ def _process_comfyui_outputs(
                     prompt_id,
                     exc,
                 )
-        notice = _duplicates_notice(len(new_ids), len(held)) if held else None
+        plain = [pid for pid in held if pid not in restored_ids]
+        notice = (
+            _duplicates_notice(len(new_ids), len(plain), len(restored_ids))
+            if plain or restored_ids
+            else None
+        )
         if failed_outputs:
             lost = (
                 "An output"

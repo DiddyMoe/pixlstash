@@ -1045,7 +1045,7 @@ class TestOutputProcessing:
         monkeypatch.setattr(
             comfyui_service,
             "_import_comfyui_outputs",
-            import_outputs or (lambda *a, **kw: (list(imported), list(duplicates))),
+            import_outputs or (lambda *a, **kw: (list(imported), list(duplicates), [])),
         )
         monkeypatch.setattr(
             comfyui_service, "_held_before", lambda srv, ids, started: list(ids)
@@ -1212,7 +1212,7 @@ class TestOutputProcessing:
             for path, ext in entries:
                 with open(path, "rb") as handle:
                     handed.append((os.path.dirname(path), handle.read(), ext))
-            return [40, 41], []
+            return [40, 41], [], []
 
         server, _calls = self._run(
             monkeypatch,
@@ -2185,7 +2185,7 @@ class TestTheEndingIsToldAndKept:
 
         monkeypatch.setattr(comfyui_service, "_download_comfyui_image", fetched)
         monkeypatch.setattr(
-            comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([], [7, 8])
+            comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([], [7, 8], [])
         )
         # 8 is this run's own file, imported first by a watched output folder.
         pictures = {
