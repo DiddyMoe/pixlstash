@@ -77,6 +77,17 @@ class CheckpointHashTask(BaseTask):
         merged = 0
         deferred: list[int] = []
         for checkpoint_id, path in self._checkpoints:
+            # Regular files only: opening a named pipe to read waits for a
+            # writer.
+            if not os.path.isfile(path):
+                logger.warning(
+                    "Not hashing checkpoint %s at %s: it is not a regular file. "
+                    "Leaving sha256 NULL and not retrying it this session.",
+                    checkpoint_id,
+                    path,
+                )
+                deferred.append(checkpoint_id)
+                continue
             try:
                 size = os.path.getsize(path)
                 digest = sha256_file(path)
