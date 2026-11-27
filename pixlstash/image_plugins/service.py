@@ -243,7 +243,15 @@ def _import_output_images(
     output_dirs: list[str | None] | None = None,
     reference_folder_ids: list[int | None] | None = None,
     source_file_names: list[str | None] | None = None,
+    on_output_failed: Callable[[int, Exception], None] | None = None,
 ) -> tuple[list[int], list[int], list[int]]:
+    """Import encoded outputs; return ``(new_ids, duplicate_ids, ordered_output_ids)``.
+
+    *on_output_failed* is called ``(index, exc)`` for an output that cannot be
+    published; that output is left out, of ``ordered_output_ids`` too, and the
+    rest are imported. Without it the error is raised, and the files of the
+    outputs published before it are removed.
+    """
     if not output_entries:
         return [], [], []
 
@@ -273,30 +281,6 @@ def _import_output_images(
         if fingerprint not in existing_map
     ]
 
-    new_pictures = []
-    for orig_idx, (img_bytes, ext), (sha, _size, _full) in new_entries:
-        out_dir = output_dirs[orig_idx] if output_dirs else None
-        ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
-        source_stem = source_file_names[orig_idx] if source_file_names else None
-        publish = functools.partial(
-            ImageUtils.create_picture_from_bytes,
-            image_root_path=server.vault.image_root,
-            image_bytes=img_bytes,
-            pixel_sha=sha,
-            output_dir=out_dir,
-            reference_folder_id=ref_id,
-            # Placement on write (v1.11 Phase 4b). `None` whenever
-            # ``out_dir`` is set - an edit written beside its original in a
-            # reference folder is already where the owner put it. Otherwise
-            # the unfiled folder, and the memberships this service copies
-            # from the source picture file it one debounce later.
-            subfolder=resolve_placement(server.vault.db, out_dir),
-        )
-        if out_dir and source_stem:
-            new_pictures.append(_publish_as_edit(out_dir, source_stem, ext, publish))
-        else:
-            new_pictures.append(publish(picture_uuid=f"{uuid.uuid4()}{ext}"))
-
     def persist(session: Session, published: import_dedup_service.PublishedPictures):
         if not new_pictures:
             return []
@@ -310,13 +294,47 @@ def _import_output_images(
             session.refresh(pic)
         return new_pictures
 
-    if new_pictures:
-        with import_dedup_service.PublishedPictures(
-            server.vault.image_root, "Plugin output import"
-        ) as published:
-            for pic in new_pictures:
-                published.add(pic)
+    new_pictures = []
+    failed: set[int] = set()
+    with import_dedup_service.PublishedPictures(
+        server.vault.image_root, "Plugin output import"
+    ) as published:
+        for orig_idx, (img_bytes, ext), (sha, _size, _full) in new_entries:
+            out_dir = output_dirs[orig_idx] if output_dirs else None
+            ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
+            source_stem = source_file_names[orig_idx] if source_file_names else None
+            publish = functools.partial(
+                ImageUtils.create_picture_from_bytes,
+                image_root_path=server.vault.image_root,
+                image_bytes=img_bytes,
+                pixel_sha=sha,
+                output_dir=out_dir,
+                reference_folder_id=ref_id,
+                # Placement on write (v1.11 Phase 4b). `None` whenever
+                # ``out_dir`` is set - an edit written beside its original in
+                # a reference folder is already where the owner put it.
+                # Otherwise the unfiled folder, and the memberships this
+                # service copies from the source picture file it one debounce
+                # later.
+                subfolder=resolve_placement(server.vault.db, out_dir),
+            )
+            try:
+                if out_dir and source_stem:
+                    picture = _publish_as_edit(out_dir, source_stem, ext, publish)
+                else:
+                    picture = publish(picture_uuid=f"{uuid.uuid4()}{ext}")
+            except Exception as exc:
+                if on_output_failed is None:
+                    raise
+                failed.add(orig_idx)
+                on_output_failed(orig_idx, exc)
+                continue
+            published.add(picture)
+            new_pictures.append(picture)
+        if new_pictures:
             new_pictures = server.vault.db.run_task(persist, published)
+
+    if new_pictures:
 
         def mark_imported(session: Session, ids: list[int]):
             now = datetime.now(timezone.utc)
@@ -339,13 +357,16 @@ def _import_output_images(
         if (match := existing_map.get(fingerprint)) is not None
     ]
 
+    published_entries = [entry for entry in new_entries if entry[0] not in failed]
     new_map: dict[import_dedup_service.ContentFingerprint, int] = {}
-    for (_orig_idx, _entry, fingerprint), pic in zip(new_entries, new_pictures):
+    for (_orig_idx, _entry, fingerprint), pic in zip(published_entries, new_pictures):
         if pic.id is not None:
             new_map[fingerprint] = pic.id
 
     ordered_output_ids: list[int] = []
-    for fingerprint in fingerprints:
+    for index, fingerprint in enumerate(fingerprints):
+        if index in failed:
+            continue
         if fingerprint in new_map:
             ordered_output_ids.append(new_map[fingerprint])
             continue
@@ -588,6 +609,7 @@ def import_derived_outputs(
     output_entries: list[tuple[bytes, str]],
     *,
     stack: bool = True,
+    on_output_failed: Callable[[int, Exception], None] | None = None,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -597,8 +619,13 @@ def import_derived_outputs(
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
 
+    *on_output_failed* is called ``(index, exc)`` for an output that cannot be
+    imported; that output is left out and the rest are imported. Without it the
+    error is raised and nothing is imported.
+
     Returns:
-        ``(new_ids, duplicate_ids, ordered_output_ids)``.
+        ``(new_ids, duplicate_ids, ordered_output_ids)``, the last with one id
+        per imported output, in source order.
     """
     output_dirs: list[str | None] = []
     reference_folder_ids: list[int | None] = []
@@ -620,13 +647,25 @@ def import_derived_outputs(
             reference_folder_ids.append(None)
             source_file_names.append(None)
 
+    failed: set[int] = set()
+
+    def output_failed(index: int, exc: Exception) -> None:
+        failed.add(index)
+        on_output_failed(index, exc)
+
     new_ids, duplicate_ids, ordered_output_ids = _import_output_images(
         server,
         output_entries,
         output_dirs=output_dirs,
         reference_folder_ids=reference_folder_ids,
         source_file_names=source_file_names,
+        on_output_failed=output_failed if on_output_failed is not None else None,
     )
+    source_picture_ids = [
+        source_id
+        for index, source_id in enumerate(source_picture_ids)
+        if index not in failed
+    ]
 
     _propagate_output_picture_sets(server, source_picture_ids, ordered_output_ids)
     _propagate_output_project_memberships(
@@ -792,9 +831,33 @@ def apply_plugin_to_pictures(
         # empty ``.info``; embedded metadata has to be re-read from the file.
         output_entries.append(_save_output_images(output, source_format, source_path))
 
+    failures: list[Exception] = []
+
+    def output_failed(index: int, exc: Exception) -> None:
+        logger.warning(
+            "Plugin %s: the output for picture %s could not be imported; "
+            "importing the rest: %s",
+            plugin.name,
+            loaded[index][0].id,
+            exc,
+            exc_info=exc,
+        )
+        failures.append(exc)
+        plugin.report_error(
+            error_cb,
+            index=index,
+            message="The output could not be imported; the server log has the details.",
+        )
+
     new_ids, duplicate_ids, ordered_output_ids = import_derived_outputs(
-        server, [pic for pic, *_ in loaded], output_entries, stack=stack
+        server,
+        [pic for pic, *_ in loaded],
+        output_entries,
+        stack=stack,
+        on_output_failed=output_failed,
     )
+    if failures and len(failures) == len(output_entries):
+        raise failures[0]
 
     return {
         "plugin": plugin.name,

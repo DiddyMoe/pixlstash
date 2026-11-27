@@ -41,7 +41,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.service import _import_output_images
 from pixlstash.server import Server
-from pixlstash.services import import_dedup_service, scrapheap_service
+from pixlstash.services import comfyui_service, import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import load_match_candidates_in_session
 from pixlstash.tasks import picture_import_task
@@ -1734,3 +1734,74 @@ def test_a_committed_import_keeps_its_file_when_a_later_step_fails(
 
     (picture_id,) = _picture_ids(srv)
     assert _library_files_with_bytes(srv, data) == [_vault_path(srv, picture_id)]
+
+
+@pytest.mark.parametrize("importer", ["plugin", "comfyui"])
+def test_a_generation_batch_that_cannot_publish_an_output_leaves_no_file(
+    owner_server, tmp_path, importer
+):
+    """A batch that stops at an output it cannot publish takes back the files
+    it published before it."""
+    srv, _client = owner_server
+    good = _png_bytes((67, 68, 69))
+    outputs = [(good, ".png"), (b"test-not-a-picture", ".png")]
+
+    with pytest.raises(ValueError):
+        if importer == "plugin":
+            _import_output_images(srv, outputs)
+        else:
+            fetched = []
+            for index, (data, ext) in enumerate(outputs):
+                path = tmp_path / f"test-fetched-{index}{ext}"
+                path.write_bytes(data)
+                fetched.append((str(path), ext))
+            _import_comfyui_outputs(srv, fetched)
+
+    assert _row_count(srv) == 0
+    assert _library_files_with_bytes(srv, good) == []
+
+
+def test_a_generation_run_imports_its_good_outputs_past_one_that_cannot_be(
+    owner_server, monkeypatch
+):
+    srv, _client = owner_server
+    good = _png_bytes((70, 71, 72))
+    served = {"test-bad.png": b"test-not-a-picture", "test-good.png": good}
+    monkeypatch.setattr(
+        comfyui_service,
+        "_wait_for_comfyui_outputs",
+        lambda *a, **k: ([{"filename": name} for name in served], None),
+    )
+
+    def download(_base_url, entry, dest_dir):
+        path = os.path.join(dest_dir, entry["filename"])
+        with open(path, "wb") as handle:
+            handle.write(served[entry["filename"]])
+        return path, ".png"
+
+    monkeypatch.setattr(comfyui_service, "_download_comfyui_image", download)
+    lease = srv.library_coordinator.acquire_read()
+    srv.library_coordinator.release_read(lease)
+
+    def run(prompt_id):
+        comfyui_service._process_comfyui_outputs(
+            srv,
+            "http://comfy",
+            prompt_id,
+            None,
+            None,
+            None,
+            origin_library_uuid=lease.library_uuid,
+        )
+        return comfyui_service.run_outcome(prompt_id)
+
+    outcome = run("test-partial-run")
+    assert outcome["status"] == "completed", outcome
+    (picture_id,) = outcome["picture_ids"]
+    assert _picture_ids(srv) == [picture_id]
+    assert _library_files_with_bytes(srv, good) == [_vault_path(srv, picture_id)]
+    assert "could not be imported" in outcome["message"]
+
+    # A run none of whose outputs can be imported still fails.
+    del served["test-good.png"]
+    assert run("test-failed-run")["status"] == "failed"

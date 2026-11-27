@@ -1732,7 +1732,8 @@ def _emit_comfyui_completed_progress(
 
     No browser listens to ComfyUI: this event is how a tab hears that a run
     ended, and reads the runs in flight again to drop its row. *notice* is a
-    sentence the owner is owed about a run that did not fail
+    sentence the owner is owed about a run that did not fail: outputs it
+    could not import, or pictures the library already had
     (``_duplicates_notice``).
     """
     _emit_comfyui_progress(
@@ -1843,6 +1844,7 @@ def _import_comfyui_outputs(
     output_dir: str | None = None,
     reference_folder_id: int | None = None,
     source_file_stem: str | None = None,
+    on_output_failed: Callable[[int, Exception], None] | None = None,
 ) -> tuple[list[int], list[int]]:
     """Import a run's fetched outputs; return ``(new ids, duplicate ids)``.
 
@@ -1851,6 +1853,11 @@ def _import_comfyui_outputs(
     library from its file, never read whole into memory; the files stay
     where they are, for the caller to remove. The name a file was fetched
     under is not recorded as the picture's own.
+
+    *on_output_failed* is called ``(index, exc)`` for an entry that cannot be
+    published; that entry is left out and the rest are imported. Without it
+    the error is raised, and the files of the entries published before it are
+    removed.
     """
     if not image_entries:
         return [], []
@@ -1880,29 +1887,6 @@ def _import_comfyui_outputs(
     # assignment below lands.
     subfolder = resolve_placement(server.vault.db, output_dir)
 
-    new_picture_map = {}
-    for (path, ext), fingerprint in zip(image_entries, fingerprints):
-        if fingerprint in existing_map or fingerprint in new_picture_map:
-            continue
-        sampled_sha, _size_bytes, _full_sha = fingerprint
-        publish = functools.partial(
-            ImageUtils.create_picture_from_file,
-            server.vault.image_root,
-            path,
-            pixel_sha=sampled_sha,
-            subfolder=subfolder,
-            output_dir=output_dir,
-            reference_folder_id=reference_folder_id,
-            record_source_name=False,
-        )
-        if output_dir and source_file_stem:
-            new_picture_map[fingerprint] = _publish_as_edit(
-                output_dir, source_file_stem, ext, publish
-            )
-        else:
-            new_picture_map[fingerprint] = publish(picture_uuid=f"{uuid.uuid4()}{ext}")
-    new_pictures = list(new_picture_map.values())
-
     def import_task(session, published):
         if new_pictures:
             session.add_all(new_pictures)
@@ -1915,13 +1899,45 @@ def _import_comfyui_outputs(
                 session.refresh(pic)
         return new_pictures
 
-    if new_pictures:
-        with import_dedup_service.PublishedPictures(
-            server.vault.image_root, "ComfyUI output import"
-        ) as published:
-            for pic in new_pictures:
-                published.add(pic)
+    new_picture_map = {}
+    with import_dedup_service.PublishedPictures(
+        server.vault.image_root, "ComfyUI output import"
+    ) as published:
+        for index, ((path, ext), fingerprint) in enumerate(
+            zip(image_entries, fingerprints)
+        ):
+            if fingerprint in existing_map or fingerprint in new_picture_map:
+                continue
+            sampled_sha, _size_bytes, _full_sha = fingerprint
+            publish = functools.partial(
+                ImageUtils.create_picture_from_file,
+                server.vault.image_root,
+                path,
+                pixel_sha=sampled_sha,
+                subfolder=subfolder,
+                output_dir=output_dir,
+                reference_folder_id=reference_folder_id,
+                record_source_name=False,
+            )
+            try:
+                if output_dir and source_file_stem:
+                    picture = _publish_as_edit(
+                        output_dir, source_file_stem, ext, publish
+                    )
+                else:
+                    picture = publish(picture_uuid=f"{uuid.uuid4()}{ext}")
+            except Exception as exc:
+                if on_output_failed is None:
+                    raise
+                on_output_failed(index, exc)
+                continue
+            published.add(picture)
+            new_picture_map[fingerprint] = picture
+        new_pictures = list(new_picture_map.values())
+        if new_pictures:
             new_pictures = server.vault.db.run_task(import_task, published)
+
+    if new_pictures:
 
         def mark_imported(session, ids: list[int]):
             if not ids:
@@ -2423,6 +2439,10 @@ def _process_comfyui_outputs(
     (``_describe_execution_event``), and ``stopped`` is true for a run that was
     interrupted or taken off ComfyUI's queue (``ComfyUIRunStopped``).
 
+    An output that cannot be imported is logged and left out, and the rest
+    still import; the ending's ``notice`` counts the outputs lost. A run left
+    with no picture at all fails.
+
     A run that did not fail ends with a ``PLUGIN_PROGRESS`` ``completed`` event
     (``_emit_comfyui_completed_progress``), after the import event and also
     when every output was a duplicate. The run's row in the Tasks tab is
@@ -2648,6 +2668,20 @@ def _process_comfyui_outputs(
                     )
                     source_file_stem = os.path.splitext(raw)[0] if raw else None
 
+            failed_outputs: list[Exception] = []
+
+            def output_failed(index: int, exc: Exception) -> None:
+                logger.warning(
+                    "ComfyUI prompt %s: output %d of %d could not be imported; "
+                    "importing the rest: %s",
+                    prompt_id,
+                    index + 1,
+                    len(entries),
+                    exc,
+                    exc_info=exc,
+                )
+                failed_outputs.append(exc)
+
             # Already-existing re-imports (`duplicate_ids`) get no import event:
             # they are already in the grid. The ending says so instead.
             new_ids, duplicate_ids = _import_comfyui_outputs(
@@ -2656,7 +2690,10 @@ def _process_comfyui_outputs(
                 output_dir=output_dir,
                 reference_folder_id=ref_folder_id,
                 source_file_stem=source_file_stem,
+                on_output_failed=output_failed,
             )
+            if failed_outputs and not (new_ids or duplicate_ids or pixlstash_ids):
+                raise failed_outputs[0]
         # Only what this run itself imported new may be held: a saver-reported
         # id, or a duplicate, can be a picture the library already had.
         imported_ids = list(new_ids)
@@ -2753,6 +2790,16 @@ def _process_comfyui_outputs(
                     exc,
                 )
         notice = _duplicates_notice(len(new_ids), len(held)) if held else None
+        if failed_outputs:
+            lost = (
+                "An output"
+                if len(failed_outputs) == 1
+                else f"{len(failed_outputs)} outputs"
+            )
+            failed_notice = (
+                f"{lost} of this run could not be imported; the server log says why."
+            )
+            notice = f"{failed_notice} {notice}" if notice else failed_notice
         settle_vram("completed")
         record_run_outcome(prompt_id, "completed", message=notice, picture_ids=new_ids)
         _emit_comfyui_completed_progress(pinned_server, prompt_id, workflow_id, notice)
