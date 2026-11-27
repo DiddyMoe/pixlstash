@@ -68,6 +68,7 @@ from pixlstash.utils.adapter_header import (
 from pixlstash.utils.known_base_models import SOURCE_RANK, identify, rank
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.model_utils import quant_from_filename
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -633,7 +634,10 @@ class ModelFolderScanner:
           the directory holding the link or a directory above them: the plain
           walk lists that tree under its own name, and an ancestor is a loop;
         * it lies outside this folder and inside another registered model
-          folder, which lists it under its own row and its own scan.
+          folder, which lists it under its own row and its own scan;
+        * it is a link whose target is in a restricted system directory
+          (``validate_reference_folder_path``), the rule the folder itself was
+          registered under. A file that is such a link is skipped too.
 
         Directories are walked in name order, so which spelling wins when two
         reach one place is the same on every scan.
@@ -696,6 +700,8 @@ class ModelFolderScanner:
                     _is_within(real, other) for other in others
                 ):
                     reason = "is inside another registered model folder"
+                elif linked and validate_reference_folder_path(real):
+                    reason = "is in a restricted system directory"
                 if reason is not None:
                     logger.info(
                         "Model scan of %s skips %s: its target %s %s.",
@@ -713,6 +719,17 @@ class ModelFolderScanner:
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue
                 abs_path = os.path.join(directory, name)
+                if is_link_or_missing(abs_path) and validate_reference_folder_path(
+                    abs_path
+                ):
+                    logger.info(
+                        "Model scan of %s skips %s: its target %s is in a "
+                        "restricted system directory.",
+                        root,
+                        abs_path,
+                        _real(abs_path),
+                    )
+                    continue
                 yield abs_path, os.path.relpath(abs_path, root)
 
     def _describe(

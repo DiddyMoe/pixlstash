@@ -35,6 +35,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
+from pixlstash.utils import reference_folder_validator
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -1412,6 +1413,33 @@ class TestDirectoryLinks:
             os.path.join("drive", "loose.safetensors"),
             os.path.join("nested", "inner.safetensors"),
         }
+
+    def test_a_link_into_a_restricted_system_directory_is_not_walked(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/usr``: a directory link and a file link
+        into it are skipped, and a link to an ordinary drive is still walked."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        _dir_link(system, folder / "system")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        _dir_link(drive, folder / "external")
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(system)}),
+        )
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {os.path.join("external", "there.safetensors")}
 
 
 class TestBaseModelIdentification:
