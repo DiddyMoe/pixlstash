@@ -703,11 +703,11 @@ class ImageUtils:
     def load_metadata(file_path):
         """
         Efficiently return ``(height, width, channels)`` for an image or video without
-        loading full pixel data.
+        loading full pixel data. An image's size is its stored size, before any EXIF turn.
         """
         try:
             with Image.open(file_path) as img:
-                w, h = img.size
+                w, h = ImageUtils.stored_size(img)
                 mode = img.mode
                 if mode == "RGB":
                     c = 3

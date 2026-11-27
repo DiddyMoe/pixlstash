@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import struct
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -16,6 +17,7 @@ import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import image_utils as image_utils_module
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -249,6 +251,26 @@ def test_a_turned_tiff_indexed_in_place_records_its_stored_size(tmp_path, ingest
             picture = task._build_picture(str(path), "sha-for-test", 1)
     else:
         picture = _build_managed_picture(str(path), path.name, str(path.parent))
+
+    assert (picture.width, picture.height) == _SIZE
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
+def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(
+    tmp_path, fmt
+):
+    """The quality stage fills in a size an import left out, as an import measures it."""
+    path = tmp_path / f"picture.{fmt.lower()}"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    _quadrants().save(path, fmt, exif=exif.tobytes())
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
 
     assert (picture.width, picture.height) == _SIZE
 
