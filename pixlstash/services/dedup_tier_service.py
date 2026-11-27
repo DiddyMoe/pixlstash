@@ -125,6 +125,7 @@ from pixlstash.services.set_lock_service import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK as ID_CHUNK
+from pixlstash.utils.path_utils import PATHS_FOLD_CASE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -484,13 +485,15 @@ class DedupScope:
             .replace("%", f"{LIKE_ESCAPE_CHAR}%")
             .replace("_", f"{LIKE_ESCAPE_CHAR}_")
         )
-        return (
-            (Picture.import_source_folder == prefix)
-            | Picture.file_path.like(f"{pattern}/%", escape=LIKE_ESCAPE_CHAR)
-            | Picture.file_path.like(
-                f"{pattern}{LIKE_ESCAPE_CHAR * 2}%", escape=LIKE_ESCAPE_CHAR
-            )
+        in_folder = Picture.file_path.like(
+            f"{pattern}/%", escape=LIKE_ESCAPE_CHAR
+        ) | Picture.file_path.like(
+            f"{pattern}{LIKE_ESCAPE_CHAR * 2}%", escape=LIKE_ESCAPE_CHAR
         )
+        if not PATHS_FOLD_CASE:
+            # LIKE folds ASCII case; where paths keep case, compare the prefix exactly.
+            in_folder &= func.substr(Picture.file_path, 1, len(prefix)) == prefix
+        return (Picture.import_source_folder == prefix) | in_folder
 
     def as_dict(self) -> dict[str, Any]:
         return {

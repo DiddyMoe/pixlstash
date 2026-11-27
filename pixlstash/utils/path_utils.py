@@ -4,6 +4,10 @@ import ntpath
 import os
 import re
 
+# Whether this platform's paths compare without case, by the rule
+# ``os.path.normcase`` follows: Windows folds case, POSIX keeps it.
+PATHS_FOLD_CASE = os.path.normcase("A") != "A"
+
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"

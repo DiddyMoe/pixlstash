@@ -24,6 +24,7 @@ from pixlstash.db_models import (  # noqa: F401
     Tag,
     TagPrediction,
 )
+from pixlstash.utils.path_utils import PATHS_FOLD_CASE
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 
@@ -595,6 +596,18 @@ def test_file_path_prefix_subtree_matches_an_underscore_literally(session):
         file_path_prefix="/ref/ph_to", file_path_prefix_children_only=False
     )
     _assert_matches_agrees(session, flt, {inside.id})
+
+
+@pytest.mark.parametrize("children_only", [True, False])
+def test_file_path_prefix_follows_the_platform_path_case(session, children_only):
+    inside = _add_picture(session, file_path="/ref/photos/a.jpg")
+    other_case = _add_picture(session, file_path="/ref/Photos/b.jpg")
+
+    flt = PredicateFilter(
+        file_path_prefix="/ref/photos/", file_path_prefix_children_only=children_only
+    )
+    expected = {inside.id, other_case.id} if PATHS_FOLD_CASE else {inside.id}
+    _assert_matches_agrees(session, flt, expected)
 
 
 def test_import_source_folder(session):

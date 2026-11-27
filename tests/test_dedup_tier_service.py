@@ -58,6 +58,7 @@ from pixlstash.tasks import dedup_scan_task as dedup_scan_task_module
 from pixlstash.tasks.dedup_scan_task import DedupScanTask
 from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.path_utils import PATHS_FOLD_CASE
 from pixlstash.task_runner import TaskRunner
 
 _BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -2310,6 +2311,24 @@ def test_a_windows_folder_scope_stops_at_a_backslash(server):
         ).all(),
     )
     assert matched == [inside]
+
+
+def test_a_folder_scope_follows_the_platform_path_case(server):
+    inside, other_case = _seed(
+        server,
+        [
+            {"file_path": "/photos/2026/a.png"},
+            {"file_path": "/Photos/2026/b.png"},
+        ],
+    )
+    scope = DedupScope(scope_type=ScopeType.FOLDER, scope_id="/photos/2026")
+    matched = _run(
+        server,
+        lambda session: session.exec(
+            select(Picture.id).where(scope.picture_predicate())
+        ).all(),
+    )
+    assert sorted(matched) == ([inside, other_case] if PATHS_FOLD_CASE else [inside])
 
 
 # ── stack units: the deck's depth is the STACK's, not the group's ─────────────

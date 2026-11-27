@@ -48,6 +48,7 @@ from pixlstash.db_models.tag import (
     Tag,
 )
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
+from pixlstash.utils.path_utils import PATHS_FOLD_CASE
 from pixlstash.utils.sql_chunking import not_in_json
 from pixlstash.utils.workflow_ids import AUTO_PREFIX, MANUAL_PREFIX
 from pixlstash.utils.service.person_tags import (
@@ -552,14 +553,18 @@ class PredicateFilter(BaseModel):
             prefix = self.file_path_prefix + os.sep
         # Escape LIKE special characters in the literal prefix.
         escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        preds = [target.file_path.like(escaped + "%", escape="\\")]
+        if not PATHS_FOLD_CASE:
+            # LIKE folds ASCII case; where paths keep case, compare the prefix exactly.
+            preds.append(func.substr(target.file_path, 1, len(prefix)) == prefix)
         if not self.file_path_prefix_children_only:
             # Sub-tree match used by the stats sidebar.
-            return [target.file_path.like(escaped + "%", escape="\\")]
+            return preds
         # Only show direct children - exclude files that have another path separator
         # after the prefix (i.e. files in sub-directories).  Check for both "/" and
         # "\" to handle all platforms.
         return [
-            target.file_path.like(escaped + "%", escape="\\"),
+            *preds,
             ~target.file_path.like(escaped + "%/%", escape="\\"),
             ~target.file_path.like(escaped + "%\\\\%", escape="\\"),
         ]
