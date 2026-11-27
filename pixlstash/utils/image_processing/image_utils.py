@@ -494,10 +494,21 @@ class ImageUtils:
         if method is None:
             return img
         upright = img.transpose(method)
-        upright.info.pop("exif", None)
-        upright.info.pop("Raw profile type exif", None)
+        ImageUtils.drop_orientation(upright.info)
+        return upright
+
+    @staticmethod
+    def drop_orientation(info: dict) -> None:
+        """Remove from *info*, in place, the orientations ``getexif()`` reads.
+
+        *info* is an image's ``info`` or a PNG's ``text``. The EXIF block and
+        a PNG ``Raw profile type exif`` (which holds one) go whole; the XMP
+        keeps everything but its orientation.
+        """
+        info.pop("exif", None)
+        info.pop("Raw profile type exif", None)
         for key in ("XML:com.adobe.xmp", "xmp"):
-            value = upright.info.get(key)
+            value = info.get(key)
             if value is None:
                 continue
             for pattern in _XMP_ORIENTATION_PATTERNS:
@@ -506,8 +517,7 @@ class ImageUtils:
                     if isinstance(value, str)
                     else re.sub(pattern.encode(), b"", value)
                 )
-            upright.info[key] = value
-        return upright
+            info[key] = value
 
     @staticmethod
     def load_image_or_video_bgr(file_path: str) -> Optional[np.ndarray]:

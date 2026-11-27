@@ -1856,7 +1856,7 @@ carried in the 4-tuples `_load_input_images` returns and threaded into the save.
 
 | Output format | Carried | Mechanism |
 |---|---|---|
-| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …) | `_source_png_text` → `pnginfo=` |
+| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …) but a `Raw profile type exif`, with the XMP's orientation cut out | `_source_png_text` → `pnginfo=` |
 | JPEG, WebP | EXIF IFD0 + Exif sub-IFD, minus the fields below | `_source_exif_bytes` → `exif=` |
 | BMP, TIFF | nothing | — |
 | video source, or bytes a plugin already encoded | nothing — returned untouched | early return |
@@ -1869,7 +1869,10 @@ would then be false:
   applies `ImageUtils.apply_exif_orientation` on load, so the pixels a plugin
   returns are *already upright*. Re-stamping the source's orientation would
   turn the output a second time on display, and its displayed size would
-  disagree with its stored size.
+  disagree with its stored size. A PNG output has no EXIF block, but Pillow
+  reads an orientation from a `Raw profile type exif` text chunk or the XMP's
+  `tiff:Orientation` as well, so `_source_png_text` passes the copied text
+  through `ImageUtils.drop_orientation` first.
 - `ImageWidth` (`0x0100`) / `ImageLength` (`0x0101`), and `PixelXDimension`
   (`0xA002`) / `PixelYDimension` (`0xA003`) in the Exif sub-IFD.
 - The IFD1 thumbnail, which `Exif.tobytes()` does not write — it would show the
