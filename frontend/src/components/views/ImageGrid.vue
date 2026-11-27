@@ -9296,10 +9296,13 @@ function restoreScrollAnchor(anchor) {
 
 // Keys that scroll the grid outside a text field: the browser's own scroll
 // keys, and Home/End/PageUp/PageDown, which useGlobalKeydown hands to
-// onGlobalKeyPress.
+// onGlobalKeyPress. The four arrows step the cursor, which scrolls into view
+// (ArrowLeft/ArrowRight across a row's edge).
 const GRID_SCROLL_KEYS = new Set([
   "ArrowUp",
   "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
   "PageUp",
   "PageDown",
   "Home",

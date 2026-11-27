@@ -409,6 +409,32 @@ describe("a re-read's end does not undo a scroll made while it was out", () => {
     expect(scroll.writes).toEqual([]);
   });
 
+  // The view shows rows VIEW_ROW (7 px cut off) to VIEW_ROW + 3 whole.
+  it.each([
+    [
+      "ArrowRight",
+      "the last card of the bottom row",
+      (cols) => (VIEW_ROW + 4) * cols - 1,
+    ],
+    ["ArrowLeft", "the first card of the top row", (cols) => VIEW_ROW * cols],
+  ])(
+    "leaves the view where %s took the cursor from %s",
+    async (key, _from, startIdx) => {
+      const { vm, cols, scroll, startTop, land } = await heldReread();
+      vm.cursorIdx = startIdx(cols);
+
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+      await settle();
+      const keyTop = scroll.top;
+      expect(keyTop).not.toBe(startTop);
+      await land();
+
+      expect(scroll.top).toBe(keyTop);
+    },
+  );
+
   it.each([
     ["no input at all", () => {}],
     [
