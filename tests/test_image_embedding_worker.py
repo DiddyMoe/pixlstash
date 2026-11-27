@@ -768,6 +768,16 @@ def test_the_scorer_download_follows_no_redirect_off_https(monkeypatch, tmp_path
     assert not path.exists()
 
 
+def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
+    """Wrong if a body past the cap is saved for the next load to read."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "AESTHETIC_MAX_BYTES", 1024)
+    with serve_bytes(b"\0" * 4096, length=-1) as url:
+        _point_the_scorer_at(monkeypatch, url, path)
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert not path.exists()
+
+
 class _ScoringWorkflow(_RecordingWorkflow):
     """Embeds at the scorer's width, on the CPU."""
 
