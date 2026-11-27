@@ -33,6 +33,7 @@ from pixlstash.utils.caption_file_utils import (
     is_safe_sidecar_suffix,
     resolve_typed_sidecar,
     sidecar_path,
+    write_sidecar,
     writeback_path,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -122,6 +123,21 @@ def test_detect_folder_suffixes_does_not_open_a_named_pipe(tmp_path):
     assert freed == [], "the probe opened the named pipe"
     assert result["tags_suffix"] == "_tags.txt"
     assert result["found_descriptions"] is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
+    """Opening a named pipe to read waits for a writer, so the read that
+    compares the old content would hold up the write-back."""
+    target = tmp_path / "photo_tags.txt"
+
+    with named_pipe(str(target)) as freed:
+        written = write_sidecar(str(target), "cat, dog")
+        content = target.read_text(encoding="utf-8")
+
+    assert freed == [], "the compare read opened the named pipe"
+    assert written is not None
+    assert content == "cat, dog"
 
 
 # ---------------------------------------------------------------------------

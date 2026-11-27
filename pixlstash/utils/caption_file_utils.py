@@ -480,19 +480,22 @@ def write_sidecar(path: str, content: str) -> float | None:
 
     Writing is skipped when the file already holds exactly *content*, so a
     no-op write-back (e.g. tags changed but the description did not) leaves the
-    file's mtime untouched.
+    file's mtime untouched. Anything at *path* that is not a regular file is
+    replaced without being read.
     """
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            if fh.read() == content:
-                return get_sidecar_mtime(path)
-    except OSError as exc:
-        # Missing or unreadable - fall through and (re)write it. Logged at DEBUG
-        # so it satisfies the no-silent-failure policy without noising up a
-        # normal first-time write (there is nothing to read yet).
-        logger.debug(
-            "Could not read sidecar %s for compare (will rewrite): %s", path, exc
-        )
+    # Regular files only: opening a named pipe to read waits for a writer.
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                if fh.read() == content:
+                    return get_sidecar_mtime(path)
+        except OSError as exc:
+            # Unreadable - fall through and rewrite it. Logged at DEBUG so it
+            # satisfies the no-silent-failure policy without noising up a
+            # normal write.
+            logger.debug(
+                "Could not read sidecar %s for compare (will rewrite): %s", path, exc
+            )
 
     dir_path = os.path.dirname(path)
     try:
