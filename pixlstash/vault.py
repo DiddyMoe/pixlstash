@@ -285,6 +285,7 @@ class Vault:
         self.auth_service = None
 
         self._engine: InferenceEngine | None = None
+        self._engine_build_lock = threading.Lock()
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
@@ -581,12 +582,17 @@ class Vault:
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
+
+        One build at a time, since two model loads at once race each other: a
+        caller on another thread waits, then finds the engine, or builds again
+        if that build raised.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
-        if not self._engine:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+        with self._engine_build_lock:
+            if not self._engine:
+                self._engine = self._create_engine()
+                self._bind_engine_services()
 
     def start(self) -> None:
         """Start background workers.

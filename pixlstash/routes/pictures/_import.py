@@ -1440,14 +1440,6 @@ def register_routes(router, server):
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")
-                    # The workers find the new pictures themselves; nothing
-                    # here waits for them. A vault can be without an engine: a
-                    # server not readied at start-up, or a library switch whose
-                    # engine build failed and kept the library open. Its model
-                    # workers stay idle until one is built, so only an import
-                    # that brought new pictures in builds it.
-                    if new_pictures:
-                        vault.ensure_ready()
 
                     def apply_import_context(
                         session,
@@ -1554,6 +1546,29 @@ def register_routes(router, server):
                         },
                     )
                 logger.info("Import task completed: task_id=%s", task_id)
+                # The workers find the new pictures themselves; nothing here
+                # waits for them. A vault can be without an engine: a server
+                # not readied at start-up, or a library switch whose engine
+                # build failed and kept the library open. Its model workers
+                # stay idle until one is built, so an import that brought new
+                # pictures in builds it, after they are filed and the import
+                # is reported done: the build can take minutes and can fail,
+                # and neither step needs it.
+                if new_pictures:
+                    try:
+                        vault.ensure_ready()
+                    except Exception:
+                        logger.exception(
+                            "Import task %s: could not build the inference "
+                            "engine; the new pictures wait for tagging, "
+                            "descriptions, faces and embeddings until one is "
+                            "built",
+                            task_id,
+                        )
+                    else:
+                        # The pictures were announced before the engine
+                        # existed, so that wake found no worker to run.
+                        vault.wake()
             except Exception as exc:
                 server.import_tasks[task_id]["status"] = "failed"
                 server.import_tasks[task_id]["stage"] = "failed"

@@ -133,6 +133,17 @@ def _wait_for_import_task(client, task_id, timeout_s=30):
     raise AssertionError(f"Import task {task_id} did not finish: {last}")
 
 
+def _wait_until(condition, timeout_s=10) -> bool:
+    """Whether *condition* holds within *timeout_s*: work an import leaves to
+    run after it reports done."""
+    deadline = time.time() + timeout_s
+    while not condition():
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _one_shot_import(client, files):
     """Run the one-shot ``POST /pictures/import`` and return its final status."""
     r = client.post(
@@ -1449,7 +1460,7 @@ def test_one_shot_import_leaves_no_face_watcher_behind(owner_server, monkeypatch
 
     assert status["imported_count"] == 1, status
     assert srv.vault._planner_watchers == {}
-    assert srv.vault._engine is not None
+    assert _wait_until(lambda: srv.vault._engine is not None)
 
 
 def test_a_duplicate_only_import_does_not_build_the_engine(owner_server, monkeypatch):
@@ -1472,6 +1483,7 @@ def test_a_duplicate_only_import_does_not_build_the_engine(owner_server, monkeyp
     _one_shot_import(client, [("test-engineless.png", data)])
     ids = _picture_ids(srv)
     assert ids, "the first import's picture row did not commit"
+    assert _wait_until(lambda: builds)
     builds.clear()
 
     status = _one_shot_import(client, [("test-engineless.png", data)])
@@ -1480,6 +1492,87 @@ def test_a_duplicate_only_import_does_not_build_the_engine(owner_server, monkeyp
     assert status["duplicate_count"] == 1, status
     assert builds == []
     assert _picture_ids(srv) == ids
+
+
+def test_an_import_is_filed_and_done_before_the_engine_is_built(
+    owner_server, monkeypatch, caplog
+):
+    """Filing the new pictures and reporting the import done need no engine,
+    so neither waits on its build, which can take minutes and can fail. A
+    build that fails is logged and leaves the import completed and filed."""
+    srv, client = owner_server
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    release = threading.Event()
+    build_failed = threading.Event()
+
+    def _slow_failing_build():
+        release.wait(10)
+        build_failed.set()
+        raise RuntimeError("test-engine-build-failed")
+
+    monkeypatch.setattr(srv.vault, "_create_engine", _slow_failing_build)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("test-slow-engine.png", _png_bytes((5, 55, 155)), "image/png"))
+        ],
+    )
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    try:
+        status = _wait_for_import_task(client, task_id)
+        assert (status["status"], build_failed.is_set()) == ("completed", False)
+    finally:
+        release.set()
+
+    assert _wait_until(lambda: "test-engine-build-failed" in caplog.text)
+    r = client.get(f"{API}/pictures/import/status", params={"task_id": task_id})
+    assert r.status_code == 200, r.text
+    filed = srv.vault.db.run_task(
+        lambda session: list(session.exec(select(Picture.imported_at)).all())
+    )
+    assert (r.json()["status"], [at is not None for at in filed]) == (
+        "completed",
+        [True],
+    )
+
+
+def test_an_import_done_during_an_engine_build_starts_no_second_one(
+    owner_server, monkeypatch
+):
+    """An import that reports done while an earlier import's engine build is
+    still running waits for that build rather than starting a second one beside
+    it: two model loads at once race each other's imports."""
+    srv, client = owner_server
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    release = threading.Event()
+    builds = []
+    entered = []
+
+    def _slow_failing_build():
+        builds.append("build")
+        release.wait(10)
+        raise RuntimeError("test-engine-build-failed")
+
+    real_ensure_ready = srv.vault.ensure_ready
+
+    def _ensure_ready():
+        entered.append("import")
+        real_ensure_ready()
+
+    monkeypatch.setattr(srv.vault, "_create_engine", _slow_failing_build)
+    monkeypatch.setattr(srv.vault, "ensure_ready", _ensure_ready)
+    try:
+        for name, colour in (
+            ("test-first.png", (4, 44, 144)),
+            ("test-second.png", (3, 33, 133)),
+        ):
+            status = _one_shot_import(client, [(name, _png_bytes(colour))])
+            assert status["status"] == "completed", status
+        assert _wait_until(lambda: len(entered) == 2)
+        assert not _wait_until(lambda: len(builds) > 1, timeout_s=1)
+    finally:
+        release.set()
 
 
 # ---------------------------------------------------------------------------

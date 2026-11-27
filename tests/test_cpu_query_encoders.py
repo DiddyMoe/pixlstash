@@ -306,6 +306,7 @@ def _stand_in_vault(monkeypatch, seen):
     the copies loaded. ``seen`` collects ``self._engine`` at load time."""
     stand_in = types.SimpleNamespace(
         _engine=None,
+        _engine_build_lock=threading.Lock(),
         _disable_background_workers=False,
         _planner_finders=None,
         image_root="unused",
