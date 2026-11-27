@@ -2126,6 +2126,8 @@ class _EngineVault:
         self.db = self
         self.written: list[list[dict]] = []
         self._engine = engine
+        # No tag is excluded from tagging.
+        self.tag_exclusions = frozenset()
 
     def run_immediate_read_task(self, fn, *args):
         with Session(self._engine) as session:
