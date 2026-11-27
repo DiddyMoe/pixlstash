@@ -35,7 +35,7 @@ from pixlstash.services.folder_structure_service import (
 )
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
-from pixlstash.utils.sqlite_ints import SqliteInt
+from pixlstash.utils.sqlite_ints import SQLITE_INT_MAX, SqliteInt
 
 logger = get_logger(__name__)
 
@@ -923,6 +923,16 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=400,
                         detail="read_result's root path must not contain a NUL character.",
+                    )
+                count = supplied.get("picture_count")
+                if (
+                    not isinstance(count, int)
+                    or isinstance(count, bool)
+                    or not 0 <= count <= SQLITE_INT_MAX
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="read_result needs its picture count, a whole number of 0 or more.",
                     )
                 return supplied
             with server.folder_structure_lock:
