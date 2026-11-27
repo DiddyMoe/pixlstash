@@ -2665,6 +2665,9 @@ _REAL_SUSPEND = f"""
 import ctypes, os
 import torch
 from pixlstash.resources import cuda_checkpoint
+if not torch.cuda.is_available():
+    print("no device")
+    raise SystemExit
 x = torch.randn(256, 256, device="cuda")
 y = (x @ x).sum().item()
 assert cuda_checkpoint.available()
@@ -2698,6 +2701,8 @@ def test_the_driver_suspends_and_restores_a_real_context():
         text=True,
         timeout=120,
     )
+    if done.returncode == 0 and done.stdout.strip() == "no device":
+        pytest.skip("no CUDA device is visible to this process")
     if done.returncode == 0 and done.stdout.strip() == "not supported":
         pytest.skip("this driver exports the CUDA checkpoint API but refuses it")
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr[-2000:]
