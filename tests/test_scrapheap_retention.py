@@ -1362,6 +1362,7 @@ def test_a_confirmation_is_bound_to_library_generation():
         [1],
         1,
         deleted_before=datetime.now(timezone.utc),
+        picture_ids=[1],
         library_uuid="library-a",
         generation=7,
     )

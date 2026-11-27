@@ -240,6 +240,38 @@ def _token(client, ids) -> str:
     return preview.json()["confirm_token"]
 
 
+def _token_while_binning(client, server, picture_id: int) -> str:
+    """The whole-heap token of a preview that reads while a bin of
+    *picture_id* has stamped ``deleted_at`` but not yet committed."""
+    stamped, release = threading.Event(), threading.Event()
+
+    def bin_and_wait(session):
+        picture = session.get(Picture, picture_id)
+        picture.deleted = True
+        picture.deleted_at = datetime.now(timezone.utc)
+        session.add(picture)
+        session.flush()
+        stamped.set()
+        release.wait(30)
+        session.commit()
+
+    holder = threading.Thread(
+        target=server.vault.db.run_task,
+        args=(bin_and_wait,),
+        kwargs={"priority": DBPriority.IMMEDIATE},
+        daemon=True,
+    )
+    holder.start()
+    assert stamped.wait(5), "the bin never got the writer"
+    try:
+        token = _token(client, None)
+    finally:
+        release.set()
+        holder.join(10)
+    assert _states(server, [picture_id]) == ["heap"]
+    return token
+
+
 def _purge(client, ids=None, **body) -> dict:
     payload = {"kind": "purge", "confirm_token": _token(client, ids), **body}
     if ids:
@@ -535,6 +567,24 @@ def test_delete_forever_spares_a_picture_binned_after_the_preview(env):
     assert _states(server, late) == ["heap"]
 
 
+def test_delete_forever_spares_a_picture_binned_while_the_preview_read(env):
+    """A bin stamps its pictures before it commits them, so a preview that
+    reads in between neither counts them nor lets its delete take them."""
+    client, server = env
+    ids = _heap(server, 1)
+    late = _heap(server, 1)
+    assert client.post(RESTORE_URL, json={"picture_ids": late}).status_code == 200
+    token = _token_while_binning(client, server, late[0])
+
+    response = client.request(
+        "DELETE", f"{API}/pictures/scrapheap", json={"confirm_token": token}
+    )
+
+    assert response.status_code == 200, response.text
+    assert _states(server, ids) == [None]
+    assert _states(server, late) == ["heap"]
+
+
 def test_a_purge_run_spares_a_picture_binned_after_the_preview(env, captured):
     """A run started with the token is bound by the same preview."""
     client, server = env
@@ -549,6 +599,22 @@ def test_a_purge_run_spares_a_picture_binned_after_the_preview(env, captured):
 
     assert _get(client, response.json()["id"])["deleted_count"] == 2
     assert _states(server, ids) == [None, None]
+    assert _states(server, late) == ["heap"]
+
+
+def test_a_purge_run_spares_a_picture_binned_while_the_preview_read(env, captured):
+    """A run started with that token is held to the same preview."""
+    client, server = env
+    ids = _heap(server, 1)
+    late = _heap(server, 1)
+    assert client.post(RESTORE_URL, json={"picture_ids": late}).status_code == 200
+    token = _token_while_binning(client, server, late[0])
+
+    response = client.post(RUNS_URL, json={"kind": "purge", "confirm_token": token})
+    assert response.status_code == 202, response.text
+    _work(captured)
+
+    assert _states(server, ids) == [None]
     assert _states(server, late) == ["heap"]
 
 

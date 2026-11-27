@@ -1703,6 +1703,7 @@ def register_routes(router, server):
                     ids,
                     0,
                     deleted_before=as_of,
+                    picture_ids=[],
                     library_uuid=lease.library_uuid,
                     generation=lease.generation,
                 ),
@@ -1710,10 +1711,11 @@ def register_routes(router, server):
         no_delete_folder_ids = scrapheap_service.fetch_no_delete_folder_ids(
             server.vault
         )
+        row_ids = [row.id for row in rows if row.id is not None]
         # Same shared lock lookup the purge and the listing use, so the preview
         # cannot promise a deletion the delete endpoint will then refuse.
         locked_ids = scrapheap_service.locked_scrapheap_picture_ids(
-            server.vault, [row.id for row in rows if row.id is not None]
+            server.vault, row_ids
         )
         preview = scrapheap_service.classify_delete_preview(
             rows, no_delete_folder_ids, locked_ids
@@ -1733,6 +1735,7 @@ def register_routes(router, server):
             ids,
             preview["total_count"],
             deleted_before=as_of,
+            picture_ids=row_ids,
             library_uuid=lease.library_uuid,
             generation=lease.generation,
         )
@@ -1751,7 +1754,8 @@ def register_routes(router, server):
         anything the preview was not fetched for.
 
         Returns:
-            The spent confirmation; its ``deleted_before`` bounds the purge.
+            The spent confirmation; its ``picture_ids`` and ``deleted_before``
+            bound the purge.
 
         Raises:
             HTTPException: 400 when the token is missing; 409 when it is
@@ -1843,7 +1847,7 @@ def register_routes(router, server):
 
         outcome = scrapheap_service.purge_scrapheap_pictures(
             server.vault,
-            ids,
+            list(confirmation.picture_ids),
             include_protected,
             # Files are removed after the response is sent so a large purge never
             # blocks the request; the DB rows + ledger are already committed.
@@ -1942,12 +1946,14 @@ def register_routes(router, server):
     def post_scrapheap_run(
         request: Request, response: Response, payload: ScrapheapRunRequest
     ):
+        picture_ids = payload.picture_ids
         include_protected = False
         deleted_before = None
         if payload.kind == scrapheap_run_service.KIND_PURGE:
             confirmation = _redeem_delete_confirmation(
                 request, payload.confirm_token, payload.picture_ids
             )
+            picture_ids = list(confirmation.picture_ids)
             include_protected = payload.include_protected
             deleted_before = confirmation.deleted_before
         # §21 origin discipline, read in the handler. A restore run mints its
@@ -1959,7 +1965,7 @@ def register_routes(router, server):
             run = scrapheap_run_service.start_run(
                 server.vault,
                 payload.kind,
-                picture_ids=payload.picture_ids,
+                picture_ids=picture_ids,
                 include_protected=include_protected,
                 deleted_before=deleted_before,
                 **context,
