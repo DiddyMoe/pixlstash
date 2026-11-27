@@ -18,6 +18,7 @@ about the claims the rest of the feature is built on:
 """
 
 import json
+import logging
 import os
 import struct
 import time
@@ -2022,6 +2023,42 @@ class TestModelFolderScanFinder:
             )
         finder.find_task()
         assert watcher.watched == {own: str(renamed)}
+
+    def test_a_folder_the_path_rules_now_refuse_is_neither_scanned_nor_watched(
+        self, hub, tmp_path, monkeypatch, caplog
+    ):
+        """A row saved before a path rule existed, or whose link has come to lead
+        where the rules refuse, is left alone; one warning names it, not one per
+        check, and the folder beside it is still scanned and watched."""
+        from pixlstash.tasks import model_folder_scan_finder as finder_module
+
+        refused_dir = tmp_path / "refused"
+        allowed_dir = tmp_path / "allowed"
+        refused_dir.mkdir()
+        allowed_dir.mkdir()
+        register_folder(hub, refused_dir)
+        allowed = register_folder(hub, allowed_dir)
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(refused_dir)}),
+        )
+        watcher = _FakeWatcher()
+        finder = self._finder(hub, watcher)
+
+        with caplog.at_level(logging.WARNING, logger=finder_module.logger.name):
+            task = finder.find_task()
+            assert task.folder_id == allowed
+            self._finish(task)
+            assert finder.find_task() is None
+
+        assert watcher.watched == {allowed: str(allowed_dir)}
+        warned = [
+            record
+            for record in caplog.records
+            if str(refused_dir) in record.getMessage()
+        ]
+        assert len(warned) == 1
 
     def test_the_managed_store_is_walked_not_redeclared(self, hub, tmp_path):
         """It shares PixlStash's owner with the declared roots but holds plain

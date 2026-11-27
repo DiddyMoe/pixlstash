@@ -3814,6 +3814,41 @@ def test_pick_up_registers_a_late_file_only_when_asked(shelf_env, tmp_path):
     assert shelf_env.owner.post(url, json=body).json()["files"] == []
 
 
+def test_pick_up_does_not_look_in_a_folder_the_path_rules_now_refuse(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The rules are checked when a folder is saved, so a row saved before a rule
+    existed, or whose link has come to lead where they refuse, would otherwise
+    be walked; the folder beside it is still looked in."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        late = write_adapter(folder / "Late.safetensors", name="Late")
+        os.utime(late, (time.time() - 60,) * 2)
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    looked = shelf_env.owner.post(
+        f"{API}/model-folders/pick-up", json={"files": ["late.safetensors"]}
+    )
+
+    assert looked.status_code == 200, looked.text
+    assert [file["folder_id"] for file in looked.json()["files"]] == [
+        folder_ids["allowed"]
+    ]
+
+
 def test_a_path_that_is_not_a_directory_is_refused(shelf_env, tmp_path):
     """An existing directory or nothing: a file or a missing path registers a
     folder that can only ever scan as unreachable."""

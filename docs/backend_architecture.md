@@ -12665,6 +12665,13 @@ link can be repointed after the scan. Directories are walked in name order, so t
 watch does not descend into a link, so a change behind one waits for the
 10-minute rescan.
 
+**A folder the path rules now refuse is left alone.** The rules
+(`validate_reference_folder_path`) run when a folder is added. A row saved
+before a rule existed, or whose link has come to lead into a restricted system
+directory, is neither scanned nor watched, with one warning per folder and
+reason, and pick-up does not look in it; its rows stay as they are.
+PixlStash's own roots chose their paths and are not held to the rules.
+
 **The shelf hears about it.** A scan that found copies the folder had no
 `present` row for announces their ids as `models_arrived`, the event a download
 announces, so the open shelf re-reads and badges them as new. A scan that only

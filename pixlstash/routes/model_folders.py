@@ -2107,7 +2107,13 @@ def create_router(server) -> APIRouter:
         }
         if not names:
             return ModelFolderPickUpResponse(files=[])
-        folders = [(int(row["id"]), row["path"]) for row in scanned_folders(server.hub)]
+        # The path rules are checked when a folder is saved; a row saved before
+        # a rule existed, or a link retargeted since, is not looked in.
+        folders = [
+            (int(row["id"]), row["path"])
+            for row in scanned_folders(server.hub)
+            if validate_reference_folder_path(row["path"]) is None
+        ]
         scanner = ModelFolderScanner(server.hub)
         found = [
             hit for hit in scanner.find_unregistered(folders, names) if _settled(hit[1])
