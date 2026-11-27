@@ -86,9 +86,10 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
     ``metadata["png"]["workflow"]`` / ``["prompt"]`` - the ComfyUI graph this
     product recovers in :mod:`pixlstash.utils.comfyui_utilities` - live in those
     chunks and nowhere else, so a plugin run that dropped them destroyed them.
-    The orientation a ``Raw profile type exif`` chunk or the XMP holds is left
-    out, as in :func:`_source_exif_bytes`: the output gets no EXIF block, so
-    Pillow would read either one and turn the upright output again.
+    The output gets no EXIF block, so Pillow would read an orientation from a
+    ``Raw profile type exif`` chunk or the XMP and turn the upright output
+    again: the XMP loses its orientation, and the raw profile is rebuilt from
+    :func:`_source_exif_bytes`.
     Returns ``None`` when no text chunk is left; never fabricates.
     """
     if not source_path:
@@ -104,7 +105,13 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
             exc,
         )
         return None
+    had_raw_exif = "Raw profile type exif" in text
     ImageUtils.drop_orientation(text)
+    exif_bytes = _source_exif_bytes(source_path) if had_raw_exif else None
+    if exif_bytes:
+        text["Raw profile type exif"] = (
+            f"\nexif\n{len(exif_bytes):8}\n{exif_bytes.hex()}\n"
+        )
     if not text:
         return None
     info = PngImagePlugin.PngInfo()

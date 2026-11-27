@@ -428,7 +428,7 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
 
     Pillow then reads an orientation from a ``Raw profile type exif`` chunk,
     or failing that from the XMP, and either would turn the upright output
-    a second time.
+    a second time. The rest of either is kept.
     """
     from PIL import PngImagePlugin
 
@@ -436,6 +436,7 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
         source = os.path.join(temp_dir, "sideways.png")
         exif = Image.Exif()
         exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
         raw = exif.tobytes()
         info = PngImagePlugin.PngInfo()
         info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
@@ -454,7 +455,7 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
             assert out.getexif().get(0x0112, 1) == 1, (
                 "output carried the source's orientation and will be double-rotated"
             )
-            # The rest of the XMP is kept.
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
             assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
 
 
