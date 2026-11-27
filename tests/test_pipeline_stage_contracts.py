@@ -34,6 +34,7 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.tasks.task_outcome import RetryHold
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.vault import Vault
@@ -789,6 +790,46 @@ def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):
         assert task.params["picture_ids"] == [good]
 
 
+def test_a_tagger_that_fails_holds_back_only_its_own_pictures(tmp_path):
+    """A retag asked of a plugin that cannot load must not stop all tagging.
+
+    The failed batch leaves its pictures' sentinels, and they sit lowest in the
+    id-ordered window, so each probe after a hold on the whole finder was the
+    same broken plugin while every other picture waited. Its own pictures wait
+    out the hold, or the next sweep would load the broken plugin again at once.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        names = [f"e{index}.png" for index in range(6)]
+        ids = _seed_pending(vault, tmp_path, names)
+        broken = make_tag_sentinel("test-broken-tagger")
+
+        def add_faces_and_ask_the_broken_plugin(session: Session):
+            for pid in ids:
+                session.add(Face(picture_id=pid, face_index=-1))
+            # Five fill the window of 4 rows (see the test above).
+            for tag in session.exec(select(Tag).where(Tag.picture_id.in_(ids[:-1]))):
+                tag.tag = broken
+            session.commit()
+
+        vault.db.run_task(add_faces_and_ask_the_broken_plugin)
+        now = [0.0]
+        finder = MissingTagFinder(
+            vault.db,
+            _TagEngine,
+            backend_hold=RetryHold(cap_s=60.0, clock=lambda: now[0], rng=lambda: 0.0),
+        )
+        failed = finder.find_task()
+        assert failed.params["picture_ids"] == [ids[0]]
+        finder.on_task_complete(failed, RuntimeError("test-tagger-load-failure"))
+
+        task = finder.find_task()
+
+        assert task is not None and task.params["picture_ids"] == [ids[-1]]
+        assert finder.find_task() is None
+        now[0] += 60.0
+        assert finder.find_task().params["picture_ids"] == [ids[0]]
+
+
 def test_the_tagger_count_leaves_out_pictures_it_will_not_take_up(tmp_path):
     """ "Awaiting tagging" counts only what the tag finder would select.
 
@@ -929,8 +970,8 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
         vault.db.run_task(add_face_row)
         fetch = MissingTagFinder._fetch_missing_tags
 
-        def fetch_then_retag(session, *args):
-            pictures = fetch(session, *args)
+        def fetch_then_retag(session, *args, **kwargs):
+            pictures = fetch(session, *args, **kwargs)
             vault.db.tag_resets.mark_reset([pid])
             return pictures
 

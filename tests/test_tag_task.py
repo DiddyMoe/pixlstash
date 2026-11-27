@@ -20,9 +20,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 )
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import TaskStatus
-from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
-from pixlstash.tasks.task_outcome import RetryHold
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -1518,33 +1516,3 @@ def test_is_active_plugin_loaded_asks_the_model_that_would_run(
     )
 
     assert workflow.is_active_plugin_loaded(engine_override) is expected
-
-
-def test_the_tag_finder_waits_out_a_failed_load():
-    """A failed task keeps every sentinel; without a hold the next sweep
-    builds the same batch and loads the broken tagger again at once."""
-    now = [0.0]
-    rows = [SimpleNamespace(id=1, width=64, height=64, tags=[])]
-    database = SimpleNamespace(
-        unprocessable_images=SimpleNamespace(
-            active_suppressed_ids=set, is_suppressed=lambda _pid: False
-        ),
-        tag_resets=SimpleNamespace(current=lambda: 0),
-        run_immediate_read_task=lambda fn, *args: rows,
-    )
-    engine = SimpleNamespace(
-        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
-        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
-    )
-    finder = MissingTagFinder(
-        database,
-        lambda: engine,
-        backend_hold=RetryHold(cap_s=60.0, clock=lambda: now[0], rng=lambda: 0.0),
-    )
-
-    failed = finder.find_task()
-    finder.on_task_complete(failed, RuntimeError("test-tagger-load-failure"))
-
-    assert finder.find_task() is None
-    now[0] += 60.0
-    assert finder.find_task().params["picture_ids"] == [1]

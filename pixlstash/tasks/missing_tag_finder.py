@@ -5,7 +5,9 @@ from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import (
     Picture,
+    Tag,
     is_tag_sentinel,
+    make_tag_sentinel,
     parse_tag_engine_from_sentinel,
 )
 from pixlstash.pixl_logging import get_logger
@@ -25,14 +27,15 @@ class MissingTagFinder(BaseTaskFinder):
 
     A task that fails outright, such as one whose tagger did not load, leaves
     every picture's sentinel, so the next sweep would build the same batch and
-    load the tagger again at once. Such a failure holds the finder back on
-    :class:`RetryHold`, capped at :attr:`BACKEND_HOLD_CAP_S`; the next batch
-    after the hold is the probe, and a task that ends without error clears it.
-    A cancelled task holds nothing. In memory: a restart retries at once.
+    load the tagger again at once. Such a failure holds the engine the batch
+    tagged with (its sentinel's engine, else the active plugin) on
+    :class:`RetryHold`, capped at :attr:`BACKEND_HOLD_CAP_S`: none of that
+    engine's pictures are read until the hold expires, and the next batch for
+    it is the probe; other engines' work goes on. A task that ends without
+    error clears its engine's hold, and a cancelled task holds nothing. In
+    memory: a restart retries at once.
     """
 
-    #: The backend hold's only key.
-    _BACKEND = "backend"
     #: Longest wait between two attempts after a failed task, seconds.
     BACKEND_HOLD_CAP_S = 60.0
 
@@ -48,8 +51,8 @@ class MissingTagFinder(BaseTaskFinder):
             database: The vault database.
             engine_getter: Returns the inference engine, or ``None`` while
                 there is none.
-            backend_hold: Backoff after a task fails outright; a default one
-                capped at :attr:`BACKEND_HOLD_CAP_S` when omitted.
+            backend_hold: Per-engine backoff after a task fails outright; a
+                default one capped at :attr:`BACKEND_HOLD_CAP_S` when omitted.
         """
         super().__init__()
         self._db = database
@@ -59,6 +62,8 @@ class MissingTagFinder(BaseTaskFinder):
             if backend_hold is not None
             else RetryHold(cap_s=self.BACKEND_HOLD_CAP_S)
         )
+        # Task id -> the engine it tags with, the key of its backend hold.
+        self._task_engines: dict = {}
 
     def finder_name(self) -> str:
         return "MissingTagFinder"
@@ -80,8 +85,6 @@ class MissingTagFinder(BaseTaskFinder):
         tagger_settings = getattr(engine, "tagger_settings", None)
         active_tag_plugin = (tagger_settings or {}).get("active_tag_plugin")
         if not active_tag_plugin:
-            return None
-        if self._BACKEND in self._backend_hold.active():
             return None
 
         batch_limit = max(
@@ -110,7 +113,11 @@ class MissingTagFinder(BaseTaskFinder):
         reset_generation = self._db.tag_resets.current()
         pictures = self._db.run_immediate_read_task(
             lambda session: self._fetch_missing_tags(
-                session, batch_limit * (max_inflight + 1), suppressed_ids
+                session,
+                batch_limit * (max_inflight + 1),
+                suppressed_ids,
+                held_engines=self._backend_hold.active(),
+                active_engine=active_tag_plugin,
             )
         )
         if not pictures:
@@ -134,16 +141,18 @@ class MissingTagFinder(BaseTaskFinder):
         if not selected:
             return None
 
-        return TagTask(
+        task = TagTask(
             database=self._db,
             tagging_workflow=engine.tagging_workflow,
             pictures=selected,
             engine_override=first_engine,
             reset_generation=reset_generation,
         )
+        self._task_engines[task.id] = first_engine or active_tag_plugin
+        return task
 
     def on_task_complete(self, task, error) -> None:
-        """Hold the finder back if *task* failed, then release the batch.
+        """Hold *task*'s engine back if *task* failed, then release the batch.
 
         The hold is recorded before the claims are released: the planner may
         run ``find_task`` the moment a claim is let go, and a batch built
@@ -155,7 +164,8 @@ class MissingTagFinder(BaseTaskFinder):
             super().on_task_complete(task, error)
 
     def _settle_backend(self, task, error) -> None:
-        """Hold or clear the backend hold from how *task* ended."""
+        """Hold or clear *task*'s engine's hold from how *task* ended."""
+        engine = self._task_engines.pop(getattr(task, "id", None), None)
         if isinstance(error, TaskCancelledError) or (
             error is None and getattr(task, "status", None) == TaskStatus.CANCELLED
         ):
@@ -163,23 +173,30 @@ class MissingTagFinder(BaseTaskFinder):
             # error, only its status): nothing was learnt about the tagger.
             return
         if error is None:
-            self._backend_hold.clear(self._BACKEND)
+            self._backend_hold.clear(engine)
             return
         # Up to TAGGER_MAX_INFLIGHT tasks fail together when the tagger
         # cannot load; only the first of them lengthens the hold.
-        if self._BACKEND in self._backend_hold.active():
+        if engine in self._backend_hold.active():
             return
-        wait = self._backend_hold.hold(self._BACKEND)
+        wait = self._backend_hold.hold(engine)
         logger.warning(
-            "MissingTagFinder: a tagging task failed: %s. No new batch for "
-            "%.0f s; its pictures keep their place in the queue.",
+            "MissingTagFinder: a %r tagging task failed: %s. No new %r batch "
+            "for %.0f s; its pictures keep their place in the queue.",
+            engine,
             error,
+            engine,
             wait,
         )
 
     @staticmethod
     def _fetch_missing_tags(
-        session: Session, limit: int, suppressed_ids: Collection[int] = frozenset()
+        session: Session,
+        limit: int,
+        suppressed_ids: Collection[int] = frozenset(),
+        *,
+        held_engines: Collection[str] = frozenset(),
+        active_engine: str | None = None,
     ):
         # Per-row stage dependency: tag a picture once ITS faces are known, not
         # once the whole face stage has drained. Face extraction always writes
@@ -198,6 +215,16 @@ class MissingTagFinder(BaseTaskFinder):
             *awaiting_tagger_clauses(suppressed_ids),
             faces_known,
         )
+        # A held engine's pictures are left out ahead of the LIMIT, so they
+        # cannot fill the window: a sentinel naming it, and, when
+        # *active_engine* is held, the sentinel naming no engine.
+        if held_engines:
+            held = [make_tag_sentinel(name) for name in held_engines]
+            if active_engine in held_engines:
+                held.append(make_tag_sentinel(None))
+            stmt = stmt.where(
+                ~Picture.id.in_(select(Tag.picture_id).where(Tag.tag.in_(held)))
+            )
         return session.exec(
             stmt.options(
                 selectinload(Picture.tags),

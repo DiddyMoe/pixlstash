@@ -2069,7 +2069,7 @@ User plugin preferences are stored in a single `User.tagger_settings` JSON colum
 
 Models are lazily loaded on first `init()` call and can be unloaded after idle to free device memory unless `keep_models_in_memory` is set.
 
-A tag plugin that cannot load or tag fails its `TagTask` and never answers with no tags, which would finish the task as a success or mark its pictures tagged with nothing: `TaggingWorkflow.tag_images` raises `TaggerUnavailableError` for the PixlStash tagger, `LookupError` for a plugin that is not installed, and whatever a third-party plugin raised, a missing Python module included. The pictures keep their sentinel, and `MissingTagFinder` builds no new batch until its `RetryHold` (capped at `BACKEND_HOLD_CAP_S`, 60 s) expires; a task that ends without error clears it.
+A tag plugin that cannot load or tag fails its `TagTask` and never answers with no tags, which would finish the task as a success or mark its pictures tagged with nothing: `TaggingWorkflow.tag_images` raises `TaggerUnavailableError` for the PixlStash tagger, `LookupError` for a plugin that is not installed, and whatever a third-party plugin raised, a missing Python module included. The pictures keep their sentinel, and `MissingTagFinder` holds the engine the batch tagged with (its sentinel's engine, else the active plugin) on a `RetryHold` capped at `BACKEND_HOLD_CAP_S` (60 s): `_fetch_missing_tags` leaves that engine's pictures out of the read until the hold expires, so other engines' pictures go on being tagged; a task that ends without error clears its engine's hold.
 
 #### Which accelerator a model runs on
 
