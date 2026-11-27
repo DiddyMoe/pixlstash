@@ -2106,10 +2106,14 @@ class TrainingService:
         if not rows:
             return None
         shelved = {row["sha256"] for row in rows}
+        # A folder that lists no checkpoint could not be read (the final was
+        # there when the trainer's end was read), so nothing shows it landed.
+        checkpoints = read_run(run_dir).checkpoints
+        if not checkpoints:
+            return None
         # The final first: a run trained longer has models from its earlier
         # stretch, and its new final has none until its import lands.
-        checkpoints = reversed(read_run(run_dir).checkpoints)
-        if any(file_digest(c.path) not in shelved for c in checkpoints):
+        if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
             return None
         return {"stack_id": rows[0]["stack_id"], "imported": len(rows)}
 

@@ -3390,3 +3390,32 @@ def test_a_run_whose_import_stopped_after_its_first_file_is_not_completed(
 
     assert _job_status(hub, job["uuid"]).status == "error"
     assert len(importer.calls) == 1
+
+
+def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """A run trained longer has models from its earlier stretch. A folder that
+    cannot be listed at its end shows no checkpoint missing from the shelf, but
+    that does not mean the new stretch landed: it is imported, not reported
+    completed with its new files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    earlier = tmp_path / "earlier_stretch.safetensors"
+    earlier.write_bytes(b"the earlier stretch")
+    _shelve(hub, job["id"], earlier)
+    run_dir = str(checkpoints[0].parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert len(importer.calls) == 1
+    assert _job_status(hub, job["uuid"]).status == "error"
