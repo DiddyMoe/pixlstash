@@ -152,14 +152,12 @@ def _read_source(session: Session, ids: list[int]):
 def _copy_into(target, source_root: str, row) -> str:
     """Put one picture into *target*. Returns ``new``, ``duplicate`` or ``scrapheaped``."""
     source_path = ImageUtils.resolve_picture_path(source_root, row.file_path)
-    with open(source_path, "rb") as handle:
-        data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
     # The helper checks known matches before creating any file or thumbnail;
     # only fingerprints in `created` have written artifacts to clean up.
     fingerprints, existing, scrapheaped, created = _create_picture_imports(
         SimpleNamespace(vault=target),
-        [(data, ext, row.original_file_name)],
+        [(source_path, ext, row.original_file_name)],
         target.image_root,
     )
     fingerprint = fingerprints[0]
@@ -169,8 +167,12 @@ def _copy_into(target, source_root: str, row) -> str:
         return "scrapheaped"
 
     picture = created[fingerprint]
-    # The file was just written, so anything derived from it would say "now".
-    picture.created_at = row.created_at or picture.created_at
+    written = os.path.join(target.image_root, picture.file_path)
+    # With no date of its own, the copy is dated from itself (its EXIF, else
+    # now), not from the source file's mtime, which the import step reads.
+    picture.created_at = row.created_at or ImageUtils.extract_created_at_from_path(
+        written, is_video=picture.is_video
+    )
     picture.imported_at = datetime.now(timezone.utc)
     picture.score = row.score
     picture.description = row.description
@@ -192,7 +194,6 @@ def _copy_into(target, source_root: str, row) -> str:
         # Import construction writes the file (and may write a thumbnail)
         # before the database row is committed. Do not leave either behind
         # when persisting the row fails.
-        written = os.path.join(target.image_root, picture.file_path)
         try:
             os.remove(written)
         except OSError:
@@ -233,7 +234,7 @@ def register_routes(router, server):
         _refuse_token_pinned_elsewhere(request, payload.library_uuid)
         outcomes: dict[int, str] = {}
         try:
-            # ponytail: one synchronous request, one file in memory at a time.
+            # ponytail: one synchronous request, one file at a time.
             # A selection of long videos holds the connection for as long as
             # the copy takes; make it a background task with progress, like the
             # import, when that is felt.

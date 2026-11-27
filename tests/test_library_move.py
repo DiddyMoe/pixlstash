@@ -14,7 +14,7 @@ import io
 import json
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import cv2
 import numpy as np
@@ -220,6 +220,22 @@ class TestAMove:
         assert arrived["description"] == "boats at dusk"
         assert arrived["created_at"].replace(tzinfo=timezone.utc) == taken
         assert arrived["imported_at"] is not None
+
+    def test_a_picture_with_no_date_is_dated_by_its_copy(self, server, owner, other):
+        """Not by its source file's mtime, which says when that file was last
+        written in this library."""
+        picture_id = _add(server, _png(), created_at=None)
+        here = _here(server, picture_id)
+        old = datetime(2001, 1, 1, tzinfo=timezone.utc).timestamp()
+        os.utime(os.path.join(server.vault.image_root, here.file_path), (old, old))
+        started = datetime.now(timezone.utc)
+
+        assert _move(owner, other, [picture_id]).json()["moved"] == [picture_id]
+
+        (arrived,) = _there(server, other, here.pixel_sha)
+        assert arrived["created_at"].replace(tzinfo=timezone.utc) >= (
+            started - timedelta(minutes=1)
+        )
 
     def test_here_it_goes_to_the_scrapheap_and_one_undo_brings_it_back(
         self, server, owner, other

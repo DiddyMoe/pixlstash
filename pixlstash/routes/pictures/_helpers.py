@@ -134,7 +134,8 @@ def _create_picture_imports(
     server, uploaded_files, dest_folder, progress_callback=None, on_file_failed=None
 ):
     """
-    Given a list of (img_bytes, ext), create Picture objects for new images,
+    Given a list of (path, ext, original name), create Picture objects for
+    new images, copying each file into the library and leaving it in place,
     skipping content already in the vault (live OR scrapheaped) by pixel_sha.
     Returns (fingerprints, existing_map, scrapheaped_map, new_picture_map)
 
@@ -151,7 +152,7 @@ def _create_picture_imports(
 
     Args:
         server: The server instance.
-        uploaded_files: List of (img_bytes, ext) tuples.
+        uploaded_files: List of (path, ext, original name) tuples.
         dest_folder: Destination folder for images.
         progress_callback: Optional callable invoked after each image is written
             to disk. Receives no arguments. Used for incremental progress tracking.
@@ -167,19 +168,16 @@ def _create_picture_imports(
         one Picture per unique new file; repeated identical uploads share it.
     """
 
-    def create_fingerprint(img_bytes):
+    def create_fingerprint(path):
         return (
-            ImageUtils.calculate_hash_from_bytes(img_bytes),
-            len(img_bytes),
-            ImageUtils.calculate_full_hash_from_bytes(img_bytes),
+            ImageUtils.calculate_hash_from_file_path(path),
+            os.path.getsize(path),
+            ImageUtils.calculate_full_hash_from_file_path(path),
         )
 
     with concurrent.futures.ThreadPoolExecutor() as executor:
         fingerprints = list(
-            executor.map(
-                create_fingerprint,
-                (img_bytes for img_bytes, *_ in uploaded_files),
-            )
+            executor.map(create_fingerprint, (path for path, *_ in uploaded_files))
         )
 
     candidates = server.vault.db.run_immediate_read_task(
@@ -206,18 +204,20 @@ def _create_picture_imports(
         ):
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
-        img_bytes, ext, original_name = file_entry
+        path, ext, original_name = file_entry
         try:
             pic_uuid = str(uuid.uuid4()) + ext
-            logger.debug(f"Importing picture from uploaded bytes as id={pic_uuid}")
-            new_picture_map[fingerprint] = ImageUtils.create_picture_from_bytes(
+            logger.debug(f"Importing picture from {path} as id={pic_uuid}")
+            picture = ImageUtils.create_picture_from_file(
                 image_root_path=dest_folder,
-                image_bytes=img_bytes,
+                source_file_path=path,
                 picture_uuid=pic_uuid,
                 pixel_sha=sampled_sha,
-                original_file_name=original_name,
                 subfolder=subfolder,
+                record_source_name=False,
             )
+            picture.original_file_name = original_name
+            new_picture_map[fingerprint] = picture
             if progress_callback is not None:
                 progress_callback()
         except Exception as exc:

@@ -2790,15 +2790,19 @@ idle for an hour, or finished and unpolled for five minutes, is reaped with its
 keys. The reaper never touches a session with an upload in flight, a commit in
 progress or an import queued or running, and keeps one whose directory it could
 not remove so the next run retries. A failed import removes its staged files. A
-`.staging/` entry no session owns (a restart between upload and commit) is
-removed by the next reaper run once it is older than the idle TTL.
+`.staging/` entry no session or running one-shot import owns (a restart between
+upload and commit) is removed by the next reaper run once it is older than the
+idle TTL.
 
 The one-shot `POST /pictures/import` (the ComfyUI node's route) has none of the
-above. It shares only the caption limit: a caption over 1 MiB, sent or inside a
-zip, is left out of the import (that route answers with a task id and no
-`skipped[]`). A file it cannot import (content it cannot read as a picture or a
-video, or a failed write) is left out and the other files still import: its
-`results[]` entry has `status: "failed"`, the uploaded name in `file` and a
+above. It copies each picture or video it is sent, alone or inside a zip, to a
+file of its own under `.staging/`, never holding the batch in memory, and
+removes them when the import ends, whether it succeeded or failed; running out
+of space while copying answers the same `507` as a staged batch. It shares the
+caption limit: a caption over 1 MiB, sent or inside a zip, is left out of the
+import (that route answers with a task id and no `skipped[]`). A file it
+cannot import (content it cannot read as a picture or a video, or a failed
+write) is left out and the other files still import: its `results[]` entry has `status: "failed"`, the uploaded name in `file` and a
 fixed sentence in `error`, and it counts in `failed_count`. When every file
 fails, the import's `status` is `failed` and its `error` names up to five of
 them with their reasons.

@@ -16,7 +16,7 @@ def test_thumbnail_cleanup_preserves_original_persistence_error(tmp_path, monkey
     target_root.mkdir()
     copied_path = target_root / "copy.png"
     copied_path.write_bytes(b"copied picture")
-    picture = SimpleNamespace(file_path="copy.png", created_at=None)
+    picture = SimpleNamespace(file_path="copy.png", created_at=None, is_video=False)
     row = SimpleNamespace(
         id=7,
         file_path="source.png",

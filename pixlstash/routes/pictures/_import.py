@@ -163,7 +163,8 @@ def _remove_session_dir(server, staging_id: str, session: dict) -> bool:
 
 
 def _sweep_orphan_staging_dirs(server, now_ms: int) -> None:
-    """Remove entries under ``.staging/`` that no live session owns.
+    """Remove entries under ``.staging/`` that no live session or running
+    one-shot import owns.
 
     Sessions live in memory only, so a restart between upload and import
     leaves a directory nothing refers to. An entry is removed once it is older
@@ -173,7 +174,11 @@ def _sweep_orphan_staging_dirs(server, now_ms: int) -> None:
     staging_root = os.path.join(server.vault.image_root, ".staging")
     if is_link_or_missing(staging_root) or not os.path.isdir(staging_root):
         return
-    live_ids = set(server.staging_sessions)
+    live_ids = set(server.staging_sessions) | {
+        task_id
+        for task_id, task in list(server.import_tasks.items())
+        if task.get("status") == "in_progress"
+    }
     cutoff_s = now_ms / 1000.0 - _STAGING_SESSION_TTL_S
     try:
         names = os.listdir(staging_root)
@@ -537,6 +542,20 @@ def _staging_file_limit(staged: int) -> HTTPException:
     )
 
 
+def _remove_import_staging(task_id: str, staging_dir: str) -> None:
+    """Remove a one-shot import's staging directory. One that cannot be
+    removed is left to the orphan sweep."""
+    try:
+        shutil.rmtree(staging_dir)
+    except OSError as exc:
+        logger.warning(
+            "Import %s: could not remove staging directory %s: %s",
+            task_id,
+            staging_dir,
+            exc,
+        )
+
+
 def _staging_disk_full(
     staging_id: str, staging_dir: str, exc: OSError
 ) -> HTTPException:
@@ -849,14 +868,30 @@ def register_routes(router, server):
         uploaded_file_keys: list[tuple[str, str]] = []
         sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
+        task_id = str(uuid.uuid4())
+        # Each media file is copied to its own file here, so the batch is
+        # never held in memory; the import thread reads the files from here.
+        staging_dir = os.path.join(_staging_base_dir(), task_id)
+
+        def _stage(source, ext: str, name: str, key: tuple[str, str]) -> None:
+            """Copy one media file from *source* into the staging directory."""
+            path = os.path.join(staging_dir, f"{len(uploaded_files)}{ext}")
+            try:
+                with open(path, "xb") as out:
+                    shutil.copyfileobj(source, out)
+            except OSError as exc:
+                if exc.errno in _DISK_FULL_ERRNOS:
+                    raise _staging_disk_full(task_id, staging_dir, exc) from exc
+                raise
+            uploaded_files.append((path, ext, name))
+            uploaded_file_keys.append(key)
 
         def _read_zip(upload: UploadFile) -> None:
             """Read an uploaded zip's media and caption entries.
 
             Blocking file I/O on the spooled temporary file: the route is a
             plain ``def``, so it runs on a threadpool worker, never on the
-            event loop. Each media entry is read whole, because the
-            import takes the media as bytes.
+            event loop. Each media entry is copied to its own file.
             """
             upload_file = upload.file
             upload_file.seek(0, 2)
@@ -894,19 +929,18 @@ def register_routes(router, server):
                     is_caption = inner_ext in allowed_caption_exts
                     if not is_caption and inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
-                    with zip_file.open(info) as handle:
-                        data = (
-                            handle.read(_MAX_SIDECAR_BYTES + 1)
-                            if is_caption
-                            else handle.read()
-                        )
-                    if not data:
+                    if info.file_size == 0:
                         continue
                     base_name = os.path.basename(info.filename)
                     sidecar_key = (
                         _zip_member_folder("", info.filename),
                         _normalise_sidecar_stem(base_name),
                     )
+                    with zip_file.open(info) as handle:
+                        if is_caption:
+                            data = handle.read(_MAX_SIDECAR_BYTES + 1)
+                        else:
+                            _stage(handle, inner_ext, base_name, sidecar_key)
                     if is_caption:
                         if len(data) > _MAX_SIDECAR_BYTES:
                             logger.warning(
@@ -922,8 +956,6 @@ def register_routes(router, server):
                             data.decode("utf-8", errors="ignore"),
                         )
                         continue
-                    uploaded_files.append((data, inner_ext, base_name))
-                    uploaded_file_keys.append(sidecar_key)
                     added += 1
                 if added == 0:
                     logger.warning(
@@ -931,7 +963,12 @@ def register_routes(router, server):
                         upload.filename,
                     )
 
-        if file is not None:
+        if file is None:
+            logger.error("No files provided for import")
+            raise HTTPException(status_code=400, detail="No image provided")
+
+        os.mkdir(staging_dir)
+        try:
             for upload in file:
                 if not upload.filename:
                     continue
@@ -958,13 +995,15 @@ def register_routes(router, server):
                                 _MAX_SIDECAR_BYTES,
                             )
                             continue
+                        size = len(contents)
                     else:
-                        # Media is held whole until the import thread writes
-                        # it, because the import takes it as bytes.
-                        contents = upload.file.read()
-                    if not contents:
+                        # Measured here, read only by the copy into staging.
+                        upload.file.seek(0, 2)
+                        size = upload.file.tell()
+                        upload.file.seek(0)
+                    if not size:
                         continue
-                    if len(contents) > _MAX_UPLOAD_BYTES:
+                    if size > _MAX_UPLOAD_BYTES:
                         raise HTTPException(
                             status_code=413,
                             detail=(
@@ -984,28 +1023,46 @@ def register_routes(router, server):
                             upload.filename,
                         )
                         continue
-                    uploaded_files.append((contents, ext, upload.filename))
-                    uploaded_file_keys.append(
-                        ("", _normalise_sidecar_stem(upload.filename))
+                    _stage(
+                        upload.file,
+                        ext,
+                        upload.filename,
+                        ("", _normalise_sidecar_stem(upload.filename)),
                     )
-        else:
-            logger.error("No files provided for import")
-            raise HTTPException(status_code=400, detail="No image provided")
 
-        if not uploaded_files:
-            logger.error("No valid media files found for import")
-            raise HTTPException(
-                status_code=400,
-                detail="No valid media files found for import",
+            if not uploaded_files:
+                logger.error("No valid media files found for import")
+                raise HTTPException(
+                    status_code=400,
+                    detail="No valid media files found for import",
+                )
+
+            total_import_bytes = sum(
+                os.path.getsize(path) for path, *_ in uploaded_files
             )
+            free_bytes = shutil.disk_usage(dest_folder).free
+            required_bytes = int(total_import_bytes * 1.1)  # 10% headroom
+            if required_bytes > free_bytes:
+                free_gb = free_bytes / 1024**3
+                needed_gb = required_bytes / 1024**3
+                raise HTTPException(
+                    status_code=507,
+                    detail=(
+                        f"Not enough disk space. "
+                        f"Import needs {needed_gb:.2f} GB (including 10% headroom) "
+                        f"but only {free_gb:.2f} GB is available."
+                    ),
+                )
+        except BaseException:
+            _remove_import_staging(task_id, staging_dir)
+            raise
 
-        total_import_bytes_log = sum(len(data) for data, *_ in uploaded_files)
         logger.info(
             "Import request received: files=%d, sidecar_txt=%d, project_id=%s, total_bytes=%d",
             len(uploaded_files),
             len(sidecar_text_by_key),
             project_id,
-            total_import_bytes_log,
+            total_import_bytes,
         )
 
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
@@ -1020,22 +1077,6 @@ def register_routes(router, server):
                 if parsed_tags:
                     sidecar_tags_by_key[sidecar_key] = parsed_tags
 
-        total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
-        free_bytes = shutil.disk_usage(dest_folder).free
-        required_bytes = int(total_import_bytes * 1.1)  # 10% headroom
-        if required_bytes > free_bytes:
-            free_gb = free_bytes / 1024**3
-            needed_gb = required_bytes / 1024**3
-            raise HTTPException(
-                status_code=507,
-                detail=(
-                    f"Not enough disk space. "
-                    f"Import needs {needed_gb:.2f} GB (including 10% headroom) "
-                    f"but only {free_gb:.2f} GB is available."
-                ),
-            )
-
-        task_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
         server.import_tasks[task_id] = {
             "status": "in_progress",
@@ -1580,6 +1621,7 @@ def register_routes(router, server):
                 )
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
+                _remove_import_staging(task_id, staging_dir)
                 server.library_coordinator.release_read(background_lease)
 
         # Schedule independently from the ASGI/event-loop lifecycle. Using
@@ -1593,6 +1635,7 @@ def register_routes(router, server):
             server.import_tasks[task_id]["status"] = "failed"
             server.import_tasks[task_id]["stage"] = "failed"
             server.import_tasks[task_id]["error"] = "Library is unavailable."
+            _remove_import_staging(task_id, staging_dir)
             raise HTTPException(
                 status_code=503,
                 detail="Library is switching or unavailable. Try again.",
@@ -1607,6 +1650,7 @@ def register_routes(router, server):
             )
             worker.start()
         except Exception:
+            _remove_import_staging(task_id, staging_dir)
             server.library_coordinator.release_read(background_lease)
             raise
         return {"task_id": task_id}

@@ -1387,6 +1387,34 @@ def test_staging_dirs_no_session_owns_are_swept(shared):
     shutil.rmtree(fresh_orphan)
 
 
+def test_a_running_one_shot_import_keeps_its_staging_directory(shared):
+    """However old, a one-shot import's directory is its own while the import
+    runs; once it has ended the directory is an orphan like any other."""
+    srv, client = shared
+    _open_session(client)
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    running = os.path.join(staging_root, "test-import-running")
+    ended = os.path.join(staging_root, "test-import-ended")
+    srv.import_tasks["test-import-running"] = {"status": "in_progress"}
+    srv.import_tasks["test-import-ended"] = {"status": "completed"}
+    try:
+        stale = time.time() - import_mod._STAGING_SESSION_TTL_S - 60
+        for path in (running, ended):
+            os.makedirs(path)
+            with open(os.path.join(path, "0.png"), "wb") as fh:
+                fh.write(_png_bytes())
+            os.utime(path, (stale, stale))
+
+        _open_session(client)
+
+        assert os.path.isdir(running), "a running import's files are its own"
+        assert not os.path.lexists(ended)
+    finally:
+        srv.import_tasks.pop("test-import-running", None)
+        srv.import_tasks.pop("test-import-ended", None)
+        shutil.rmtree(running, ignore_errors=True)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="creating a symlink needs privileges on Windows"
 )
@@ -1648,6 +1676,91 @@ def test_the_one_shot_import_unpacks_a_zip_on_a_worker_thread(shared, monkeypatc
     assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
     assert reads, "the zip's entries were never read"
     assert not any(on_loop for _, on_loop in reads), reads
+
+
+def _noise_png() -> bytes:
+    """A 3 MiB picture: larger than one copy chunk on any platform."""
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (1024, 1024), os.urandom(1024 * 1024 * 3)).save(
+        buf, format="PNG"
+    )
+    return buf.getvalue()
+
+
+def test_the_one_shot_import_streams_each_file_to_disk(shared, monkeypatch):
+    """Neither a sent file nor a zip entry is read whole: each is copied to a
+    file of the import's own, the import works from those, and they are
+    removed when it ends."""
+    srv, client = shared
+    plain, zipped = _noise_png(), _noise_png()
+    baseline = _readers(srv)
+    reads, sources = [], []
+    real_read = tempfile.SpooledTemporaryFile.read
+    real_create = import_mod._create_picture_imports
+
+    def recording_read(self, *args):
+        data = real_read(self, *args)
+        reads.append(len(data))
+        return data
+
+    def recording_create(server, uploaded_files, *args, **kwargs):
+        sources.extend(entry[0] for entry in uploaded_files)
+        return real_create(server, uploaded_files, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tempfile.SpooledTemporaryFile, "read", recording_read)
+        patch.setattr(import_mod, "_create_picture_imports", recording_create)
+        r = client.post(
+            f"{API}/pictures/import",
+            files=[
+                ("file", ("t1.png", plain, "image/png")),
+                ("file", ("t.zip", _zip_bytes({"t2.png": zipped}), "application/zip")),
+            ],
+        )
+        assert r.status_code == 200, r.text
+        task_id = r.json()["task_id"]
+        status = wait_for_import_task(client, task_id)
+
+    assert reads, "the upload was never read"
+    assert max(reads) < min(len(plain), len(zipped)), max(reads)
+    staging_dir = os.path.join(srv.vault.image_root, ".staging", task_id)
+    assert len(sources) == 2
+    assert all(
+        isinstance(source, str) and os.path.dirname(source) == staging_dir
+        for source in sources
+    ), sources
+    assert status["status"] == "completed", status
+    assert status["imported_count"] == 2
+    _wait_for_readers(srv, baseline)
+    assert not os.path.lexists(staging_dir)
+
+
+def test_a_one_shot_import_out_of_disk_leaves_no_staged_files(shared, monkeypatch):
+    srv, client = shared
+    _open_session(client)
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    before = sorted(os.listdir(staging_root))
+    copies = []
+    real_copy = shutil.copyfileobj
+
+    def copy_until_full(source, dest, *args):
+        copies.append(dest.name)
+        if len(copies) == 2:
+            raise OSError(errno.ENOSPC, "test-disk-full", dest.name)
+        return real_copy(source, dest, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_mod.shutil, "copyfileobj", copy_until_full)
+        r = client.post(
+            f"{API}/pictures/import",
+            files=_parts(
+                {"u1.png": _png_bytes((90, 91, 92)), "u2.png": _png_bytes((93, 94, 95))}
+            ),
+        )
+    assert r.status_code == 507, r.text
+    assert _detail_code(r) == "insufficient_storage"
+    assert len(copies) == 2
+    assert sorted(os.listdir(staging_root)) == before
 
 
 # ---------------------------------------------------------------------------
