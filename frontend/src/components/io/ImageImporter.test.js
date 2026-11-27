@@ -616,13 +616,19 @@ describe("ImageImporter commit", () => {
     expect(window.sessionStorage.getItem("pixlstash:importRuns")).toBeNull();
   });
 
-  it("lets a reloaded import go when its commit never started", async () => {
+  it("says a reloaded import failed when its commit never started", async () => {
     const store = await reloadDuringCommit();
     fetchStagingStatus.mockResolvedValue(
       serverStatus({ stage: "staging", phase: null }),
     );
 
     store.startPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onlyRun(store)).toMatchObject({
+      status: "failed",
+      message: "Import failed: Import commit failed.",
+      label: "Import failed",
+    });
     await vi.advanceTimersByTimeAsync(60000);
 
     expect(fetchStagingStatus).toHaveBeenCalledTimes(1);

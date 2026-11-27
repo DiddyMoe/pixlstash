@@ -730,8 +730,14 @@ export const useTasksStore = defineStore("tasks", () => {
       );
       return { state: "completed", status };
     }
-    if (status.stage === "failed") {
-      const message = status.error || "Import failed";
+    if (status.stage === "failed" || status.stage === "staging") {
+      // `staging` carries no reason (refused, or never sent before a reload),
+      // so it reads as the importer's refusal without one.
+      const message =
+        status.error ||
+        (status.stage === "staging"
+          ? "Import commit failed."
+          : "Import failed");
       arrivals.fail(runId, message);
       finishImportRun(
         runId,
@@ -747,8 +753,7 @@ export const useTasksStore = defineStore("tasks", () => {
       );
       return { state: "failed", status };
     }
-    // Cancelled on the server, or a commit that never started: nothing was
-    // imported, the row and tiles leave.
+    // Cancelled on the server: nothing was imported, the row and tiles leave.
     unregisterImportAbort(runId);
     clearImportRun(runId);
     arrivals.dismiss(runId);
