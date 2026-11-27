@@ -82,7 +82,7 @@ from pixlstash.db_models import (
     Tag,
     UserToken,
 )
-from pixlstash.auth import COMFYUI_SCOPE, COMFYUI_SCOPE_REFUSAL
+from pixlstash.auth import COMFYUI_SCOPE, COMFYUI_SCOPE_REFUSAL, READ_SAFE_POST_MAX_IDS
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
@@ -837,6 +837,40 @@ class TestUnknownScopeFailsClosed(_SharedPictureLibrary):
         )
         assert r.status_code == 200, (
             f"READ_SAFE_POST_PATHS must stay reachable for a READ token: {r.text}"
+        )
+
+
+class TestReadSafePostBodiesAreBounded(_SharedPictureLibrary):
+    """A READ token's id-list body is bounded on every READ_SAFE_POST_PATHS
+    route that takes one; its in-scope ids still answer."""
+
+    @pytest.mark.parametrize(
+        "path, key, refused",
+        [
+            ("/pictures/export", "picture_ids", 422),
+            ("/pictures/thumbnails", "ids", 400),
+            ("/pictures/tags/bulk_fetch", "picture_ids", 422),
+            ("/picture_sets/membership", "picture_ids", 422),
+            ("/projects/membership", "picture_ids", 422),
+            ("/characters/membership", "picture_ids", 422),
+        ],
+    )
+    def test_an_id_list_past_the_cap_is_refused(self, library_env, path, key, refused):
+        client = TestClient(library_env.server.api)
+        headers = {"Authorization": f"Bearer {library_env.read_token}"}
+
+        r = client.post(
+            f"{API}{path}",
+            json={key: library_env.picture_ids},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+
+        too_many = list(range(1, READ_SAFE_POST_MAX_IDS + 2))
+        r = client.post(f"{API}{path}", json={key: too_many}, headers=headers)
+        assert r.status_code == refused, (
+            f"{path} took {len(too_many)} ids from a READ token: "
+            f"{r.status_code} {r.text[:200]}"
         )
 
 

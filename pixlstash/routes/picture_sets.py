@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 from sqlalchemy import desc, exists, func, nullslast
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.authz.membership import (
     enforce_project_path_scope,
     enforce_set_scope,
@@ -1081,7 +1082,9 @@ def create_router(server) -> APIRouter:
     )
     def get_batch_membership(
         request: Request,
-        picture_ids: list[SqliteInt] = Body(default=[]),
+        picture_ids: list[SqliteInt] = Body(
+            default=[], max_length=READ_SAFE_POST_MAX_IDS
+        ),
         include_deleted: bool = Body(False),
     ):
         if not picture_ids:

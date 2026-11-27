@@ -208,6 +208,11 @@ READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
     }
 )
 
+# The most ids one body on a READ_SAFE_POST_PATHS route may carry. The bound
+# sits far above any real selection because the grid sends a whole selection
+# in one body: an export is one archive and cannot be split into requests.
+READ_SAFE_POST_MAX_IDS = 200_000
+
 # GET paths that must not be accessible to scoped (share) tokens. READ tokens
 # are allowed to access content (pictures, picture_sets, characters, projects)
 # but must never expose server filesystem, import-folder configuration, or any

@@ -21,6 +21,7 @@ from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Character,
@@ -309,6 +310,11 @@ def register_routes(router, server):
         ids = payload.get("ids", [])
         if not isinstance(ids, list):
             raise HTTPException(status_code=400, detail="'ids' must be a list")
+        if len(ids) > READ_SAFE_POST_MAX_IDS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"At most {READ_SAFE_POST_MAX_IDS} ids may be sent per request",
+            )
 
         # Scope guard (BOLA): a READ-scoped share token may only resolve
         # thumbnails for pictures within its granted resource.  None == owner /

@@ -24,6 +24,7 @@ from sqlalchemy import exists, func
 from sqlmodel import Session, delete, select, update
 from starlette.concurrency import run_in_threadpool
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.authz.membership import (
     enforce_character_scope,
     enforce_project_path_scope,
@@ -1281,7 +1282,9 @@ def create_router(server) -> APIRouter:
     )
     def get_batch_character_membership(
         request: Request,
-        picture_ids: list[SqliteInt] = Body(default=[], embed=True),
+        picture_ids: list[SqliteInt] = Body(
+            default=[], embed=True, max_length=READ_SAFE_POST_MAX_IDS
+        ),
     ):
         if not picture_ids:
             return {"character_assignments": {}, "pictures_with_faces": []}

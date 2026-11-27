@@ -4,6 +4,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, delete, select
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.db_models import (
     Picture,
     Tag,
@@ -676,7 +677,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=500, detail="Failed to list tags")
 
     class BulkFetchTagsRequest(BaseModel):
-        picture_ids: list[SqliteInt] = []
+        picture_ids: list[SqliteInt] = Field([], max_length=READ_SAFE_POST_MAX_IDS)
 
     @router.post(
         "/pictures/tags/bulk_fetch",

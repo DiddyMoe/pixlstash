@@ -16,6 +16,7 @@ from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.authz.membership import (
     enforce_project_path_scope,
     enforce_project_scope,
@@ -303,7 +304,9 @@ def create_router(server) -> APIRouter:
     )
     def get_batch_project_membership(
         request: Request,
-        picture_ids: list[SqliteInt] = Body(default=[], embed=True),
+        picture_ids: list[SqliteInt] = Body(
+            default=[], embed=True, max_length=READ_SAFE_POST_MAX_IDS
+        ),
     ):
         if not picture_ids:
             return {"project_assignments": {}, "unassigned_picture_ids": []}

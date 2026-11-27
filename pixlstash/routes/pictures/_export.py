@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select
 from typing import Literal, Optional
 
+from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
@@ -65,7 +66,9 @@ class ExportByIdsRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    picture_ids: list[SqliteInt] = Field(min_length=1)
+    picture_ids: list[SqliteInt] = Field(
+        min_length=1, max_length=READ_SAFE_POST_MAX_IDS
+    )
     caption_mode: Literal["none", "description", "tags"] = "description"
     include_character_name: bool = False
     use_original_file_names: bool = False
