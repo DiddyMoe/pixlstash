@@ -553,6 +553,11 @@ class FullRestoreMixin:
             # already queued behind this task re-baselines on the restored
             # library instead of reading the whole file as an anchor change.
             self._vault.smart_score_anchor_watch.forget_baseline()
+            # Holds are keyed by picture id, and in the restored library an id
+            # names another picture, or none until an import takes it back.
+            holds = self._vault.db.unprocessable_images
+            for picture_id in holds.snapshot():
+                holds.discard(picture_id)
 
         def _post_restore_cleanup(session):
             # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``

@@ -292,6 +292,31 @@ def test_full_restore_does_not_read_the_restored_library_as_an_anchor_change(ser
     assert restored.smart_score == 0.5
 
 
+def test_full_restore_leaves_no_hold_on_an_id_the_restored_library_gives_out(server):
+    """``Picture.id`` has no AUTOINCREMENT, so an id the snapshot lacks is given out again.
+
+    A hold kept from the replaced library would keep the next picture imported
+    under that id out of every finder for as long as the old file is unchanged.
+    """
+    _create_file(server, "kept.jpg")
+    _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    added_path = os.path.join(server.vault.image_root, "added.jpg")
+    with open(added_path, "wb") as fh:
+        fh.write(b"not an image")
+    added = _add_picture(server, filename="added.jpg")
+    registry = server.vault.db.unprocessable_images
+    assert registry.mark_unprocessable(added.id, added_path)
+
+    report = server.vault.restore_service.restore_full(cp.id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+
+    imported = _add_picture(server, filename="imported.jpg")
+    assert imported.id == added.id
+    assert not registry.is_suppressed(imported.id)
+
+
 def test_the_location_guard_is_released_before_the_restore_swap(server, monkeypatch):
     """No open guard fd may survive to the ``os.replace`` of ``vault.db``.
 
