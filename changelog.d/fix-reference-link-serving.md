@@ -1,0 +1,3 @@
+- Fixed: a picture in a reference folder that is replaced by a link to a system
+  file or to PixlStash's own databases is no longer served, shared, exported or
+  sent to a workflow.

@@ -23,6 +23,7 @@ from PIL.PngImagePlugin import PngInfo
 from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sqlite_ints import parse_sqlite_int
 from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
@@ -69,16 +70,15 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
-        if not file_path or not os.path.isfile(file_path):
+        sendable = picture_file_to_send(server, pic.file_path)
+        if sendable is None:
             logger.error(
                 f"File path missing or does not exist for picture id={pic.id}, file_path={pic.file_path}"
             )
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
+        file_path, file_stat = sendable
         if pic.format.lower() != ext.lower():
             logger.error(
                 f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
@@ -266,7 +266,9 @@ def register_routes(router, server):
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
-        response = FileResponse(file_path, media_type=media_type)
+        response = CheckedFileResponse(
+            file_path, stat_result=file_stat, media_type=media_type
+        )
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'

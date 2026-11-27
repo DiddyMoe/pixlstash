@@ -131,7 +131,7 @@ from pixlstash.hub.workflows import (
     unvouched_model_values,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import require_hub
+from pixlstash.routes._helpers import picture_file_to_send, require_hub
 from pixlstash.services.a1111_recipe import reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
     CLIP_TYPE_BY_FAMILY,
@@ -7209,14 +7209,13 @@ def create_router(server) -> APIRouter:
                     ),
                 )
             file_path, pixel_sha = kept[picture_id]
-            path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-            if not path or not os.path.isfile(path):
+            sendable = picture_file_to_send(server, file_path)
+            if sendable is None:
                 logger.warning(
                     "Picture %s cannot fill a picture input: its file %r "
-                    "(resolved %r) is not on disk.",
+                    "is not on disk.",
                     picture_id,
                     file_path,
-                    path,
                 )
                 raise HTTPException(
                     status_code=404,
@@ -7225,6 +7224,7 @@ def create_router(server) -> APIRouter:
                         "cannot fill a picture input."
                     ),
                 )
+            path = sendable[0]
             extension = os.path.splitext(path)[1].lower()
             if not _UPLOAD_EXTENSION_RE.match(extension):
                 extension = ""

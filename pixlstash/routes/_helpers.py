@@ -18,6 +18,13 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.library_roots import library_folders
+from pixlstash.utils.path_utils import path_is_within, real_path
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+
+logger = get_logger(__name__)
 
 
 def picture_referenced_by_project(
@@ -125,6 +132,48 @@ def regular_file_stat(path: str) -> os.stat_result | None:
     except OSError:
         return None
     return info if stat.S_ISREG(info.st_mode) else None
+
+
+def picture_file_to_send(server, stored_path: str) -> tuple[str, os.stat_result] | None:
+    """The file a picture's stored path leads to, as ``(resolved, checked)``.
+
+    *checked* is *resolved*'s :func:`regular_file_stat`. Send *resolved* with
+    *checked* through :class:`CheckedFileResponse`, or copy *resolved*: the
+    stored path opened again would follow a link repointed since this check.
+
+    ``None`` when no regular file is there, and when a reference picture (an
+    absolute stored path) leads into a restricted system directory or into
+    PixlStash's own data: a library folder, where ``vault.db`` lives, or the
+    config folder beside ``hub.db``. A reference folder's files belong to
+    whoever can write there, and any of them can become a link after the scan.
+    A picture whose own folder is inside one of those is the owner's doing and
+    is not refused.
+
+    Raises:
+        LibraryRootsUnavailable: The library folders could not be listed.
+    """
+    path = ImageUtils.resolve_picture_path(server.vault.image_root, stored_path)
+    if not path:
+        return None
+    resolved = real_path(path)
+    if os.path.isabs(stored_path):
+        refusal = validate_reference_folder_path(resolved)
+        if refusal is None:
+            data_folders = [
+                *library_folders(server.library_registry, server.vault),
+                os.path.dirname(server.server_config_path),
+            ]
+            for folder in data_folders:
+                if path_is_within(resolved, folder) and not path_is_within(
+                    os.path.dirname(path), folder
+                ):
+                    refusal = f"it leads into PixlStash's own data in {folder}"
+                    break
+        if refusal:
+            logger.warning("Refusing to send %s: %s", path, refusal)
+            return None
+    checked = regular_file_stat(resolved)
+    return None if checked is None else (resolved, checked)
 
 
 class CheckedFileResponse(FileResponse):

@@ -13363,6 +13363,37 @@ def test_a_binned_picture_cannot_fill_an_input(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+def test_a_picture_linked_into_pixlstash_data_cannot_fill_an_input(i2i):
+    """A reference picture swapped for a link into the config folder.
+
+    Refused before anything goes to ComfyUI; one linked to an ordinary file
+    elsewhere uploads that file.
+    """
+    hub_db = os.path.join(os.path.dirname(i2i.server.server_config_path), "hub.db")
+    refused = _add_picture(i2i.server, i2i.tmp_path, "hub.png")
+    linked = _add_picture(i2i.server, i2i.tmp_path, "linked.png")
+    elsewhere = i2i.tmp_path / "elsewhere.png"
+    elsewhere.write_bytes(b"\x89PNG elsewhere")
+    for name, target in (("hub.png", hub_db), ("linked.png", elsewhere)):
+        os.unlink(i2i.tmp_path / name)
+        try:
+            os.symlink(target, i2i.tmp_path / name)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"picture_ids": [refused], "target": RUN_WF}
+    )
+    assert r.status_code == 404, r.text
+    assert i2i.uploads == [] and i2i.submitted == []
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"picture_ids": [linked], "target": RUN_WF}
+    )
+    assert r.status_code == 200, r.text
+    assert [upload["path"] for upload in i2i.uploads] == [os.path.realpath(elsewhere)]
+
+
 def test_the_selection_can_be_sent_to_one_input_by_name(i2i):
     """`picture_id: null` is "my selection goes here", for two open inputs."""
     i2i.graph = _i2i_graph(references=1)

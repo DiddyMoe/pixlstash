@@ -16,6 +16,7 @@ from PIL import Image, PngImagePlugin
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.routes._helpers import picture_file_to_send
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -928,18 +929,13 @@ class ExportUtils:
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
-            if (
-                hasattr(pic, "file_path")
-                and pic.file_path
-                and os.path.exists(
-                    ImageUtils.resolve_picture_path(
-                        server.vault.image_root, pic.file_path
-                    )
-                )
-            ):
-                full_path = ImageUtils.resolve_picture_path(
-                    server.vault.image_root, pic.file_path
-                )
+            sendable = (
+                picture_file_to_send(server, pic.file_path)
+                if getattr(pic, "file_path", None)
+                else None
+            )
+            if sendable is not None:
+                full_path = sendable[0]
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
                     orig_name = getattr(pic, "original_file_name", None)
@@ -1136,10 +1132,10 @@ class ExportUtils:
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic.file_path
-            )
-            if os.path.exists(path) and (clips or not VideoUtils.is_video_file(path)):
+            sendable = picture_file_to_send(server, pic.file_path)
+            if sendable is not None and (
+                clips or not VideoUtils.is_video_file(sendable[0])
+            ):
                 kept.append(pic)
         return kept
 

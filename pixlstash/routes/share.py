@@ -13,12 +13,12 @@ import os
 from io import BytesIO
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from PIL import Image
 
+from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.services import share_service
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -74,11 +74,10 @@ def create_router(server) -> APIRouter:
         if fmt_lower != ext:
             return _not_found
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
-        if not file_path or not os.path.isfile(file_path):
+        sendable = picture_file_to_send(server, pic.file_path)
+        if sendable is None:
             return _not_found
+        file_path, file_stat = sendable
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
 
@@ -135,7 +134,9 @@ def create_router(server) -> APIRouter:
         from email.utils import formatdate
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        response = FileResponse(file_path, media_type=media_type)
+        response = CheckedFileResponse(
+            file_path, stat_result=file_stat, media_type=media_type
+        )
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'

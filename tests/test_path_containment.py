@@ -12,15 +12,20 @@ deletes or overwrites:
   reference folder OUTSIDE the image root is still purged, because
   over-blocking a delete strands files and is its own regression.
 
-Reads are deliberately not contained. Whoever can write the vault DB can read
-those files directly, so refusing to serve them buys little, while a false
-refusal presents to a desktop user as their pictures failing to load.
+Reads are deliberately not contained to a root. Whoever can write the vault DB
+can read those files directly, so refusing to serve them buys little, while a
+false refusal presents to a desktop user as their pictures failing to load. A
+reference picture that leads into a system directory or PixlStash's own data is
+the exception: whoever can write the reference folder can make it a link.
 """
 
+import io
 import json
 import ntpath
 import os
 import tempfile
+import time
+import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -50,6 +55,7 @@ from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_path,
 )
+from tests.utils import API_PREFIX, bearer_client, mint_read_token
 
 
 @pytest.fixture(scope="module")
@@ -958,3 +964,101 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
+
+
+def _exported_members(client) -> list[bytes]:
+    started = client.get(f"{API_PREFIX}/pictures/export")
+    assert started.status_code == 200, started.text
+    task_id = started.json()["task_id"]
+    for _ in range(150):
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+        ).json()["status"]
+        if status in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert status == "completed", status
+    got = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    assert got.status_code == 200, got.text
+    with zipfile.ZipFile(io.BytesIO(got.content)) as archive:
+        return sorted(
+            archive.read(name)
+            for name in archive.namelist()
+            if not name.endswith(".txt")
+        )
+
+
+def test_a_reference_picture_linked_into_system_or_pixlstash_data_is_not_sent(
+    server, tmp_path
+):
+    """A reference folder's file swapped for a link after the scan.
+
+    Refused for the owner, a READ token and a share link, and left out of the
+    export, when the link leads into a blocklisted directory or into the
+    library folder or config folder (``vault.db``, ``hub.db``). A plain picture
+    and one linked to an ordinary file elsewhere are still sent.
+    """
+    if not os.path.isfile("/etc/passwd"):
+        pytest.skip("no /etc/passwd on this platform")
+    folder = tmp_path / "refs"
+    elsewhere = tmp_path / "elsewhere" / "pic.png"
+    _write_png(str(elsewhere))
+    targets = {
+        "system": "/etc/passwd",
+        "vault_db": os.path.join(server.vault.image_root, "vault.db"),
+        "hub_db": os.path.join(os.path.dirname(server.server_config_path), "hub.db"),
+        "linked": str(elsewhere),
+        "plain": None,
+    }
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = {}
+    for name, target in targets.items():
+        path = folder / f"{name}.png"
+        if target is None:
+            _write_png(str(path))
+        else:
+            os.makedirs(folder, exist_ok=True)
+            try:
+                os.symlink(target, path)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlinks are not available here")
+
+        def _do(session, path=str(path)):
+            pic = Picture(file_path=path, reference_folder_id=folder_id, format="png")
+            session.add(pic)
+            session.commit()
+            return pic.id
+
+        ids[name] = server.vault.db.run_task(_do)
+
+    owner = TestClient(server.api)
+    login = owner.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+    clients = {
+        "owner": owner,
+        "read": bearer_client(server, mint_read_token(owner, "read", watermark=False)),
+    }
+    anonymous = TestClient(server.api)
+    served = {}
+    for name, pid in ids.items():
+        for who, client in clients.items():
+            got = client.get(f"{API_PREFIX}/pictures/{pid}.png")
+            served[(who, name)] = got.status_code
+        share = mint_read_token(
+            owner, "share", resource_type="picture", resource_id=pid, watermark=False
+        )
+        served[("share", name)] = anonymous.get(
+            f"http://testserver/share/{share}.png"
+        ).status_code
+
+    sent = {"linked", "plain"}
+    assert served == {
+        (who, name): 200 if name in sent else 404
+        for name in targets
+        for who in ("owner", "read", "share")
+    }
+    assert _exported_members(owner) == sorted(
+        [elsewhere.read_bytes(), (folder / "plain.png").read_bytes()]
+    )
