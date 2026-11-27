@@ -11,6 +11,7 @@ exception to the origin-aware event envelope; its contract is documented on the
 function itself and in ``docs/backend_architecture.md`` §15. Preserve it exactly.
 """
 
+import functools
 import ipaddress
 import json
 import math
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -1812,13 +1814,25 @@ def _download_comfyui_image(
     return path, ext
 
 
-def _unique_edit_filename(output_dir: str, stem: str, ext: str) -> str:
-    """Return ``{stem}_edit{n}{ext}`` with the first n >= 1 that is unused in output_dir."""
+def _publish_as_edit(
+    output_dir: str, stem: str, ext: str, publish: Callable[..., Picture]
+) -> Picture:
+    """Publish as ``{stem}_edit{n}{ext}`` in output_dir, with the first n >= 1 free.
+
+    *publish* takes the name as ``picture_uuid`` and claims it exclusively, so
+    a name another writer takes after it was found free fails with
+    FileExistsError, and the next n is tried.
+    """
     n = 1
     while True:
         candidate = f"{stem}_edit{n}{ext}"
-        if not os.path.exists(os.path.join(output_dir, candidate)):
-            return candidate
+        path = os.path.join(output_dir, candidate)
+        if not os.path.lexists(path):
+            try:
+                return publish(picture_uuid=candidate)
+            except FileExistsError:
+                if not os.path.lexists(path):
+                    raise
         n += 1
 
 
@@ -1871,20 +1885,22 @@ def _import_comfyui_outputs(
         if fingerprint in existing_map or fingerprint in new_picture_map:
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
-        if output_dir and source_file_stem:
-            pic_uuid = _unique_edit_filename(output_dir, source_file_stem, ext)
-        else:
-            pic_uuid = f"{uuid.uuid4()}{ext}"
-        new_picture_map[fingerprint] = ImageUtils.create_picture_from_file(
+        publish = functools.partial(
+            ImageUtils.create_picture_from_file,
             server.vault.image_root,
             path,
-            picture_uuid=pic_uuid,
             pixel_sha=sampled_sha,
             subfolder=subfolder,
             output_dir=output_dir,
             reference_folder_id=reference_folder_id,
             record_source_name=False,
         )
+        if output_dir and source_file_stem:
+            new_picture_map[fingerprint] = _publish_as_edit(
+                output_dir, source_file_stem, ext, publish
+            )
+        else:
+            new_picture_map[fingerprint] = publish(picture_uuid=f"{uuid.uuid4()}{ext}")
     new_pictures = list(new_picture_map.values())
 
     def import_task(session, published):

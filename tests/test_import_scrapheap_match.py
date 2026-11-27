@@ -1340,6 +1340,78 @@ def test_generation_import_overlapping_a_staged_import_adds_one_picture(
     assert results["second"] == ([], staged_ids), results
 
 
+def _edit_of(srv, folder, data) -> None:
+    """Import *data* as an edit of ``photo.png`` in reference folder *folder*."""
+    _import_output_images(
+        srv,
+        [(data, ".png")],
+        output_dirs=[str(folder)],
+        reference_folder_ids=[None],
+        source_file_names=["photo"],
+    )
+
+
+def test_overlapping_edits_of_one_reference_picture_each_get_a_file(
+    owner_server, monkeypatch, tmp_path
+):
+    """Two plugin runs that both found ``photo_edit1.png`` free land on two names.
+
+    The outputs hold the same bytes, and neither run's lookup sees the other's
+    picture before it commits, so each publishes one.
+    """
+    srv, _client = owner_server
+    data = _png_bytes((70, 80, 90))
+    folder = tmp_path / "reference"
+    folder.mkdir()
+    both_named = threading.Barrier(2, timeout=30)
+    named: set[threading.Thread] = set()
+    real_publish = ImageUtils.create_picture_from_bytes
+
+    def _publish(*args, **kwargs):
+        if threading.current_thread() not in named:
+            named.add(threading.current_thread())
+            both_named.wait()
+        return real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(_publish))
+    errors = []
+
+    def _run():
+        try:
+            _edit_of(srv, folder, data)
+        except Exception as exc:  # surfaced by the assertion below
+            errors.append(exc)
+
+    runs = [threading.Thread(target=_run) for _ in range(2)]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join(timeout=60)
+
+    assert errors == []
+    paths = sorted(_vault_path(srv, picture_id) for picture_id in _picture_ids(srv))
+    assert [os.path.basename(path) for path in paths] == [
+        "photo_edit1.png",
+        "photo_edit2.png",
+    ]
+    for path in paths:
+        with open(path, "rb") as handle:
+            assert handle.read() == data
+
+
+def test_an_edit_passes_over_a_link_holding_its_name(owner_server, tmp_path):
+    srv, _client = owner_server
+    folder = tmp_path / "reference"
+    folder.mkdir()
+    (folder / "photo_edit1.png").symlink_to(tmp_path / "missing.png")
+
+    _edit_of(srv, folder, _png_bytes((90, 80, 70)))
+
+    (picture_id,) = _picture_ids(srv)
+    assert os.path.basename(_vault_path(srv, picture_id)) == "photo_edit2.png"
+    assert (folder / "photo_edit1.png").is_symlink()
+
+
 # ---------------------------------------------------------------------------
 # A watch folder skips only a file whose full content is already there
 # ---------------------------------------------------------------------------

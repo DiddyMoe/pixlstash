@@ -786,8 +786,12 @@ def test_an_import_never_takes_a_link_at_its_name_as_its_file(tmp_path):
     assert sorted(os.listdir(library)) == ["taken.jpg"]
 
 
-def test_an_import_of_the_bytes_already_at_its_name_keeps_that_file(tmp_path):
-    """The same import run twice is not an error, and leaves one file."""
+def test_an_import_never_takes_a_file_with_its_bytes_at_its_name(tmp_path):
+    """The same bytes at the name are still another picture's file.
+
+    Taken as the import's own, one file would back two pictures, and deleting
+    either would destroy the other's.
+    """
     source = tmp_path / "photo.jpg"
     _rotated_photo(source)
     data = source.read_bytes()
@@ -795,10 +799,48 @@ def test_an_import_of_the_bytes_already_at_its_name_keeps_that_file(tmp_path):
     library.mkdir()
     (library / "same.jpg").write_bytes(data)
 
+    with pytest.raises(FileExistsError):
+        ImageUtils.create_picture_from_bytes(
+            str(library), data, picture_uuid="same.jpg"
+        )
+
+    assert sorted(os.listdir(library)) == ["same.jpg"]
+
+
+def test_two_imports_given_one_name_never_both_land_on_it(tmp_path, monkeypatch):
+    """The second import to reach a name is refused, never replaced.
+
+    It publishes while the first is renaming its copy onto that name, after
+    any look at the name the first could make.
+    """
+    source = tmp_path / "photo.jpg"
+    _rotated_photo(source)
+    first = source.read_bytes()
+    buffer = io.BytesIO()
+    _tile().save(buffer, "PNG")
+    second = buffer.getvalue()
+    library = tmp_path / "library"
+    library.mkdir()
+    real_replace = os.replace
+    outcome = []
+
+    def _replace(src, dst, *args, **kwargs):
+        if not outcome:
+            outcome.append(None)
+            try:
+                outcome[0] = ImageUtils.create_picture_from_bytes(
+                    str(library), second, picture_uuid="name.jpg"
+                )
+            except FileExistsError as exc:
+                outcome[0] = exc
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", _replace)
+
     picture = ImageUtils.create_picture_from_bytes(
-        str(library), data, picture_uuid="same.jpg"
+        str(library), first, picture_uuid="name.jpg"
     )
 
-    assert (picture.file_path, picture.size_bytes) == ("same.jpg", len(data))
-    assert (library / "same.jpg").read_bytes() == data
-    assert [name for name in os.listdir(library) if ".part" in name] == []
+    assert isinstance(outcome[0], FileExistsError), outcome
+    assert picture.file_path == "name.jpg"
+    assert (library / "name.jpg").read_bytes() == first

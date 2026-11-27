@@ -166,7 +166,6 @@ from pixlstash.services.comfyui_service import (  # noqa: F401
     _fetch_comfyui_history,
     _import_comfyui_outputs,
     _set_source_picture_id_on_pictures,
-    _unique_edit_filename,
     _wait_for_comfyui_outputs,
 )
 

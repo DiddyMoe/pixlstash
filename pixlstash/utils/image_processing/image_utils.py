@@ -1,7 +1,6 @@
 """Image loading, thumbnail generation, metadata extraction, and picture creation utilities."""
 
 import cv2
-import errno
 import functools
 import hashlib
 import os
@@ -1222,11 +1221,13 @@ class ImageUtils:
         in-progress file in the destination folder, hidden so no folder walk
         indexes it. Hash, format, dimensions, orientation, thumbnail and date
         are all derived from that file; only then is it renamed onto its final
-        name with ``os.replace``, which is atomic on one filesystem. A reader
-        never sees a partial file at that name, and a full disk or a process
-        that dies mid-write leaves none there; on any failure the process sees,
-        the in-progress file is removed. Nothing is fsynced, so a power loss
-        straight after the rename can still leave the name holding fewer bytes.
+        name with ``os.replace``, which is atomic on one filesystem, once
+        :meth:`_move_into_place` has claimed that name. A reader never sees a
+        partial file at that name, only the empty claim for that moment, and a
+        full disk or a process that dies mid-write leaves nothing there; on any
+        failure the process sees, the in-progress file is removed. Nothing is
+        fsynced, so a power loss straight after the rename can still leave the
+        name holding fewer bytes.
 
         The parameters are those of :meth:`create_picture_from_bytes`, plus:
 
@@ -1420,36 +1421,24 @@ class ImageUtils:
 
     @staticmethod
     def _move_into_place(part_path: str, full_path: str) -> None:
-        """Rename a finished in-progress file onto its final name.
+        """Rename a finished in-progress file onto its final name, which must be free.
 
-        A file already at that name when it is checked is never overwritten,
-        and never taken as the new picture unless it is a regular file holding
-        exactly the same bytes (same size and SHA-256); then it is kept and the
-        in-progress copy dropped. A link there is never followed. Two imports
-        racing to the same name are not guarded against: one that takes the
-        name between the check and the rename is replaced by the other.
+        The name is claimed first with an exclusive create, which fails when
+        anything is there, a link included, and succeeds for only one of two
+        writers given the same name; the rename then replaces only that claim.
+        A file already at the name is never overwritten or taken as the new
+        picture's, even holding the same bytes: it is another picture's file
+        or someone else's.
 
         Raises:
-            FileExistsError: Something else already has that name.
+            FileExistsError: Something already has that name.
         """
-        if os.path.lexists(full_path):
-            same = (
-                not os.path.islink(full_path)
-                and os.path.isfile(full_path)
-                and os.path.getsize(full_path) == os.path.getsize(part_path)
-            )
-            if same:
-                same = ImageUtils.calculate_full_hash_from_file_path(
-                    full_path
-                ) == ImageUtils.calculate_full_hash_from_file_path(part_path)
-            if not same:
-                raise FileExistsError(
-                    errno.EEXIST, "A different file already has this name", full_path
-                )
-            logger.debug("%s already holds these bytes; keeping it.", full_path)
-            os.remove(part_path)
-            return
-        os.replace(part_path, full_path)
+        os.close(os.open(full_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+        try:
+            os.replace(part_path, full_path)
+        except OSError:
+            os.remove(full_path)
+            raise
 
     @staticmethod
     def _discard_part(part_path: str, source_label: str, destination: str) -> None:
