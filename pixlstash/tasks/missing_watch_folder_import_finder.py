@@ -11,6 +11,7 @@ from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
@@ -28,9 +29,10 @@ def watch_folder_state(folder: str) -> tuple[bool, OSError | None]:
     the two is set.
 
     The folder listing and the scan both use this, so the row in Settings and
-    what the scan does agree. It asks the filesystem only: the path rules are
-    not consulted and the path is used as given, so a link is judged by the
-    directory it points at, the same way the scan reads it.
+    what the scan does agree on whether the folder can be read. It asks the
+    filesystem only and uses the path as given, so a link is judged by the
+    directory it points at, the same way the scan reads it. The path rules are
+    a separate check: the scan skips a folder they refuse before it calls this.
     """
     try:
         folder_stat = os.stat(folder)
@@ -111,6 +113,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         self._unreadable_by_folder: dict[
             int, frozenset[tuple[str | None, int | None]]
         ] = {}
+        # Folder id -> why the path rules refuse it, so a folder that stays
+        # refused is reported once. Same thread as ``_unreadable_by_folder``.
+        self._refused_by_folder: dict[int, str] = {}
 
     def finder_name(self) -> str:
         return "MissingWatchFolderImportFinder"
@@ -159,6 +164,20 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
             if not folder:
                 continue
+            # The add route checks these rules once; a row saved before a rule
+            # existed, or a link retargeted since, is caught here.
+            refusal = validate_reference_folder_path(folder)
+            if refusal is not None:
+                if self._refused_by_folder.get(int(entry.id)) != refusal:
+                    logger.warning(
+                        "MissingWatchFolderImportFinder: not scanning watch "
+                        "folder %s: %s",
+                        folder,
+                        refusal,
+                    )
+                self._refused_by_folder[int(entry.id)] = refusal
+                continue
+            self._refused_by_folder.pop(int(entry.id), None)
             missing, access_error = watch_folder_state(folder)
             if missing:
                 continue

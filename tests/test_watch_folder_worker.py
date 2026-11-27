@@ -857,8 +857,8 @@ def test_import_folder_listing_tells_an_unreadable_folder_from_a_missing_one():
 
     The answer comes from the filesystem alone. A folder whose parent the
     server may not enter is there but unreadable, not missing; a link into a
-    directory the path rules refuse is still readable, because the scan reads
-    it, so calling it unreadable would be false.
+    directory the path rules refuse is still readable, so calling it unreadable
+    would be false (the scan skips it for the rules, not for access).
     """
     with tempfile.TemporaryDirectory() as temp_dir:
         locked = os.path.join(temp_dir, "locked")
@@ -1081,6 +1081,47 @@ def test_a_named_pipe_in_the_watch_folder_is_not_offered(watch_server, tmp_path)
 
     assert task.params["candidate_count"] == 1
     assert list(_imported(watch_server, task._run_task())) == ["picture.png"]
+
+
+def test_a_watch_folder_the_path_rules_now_refuse_is_not_scanned(
+    watch_server, tmp_path, caplog
+):
+    """A watch folder saved before a path rule existed, or whose link has come
+    to lead where the rules refuse, imports nothing; one warning names it, not
+    one per scan, and the other folders still import."""
+    refused = tmp_path / "refused"
+    allowed = tmp_path / "allowed"
+    _write_picture(refused / "refused.png")
+    _write_picture(allowed / "allowed.png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        watch_server.vault.db
+    )
+    finder.SETTLE_SECONDS = 0
+    rows = [
+        ImportFolder(id=1, folder=str(refused), label="refused"),
+        ImportFolder(id=2, folder=str(allowed), label="allowed"),
+    ]
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with (
+        mock.patch.object(
+            reference_folder_validator,
+            "_get_blocklist",
+            return_value=frozenset({os.path.realpath(refused)}),
+        ),
+        caplog.at_level(logging.WARNING, logger=logger_name),
+    ):
+        assert finder._find_task_from_db(rows) is None
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    assert list(_imported(watch_server, task._run_task())) == ["allowed.png"]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == logger_name and record.levelno == logging.WARNING
+    ]
+    assert len([line for line in warnings if str(refused) in line]) == 1
 
 
 @pytest.mark.parametrize(
