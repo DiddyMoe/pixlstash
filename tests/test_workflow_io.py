@@ -65,6 +65,7 @@ from pixlstash.utils.comfyui_utilities import (
     rewritten_prompt_input,
 )
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY, stamp_workflow_id
+from tests.utils import named_pipe
 
 BUILT_IN = (
     pathlib.Path(comfyui_module.__file__).parent.parent
@@ -1654,6 +1655,21 @@ def test_a_broken_inbox_file_is_left_and_the_rest_imported(import_route, caplog)
     for left in ("broken.json", "list.json", "other.json"):
         assert left in caplog.text and left in _inbox_names(call)
     assert [name for name, _o, _d in _manual(hub).values()] == ["fine"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_inbox_is_not_read(import_route):
+    """Opening a named pipe to read waits for a writer, and the inbox lock is
+    held while it reads."""
+    call, _user_dir, _built_in, _hub = import_route
+    call.inbox.mkdir()
+    (call.inbox / "fine.json").write_text(json.dumps(_t2i_graph()), encoding="utf-8")
+
+    with named_pipe(str(call.inbox / "pipe.json")) as freed:
+        imported = workflow_inbox.reconcile(str(call.inbox), call.store)
+
+    assert freed == [], "the inbox opened the named pipe"
+    assert imported == 1
 
 
 def test_deleting_a_workflow_trashes_it_by_way_of_the_inbox(import_route):

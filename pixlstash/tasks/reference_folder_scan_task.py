@@ -465,8 +465,14 @@ class ReferenceFolderScanTask(BaseTask):
         )
 
         # Determine what is new and what has been removed.  A disk path is new
-        # only if it is not already indexed.
-        candidate_new = disk_paths - set(existing_by_path.keys()) - settling
+        # only if it is not already indexed, and only a regular file: opening a
+        # named pipe to read waits for a writer, so one named like a picture
+        # would hold the scan on its first read.
+        candidate_new = {
+            path
+            for path in disk_paths - set(existing_by_path.keys()) - settling
+            if os.path.isfile(path)
+        }
 
         # An *explicit* (re-)import overrides the ledger; a routine background
         # sync does not.  The signal is the dedicated ``pending_reimport`` flag,

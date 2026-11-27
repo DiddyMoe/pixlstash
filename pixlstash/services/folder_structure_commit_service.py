@@ -893,7 +893,12 @@ def local_import_pictures(
     existing_by_rel = server.vault.db.run_immediate_read_task(load_existing)
 
     picture_ids: list[int] = list(existing_by_rel.values())
-    to_build = [path for path in file_paths if rel_by_abs[path] not in existing_by_rel]
+    # Regular files only: opening a named pipe to read waits for a writer.
+    to_build = [
+        path
+        for path in file_paths
+        if rel_by_abs[path] not in existing_by_rel and os.path.isfile(path)
+    ]
     processed = len(picture_ids)
     if on_progress is not None:
         on_progress(processed, total)

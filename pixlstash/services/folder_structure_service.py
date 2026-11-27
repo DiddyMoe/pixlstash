@@ -1418,8 +1418,11 @@ def _load_sample(path: str, decode: bool):
 
     ``bgr`` is the downscaled array the face pass detects on, ``None`` when the
     file is unreadable or ``decode`` is off (no inference engine - the EXIF
-    read is the only reason to open the file then).
+    read is the only reason to open the file then). ``(None, None)`` for
+    anything but a regular file: opening a named pipe to read waits for a writer.
     """
+    if not os.path.isfile(path):
+        return None, None
     try:
         with Image.open(path) as img:
             try:
