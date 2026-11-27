@@ -108,7 +108,7 @@ def create_session(
         raise FileNotFoundError(f"No copy could be made of picture {picture['id']}")
     entry = result["files"][0]
     with open(entry["path"], "rb") as handle:
-        seen = ImageUtils.calculate_hash_from_bytes(handle.read())
+        seen = ImageUtils.calculate_full_hash_from_bytes(handle.read())
     write_session(
         result["directory"],
         {
@@ -173,7 +173,9 @@ def changed_file(path: str, seen_sha: str | None) -> tuple[bytes, str, str] | No
     except OSError as exc:
         logger.debug("Edit copy %s not readable yet: %s", path, exc)
         return None
-    sha = ImageUtils.calculate_hash_from_bytes(data)
+    # Every byte, not the sampled import hash: a same-size save that changes
+    # only bytes between the samples would read as unchanged.
+    sha = ImageUtils.calculate_full_hash_from_bytes(data)
     if sha == seen_sha:
         return None
     try:

@@ -334,6 +334,36 @@ def test_which_files_count_as_a_saved_edit(tmp_path):
     )
 
 
+def test_a_same_size_retouch_of_a_large_copy_counts_as_a_saved_edit(tmp_path):
+    buf = BytesIO()
+    Image.effect_noise((320, 320), 50).convert("RGB").save(buf, format="TIFF")
+    original = buf.getvalue()
+    retouched = bytearray(original)
+    retouched[len(retouched) // 2] ^= 0xFF
+    retouched = bytes(retouched)
+    # Same size, and the changed byte lies between the chunks the import hash
+    # samples from a file this large.
+    assert ImageUtils.calculate_hash_from_bytes(
+        retouched
+    ) == ImageUtils.calculate_hash_from_bytes(original)
+    picture, image_root = _picture(tmp_path, original)
+    made = create_session(
+        picture,
+        image_root,
+        str(tmp_path / "edit-copies"),
+        library_uuid=None,
+        app_name=None,
+    )
+    session = read_session(os.path.dirname(made["path"]))
+    seen = session["seen"][session["file"]]
+    assert changed_file(made["path"], seen) is None
+
+    with open(made["path"], "wb") as fh:
+        fh.write(retouched)
+    found = changed_file(made["path"], seen)
+    assert found is not None and found[0] == retouched
+
+
 def test_the_sweep_keeps_a_session_an_import_or_a_save_touched(tmp_path):
     picture, image_root = _picture(tmp_path)
     root = str(tmp_path / "edit-copies")
