@@ -373,6 +373,13 @@ def _resolves_to(monkeypatch, address):
         "https://user@8.8.8.8/x",
         # urlsplit reads this host as 8.8.8.8; requests asks 10.0.0.1 instead.
         "https://10.0.0.1\\@8.8.8.8/x",
+        # An IPv6 form of an IPv4 address is judged by that IPv4 address:
+        # NAT64, IPv4-mapped (shared address space) and 6to4.
+        f"https://[64:ff9b::{PRIVATE_10_IPV4}]/x",
+        "https://[::ffff:100.64.0.1]/x",
+        "https://[2002:7f00:1::]/x",
+        # The local-use NAT64 prefix is the network's own, whatever it carries.
+        "https://[64:ff9b:1::8.8.8.8]/x",
     ],
 )
 def test_a_redirect_off_public_https_is_refused(location):
@@ -401,6 +408,8 @@ def test_a_redirect_to_public_https_is_followed(monkeypatch):
         == "https://cdn.example.com/x"
     )
     assert vet_redirect_target("https://8.8.8.8/a/b", "c") == "https://8.8.8.8/a/c"
+    for public in ("[64:ff9b::8.8.8.8]", "[2002:808:808::]"):
+        assert vet_redirect_target("https://example.com/a", f"https://{public}/x")
 
 
 def test_a_vetted_hop_whose_peer_is_public_is_answered(monkeypatch):

@@ -228,9 +228,29 @@ def _wire_url(url: str) -> str:
     return prepared.url or ""
 
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
+
+
 def _is_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Global (not loopback, private, link-local, shared, documentation or
-    unspecified) and not multicast: ``is_global`` alone admits multicast."""
+    unspecified) and not multicast: ``is_global`` alone admits multicast.
+
+    An IPv6 address that carries an IPv4 one (well-known NAT64, IPv4-mapped,
+    6to4) reaches that IPv4 address, so it is judged as that address;
+    ``is_global`` admits NAT64 whatever it carries, and how it judges the
+    others depends on the Python release. The local-use NAT64 prefix leads
+    into the network's own translator and is never public.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        if address in _NAT64_LOCAL_USE:
+            return False
+        if address in _NAT64_WELL_KNOWN:
+            address = ipaddress.IPv4Address(int(address) & 0xFFFF_FFFF)
+        elif address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        elif address.sixtofour is not None:
+            address = address.sixtofour
     return address.is_global and not address.is_multicast
 
 
