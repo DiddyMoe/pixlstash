@@ -1002,12 +1002,21 @@ def test_parsed_id_past_sqlite_range_is_not_a_500(env, method, path, body, statu
     assert r.status_code == status, r.text
 
 
-def test_id_past_float_range_is_not_a_500(env):
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("/characters/{char_id}/faces", b'{"face_ids": [1e999]}'),
+        ("/pictures/{pic_a}/face", b'{"bbox": [0, 0, 1e999, 10]}'),
+    ],
+    ids=["character-faces", "face-bbox"],
+)
+def test_id_past_float_range_is_not_a_500(env, path, body):
     """JSON reads ``1e999`` as infinity, which ``int()`` cannot convert, so a
-    handler-parsed id that large takes the route's invalid-id answer too."""
+    handler-parsed id or coordinate that large takes the route's invalid-input
+    answer too."""
     r = _no_raise_client(env, owner=True).post(
-        API + f"/characters/{env['char_id']}/faces",
-        content=b'{"face_ids": [1e999]}',
+        API + path.format(**env),
+        content=body,
         headers={"Content-Type": "application/json"},
     )
     assert r.status_code == 400, r.text
