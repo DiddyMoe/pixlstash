@@ -6019,6 +6019,45 @@ def test_a_sample_swapped_for_a_link_after_the_check_is_not_sent(
     assert body != secret.read_bytes()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_sample_swapped_for_a_named_pipe_after_the_check_is_refused_at_once(
+    shelf_env, import_folders, monkeypatch
+):
+    """Opening a named pipe to read waits for a writer, and a response waiting
+    there holds its worker thread for good."""
+    samples = import_folders.run_dir / "samples"
+    samples.mkdir(exist_ok=True)
+    sample = samples / "sample_000000500_0.png"
+    sample.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    def swap():
+        sample.unlink()
+        os.mkfifo(sample)
+
+    opened = _swap_at_open(monkeypatch, swap)
+    bodies = []
+    request = threading.Thread(
+        target=lambda: bodies.append(
+            _body_unless_refused(
+                lambda: _sample(shelf_env, import_folders, "Clementine", sample.name)
+            )
+        )
+    )
+    request.start()
+    request.join(5)
+    waited = request.is_alive()
+    # Opening the pipe both ways never waits and frees a read still waiting on
+    # it, so the request ends; then the name goes.
+    fd = os.open(sample, os.O_RDWR)
+    sample.unlink()
+    os.close(fd)
+    request.join()
+
+    assert opened, "the response never opened the sample"
+    assert not waited, "the response waited for a writer on the named pipe"
+    assert bodies == [b""]
+
+
 def test_a_video_models_clip_preview_is_served_as_mp4(shelf_env, import_folders):
     """A video model's previews are MP4 clips; refusing them left a motion
     run's board with nothing on it."""

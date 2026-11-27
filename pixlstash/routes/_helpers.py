@@ -6,6 +6,7 @@ import stat
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import anyio
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlmodel import Session, select
@@ -184,15 +185,30 @@ class CheckedFileResponse(FileResponse):
     and whatever stands at the path by then is what would go out: a link put
     there after the check leads anywhere. The opened handle is compared with
     the check, and a mismatch ends the response before any byte of the file.
+    The open does not block, so a named pipe put there opens without waiting
+    for a writer and is refused the same way.
     ``_open_file`` is Starlette's private opener, used on every send path
     uvicorn takes; the tests that swap the file at the open fail if it is not.
     """
 
     @asynccontextmanager
     async def _open_file(self) -> AsyncIterator:
-        async with super()._open_file() as file:
+        file = await anyio.open_file(
+            self.path,
+            mode="rb",
+            # Windows has no O_NONBLOCK, and no named pipe at a file path.
+            opener=lambda path, flags: os.open(
+                path, flags | getattr(os, "O_NONBLOCK", 0)
+            ),
+        )
+        try:
             if not os.path.samestat(os.fstat(file.wrapped.fileno()), self.stat_result):
                 raise OSError(
                     f"{self.path} changed after it was checked, so it was not sent."
                 )
             yield file
+        finally:
+            # As Starlette's opener: the close must finish even when the
+            # transfer is cancelled.
+            with anyio.CancelScope(shield=True):
+                await file.aclose()
