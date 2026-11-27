@@ -104,8 +104,9 @@ from pixlstash.services.dedup_auto_stack_service import (
 from pixlstash.services.folder_structure_commit_service import (
     reconcile_pending_people_with_faces,
 )
-from pixlstash.hub.registry import VAULT_FILENAME
+from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.library_roots import library_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
@@ -392,6 +393,9 @@ class Vault:
             notifier=self.notify,
             resource_arbiter=self._arbiter,
         )
+        library_registry = (
+            LibraryRegistry(registered_hub) if registered_hub is not None else None
+        )
         self._planner_work_finders = WorkPlanner.work_finders(
             database=self.db,
             engine_getter=lambda: self._engine,
@@ -401,6 +405,11 @@ class Vault:
             # method rather than the vault, to keep the finders' surface to what
             # they actually use.
             notifier=self.notify,
+            # The folders a watch folder may not overlap, read on each scan.
+            overlap_roots=lambda: (
+                library_folders(library_registry, self),
+                self.reference_folder_roots(),
+            ),
         )
         from pixlstash.tasks import (
             TaskType,

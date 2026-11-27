@@ -17,10 +17,17 @@ from PIL import Image
 from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import import_dedup_service
-from pixlstash.tasks import missing_watch_folder_import_finder, watch_folder_import_task
+from pixlstash.tasks import (
+    TaskType,
+    missing_watch_folder_import_finder,
+    watch_folder_import_task,
+)
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
 API_PREFIX = "/api/v1"
 
@@ -642,7 +649,9 @@ def test_claim_if_settled_requires_a_wall_clock_quiet_window():
         MissingWatchFolderImportFinder,
     )
 
-    finder = MissingWatchFolderImportFinder(database=None)
+    finder = MissingWatchFolderImportFinder(
+        database=None, overlap_roots=lambda: ([], [])
+    )
     settle = MissingWatchFolderImportFinder.SETTLE_SECONDS
     path = os.path.normcase(os.path.abspath("watch/in-flight.png"))
     partial = (1024, 100.0, 100.0)
@@ -702,7 +711,7 @@ def test_watch_folder_scan_warns_once_per_folder_it_cannot_read(tmp_path, caplog
         for index, path in enumerate([*unreadable_folders, readable], start=1)
     ]
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-        database=mock.Mock()
+        database=mock.Mock(), overlap_roots=lambda: ([], [])
     )
     logger_name = missing_watch_folder_import_finder.logger.name
 
@@ -1071,7 +1080,7 @@ def test_a_named_pipe_in_the_watch_folder_is_not_offered(watch_server, tmp_path)
     _write_picture(tmp_path / "picture.png")
     os.mkfifo(tmp_path / "pipe.png")
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-        watch_server.vault.db
+        watch_server.vault.db, overlap_roots=lambda: ([], [])
     )
     finder.SETTLE_SECONDS = 0
     rows = [ImportFolder(id=1, folder=str(tmp_path), label="watch")]
@@ -1094,7 +1103,7 @@ def test_a_watch_folder_the_path_rules_now_refuse_is_not_scanned(
     _write_picture(refused / "refused.png")
     _write_picture(allowed / "allowed.png")
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-        watch_server.vault.db
+        watch_server.vault.db, overlap_roots=lambda: ([], [])
     )
     finder.SETTLE_SECONDS = 0
     rows = [
@@ -1122,6 +1131,50 @@ def test_a_watch_folder_the_path_rules_now_refuse_is_not_scanned(
         if record.name == logger_name and record.levelno == logging.WARNING
     ]
     assert len([line for line in warnings if str(refused) in line]) == 1
+
+
+def test_a_watch_folder_over_another_root_is_not_scanned(watch_server, tmp_path):
+    """A watch folder saved before the overlap rule, around another library's
+    folder or inside a reference folder, is not walked, so its delete after
+    import cannot take that root's files; a folder clear of both still imports.
+    The vault's own finder is used, so the roots it reads are the real ones."""
+    library = tmp_path / "around" / "library"
+    reference = tmp_path / "reference"
+    watch_server.library_registry.create(str(library), "Around")
+
+    def add_reference_folder(session):
+        session.add(ReferenceFolder(folder=str(reference), label="reference"))
+        session.commit()
+
+    watch_server.vault.db.run_task(add_reference_folder)
+    owned = [library / "owned.png", reference / "inside" / "indexed.png"]
+    for path in owned:
+        _write_picture(path)
+    _write_picture(tmp_path / "free" / "free.png")
+    finder = watch_server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
+    rows = [
+        ImportFolder(
+            id=id_, folder=str(folder), label=folder.name, delete_after_import=True
+        )
+        for id_, folder in enumerate(
+            [tmp_path / "around", reference / "inside", tmp_path / "free"], 1
+        )
+    ]
+
+    with mock.patch.object(finder, "SETTLE_SECONDS", 0):
+        assert finder._find_task_from_db(rows) is None
+        task = finder._find_task_from_db(rows)
+
+    assert list(_imported(watch_server, task._run_task())) == ["free.png"]
+    assert not (tmp_path / "free" / "free.png").exists()
+    assert all(path.exists() for path in owned)
+
+    # A rule that cannot be read scans nothing; the planner skips the turn.
+    with mock.patch.object(
+        LibraryRegistry, "list_libraries", side_effect=OSError("hub unreadable")
+    ):
+        with pytest.raises(LibraryRootsUnavailable):
+            finder._find_task_from_db(rows)
 
 
 @pytest.mark.parametrize(

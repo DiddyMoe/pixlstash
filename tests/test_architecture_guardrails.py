@@ -308,7 +308,10 @@ def test_finder_dependencies_resolve_to_registered_finders():
         from pixlstash.utils.path_mapper import PathMapper
 
         finders_dict = WorkPlanner.work_finders(
-            database=None, engine_getter=lambda: None, path_mapper=PathMapper()
+            database=None,
+            engine_getter=lambda: None,
+            path_mapper=PathMapper(),
+            overlap_roots=lambda: ([], []),
         )
         for task_type in all_task_types:
             assert task_type in finders_dict, (

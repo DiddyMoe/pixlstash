@@ -88,6 +88,8 @@ class WorkPlanner:
         image_root=None,
         path_mapper=None,
         notifier=None,
+        *,
+        overlap_roots,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -191,6 +193,7 @@ class WorkPlanner:
             ),
             TaskType.WATCH_FOLDERS: MissingWatchFolderImportFinder(
                 database=database,
+                overlap_roots=overlap_roots,
             ),
             # Re-registered with a hub in `vault.py` when this vault was opened
             # through a hub registration, so it can also file workflows; without

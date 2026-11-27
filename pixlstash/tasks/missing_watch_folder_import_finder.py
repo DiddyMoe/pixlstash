@@ -10,6 +10,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.library_roots import folder_overlap
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
@@ -82,9 +83,18 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
     _supported_image_exts = SUPPORTED_IMAGE_EXTS
 
-    def __init__(self, database):
+    def __init__(self, database, overlap_roots):
+        """
+        Args:
+            database: The vault's database.
+            overlap_roots: Returns ``(library folders, reference folders)``
+                for the overlap rule (:func:`folder_overlap`). It raises when
+                either cannot be read; the planner then skips this finder's
+                turn, so nothing is scanned on a rule it cannot check.
+        """
         super().__init__()
         self._db = database
+        self._overlap_roots = overlap_roots
         # Candidacy is decided from a per-path *stat signature* rather than from
         # timestamps compared against ``last_checked``.  Timestamps are not a
         # reliable "is this file new" signal in a watch folder: copy tools
@@ -152,6 +162,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         last_checked_updates = {}
         observed_paths: set[str] = set()
 
+        libraries, reference_folders = self._overlap_roots()
         registered = {int(entry.id) for entry in watch_folders if entry.id is not None}
         for removed in self._unreadable_by_folder.keys() - registered:
             del self._unreadable_by_folder[removed]
@@ -165,8 +176,21 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             if not folder:
                 continue
             # The add route checks these rules once; a row saved before a rule
-            # existed, or a link retargeted since, is caught here.
-            refusal = validate_reference_folder_path(folder)
+            # existed, or a link retargeted since, is caught here. A folder
+            # over another root is never walked: its delete after import would
+            # remove files that root owns.
+            refusal = validate_reference_folder_path(folder) or folder_overlap(
+                folder,
+                libraries,
+                [
+                    *reference_folders,
+                    *(
+                        other.folder
+                        for other in watch_folders
+                        if other.id != entry.id and other.folder
+                    ),
+                ],
+            )
             if refusal is not None:
                 if self._refused_by_folder.get(int(entry.id)) != refusal:
                     logger.warning(
