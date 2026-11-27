@@ -124,6 +124,22 @@ def test_pictures_export_of_the_scrapheap_view_packs_the_heap():
         gc.collect()
 
 
+def test_a_selection_in_the_scrapheap_exports_the_selected_pictures():
+    """A selection names its pictures in the body, with no ``only_deleted``;
+    the named pictures are exported whether or not they are in the heap."""
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client, "Bad1.png")
+        gone = _upload_picture(client, "Bad2.png")
+        assert client.delete(f"/pictures/{gone}").status_code == 200
+
+        assert _export_zip_names(client, [gone]) == ["Bad2.png"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_a_selection_of_thousands_of_ids_in_the_body_exports_those_pictures():
     """A selection travels in the body, where its size is no request line."""
     temp_dir, client, server = _setup()

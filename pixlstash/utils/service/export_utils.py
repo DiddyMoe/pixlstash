@@ -699,11 +699,13 @@ class ExportUtils:
         threshold = background_data.get("threshold", 0.0)
 
         if picture_ids:
+            # Named pictures, in or out of the Scrapheap: a selection's body
+            # carries no ``only_deleted``.
             pics = ExportUtils._find_pictures_in_order(
                 server,
                 picture_ids,
                 select_fields=select_fields,
-                include_deleted=only_deleted,
+                include_deleted=True,
             )
         elif query:
             logger.debug("Exporting pictures using search query: {}".format(query))
