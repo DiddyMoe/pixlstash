@@ -15,10 +15,13 @@ import numpy as np
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import image_utils as image_utils_module
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.service.share_copies import make_share_copies
+from pixlstash.vault import Vault
 
 # Stored 80 wide and 60 high, one colour per quadrant, so a turn the wrong way
 # puts the colours in the wrong place.
@@ -229,6 +232,25 @@ def test_a_tiff_records_its_stored_size_whatever_its_orientation(tmp_path, orien
         60,
         orientation or 1,
     )
+
+
+@pytest.mark.parametrize("ingest", ["reference scan", "local import"])
+def test_a_turned_tiff_indexed_in_place_records_its_stored_size(tmp_path, ingest):
+    """A file indexed where it lies is measured as an uploaded one is."""
+    path = tmp_path / "folder" / "picture.tiff"
+    path.parent.mkdir()
+    _quadrants().save(path, "TIFF", tiffinfo={ORIENTATION_TAG: 6})
+
+    if ingest == "reference scan":
+        with Vault(image_root=str(tmp_path / "library")) as vault:
+            task = ReferenceFolderScanTask(
+                vault.db, 1, str(path.parent), str(path.parent)
+            )
+            picture = task._build_picture(str(path), "sha-for-test", 1)
+    else:
+        picture = _build_managed_picture(str(path), path.name, str(path.parent))
+
+    assert (picture.width, picture.height) == _SIZE
 
 
 def test_face_boxes_on_a_turned_tiff_scale_back_to_its_full_size(tmp_path):

@@ -1524,7 +1524,7 @@ class ReferenceFolderScanTask(BaseTask):
             try:
                 with Image.open(file_path) as img:
                     img_format = img.format or "PNG"
-                    width, height = img.size
+                    width, height = ImageUtils.stored_size(img)
                     rendered = ImageUtils.render_thumbnail(img)
                     if rendered is not None:
                         thumbnail_bytes, bmp_w, bmp_h, crop = rendered
