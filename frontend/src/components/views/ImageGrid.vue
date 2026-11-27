@@ -5412,15 +5412,23 @@ const searchStatus = computed(() => {
 });
 
 /**
+ * The ids of the current text search's results that matched text in the
+ * picture. Empty outside a text search.
+ */
+const textMatchIds = computed(() => {
+  const query = (searchStore.searchQuery || "").trim();
+  const cached = textSearchResults.value;
+  if (!query || cached?.query !== query) return [];
+  return cached.rows
+    .filter((row) => row?.text_match === true)
+    .map((row) => row.id);
+});
+
+/**
  * How many of the current text search's results matched text in the picture.
  * Zero outside a text search, which is what keeps the pill's switch away.
  */
-const textMatchCount = computed(() => {
-  const query = (searchStore.searchQuery || "").trim();
-  const cached = textSearchResults.value;
-  if (!query || cached?.query !== query) return 0;
-  return cached.rows.filter((row) => row?.text_match === true).length;
-});
+const textMatchCount = computed(() => textMatchIds.value.length);
 
 /** The result pill's All / In text switch: re-cut the rows already fetched. */
 function handleTextMatchesOnly(value) {
@@ -9435,12 +9443,17 @@ function selectionCoversView() {
  * The selected pictures an export names, in selection order; null when the
  * export is the view's instead, because nothing is selected or the selection
  * is the whole view - which is what the toolbar's whole-grid export sent,
- * collapsed stack members and the unloaded tail included.
+ * collapsed stack members and the unloaded tail included. A search narrowed
+ * to "In text" names its matches: the server's search has no such filter, so
+ * the view's query would pack every result.
  */
 function exportSelectedPictureIds() {
   const selectedIds = selectedImageIds.value;
-  if (!selectedIds?.length || selectionCoversView()) return null;
-  return selectedIds.map((id) => getPictureId(id));
+  if (selectedIds?.length && !selectionCoversView()) {
+    return selectedIds.map((id) => getPictureId(id));
+  }
+  if (searchStore.textMatchesOnly) return textMatchIds.value;
+  return null;
 }
 
 /**

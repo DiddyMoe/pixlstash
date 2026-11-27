@@ -159,4 +159,33 @@ describe("ImageGrid export of a selection", () => {
     wrapper = null;
     await started;
   });
+
+  it("a search narrowed to matches in text exports only those matches", async () => {
+    const rows = [
+      { id: 1, text_match: true },
+      { id: 2, text_match: false },
+      { id: 3, text_match: true },
+    ];
+    const listing = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) =>
+      String(url).startsWith("/pictures/search?") ? { data: rows } : listing(url),
+    );
+    useSearchStore().searchQuery = "zebra";
+    // After the query's own watcher, which turns the switch off.
+    await flushPromises();
+    useSearchStore().textMatchesOnly = true;
+    await mountGrid();
+    await wrapper.vm.fetchAllGridImages({ force: true });
+    await flushPromises();
+    const started = wrapper.vm.exportCurrentViewToZip({});
+    await flushPromises();
+
+    expect(exportCalls(apiGet)).toEqual([]);
+    const calls = exportCalls(apiPost);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].picture_ids).toEqual([1, 3]);
+    wrapper.unmount();
+    wrapper = null;
+    await started;
+  });
 });
