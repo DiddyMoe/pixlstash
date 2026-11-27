@@ -44,13 +44,21 @@ const SQUARE_TOP_SPACER_MIN = 1;
  * @param {Function} [callbacks.getAspectRatios] - Returns the aspect-ratio
  *   array (one entry per grid image, in grid order) used to pack justified
  *   rows. Required for `thumbnailMode === 'justified'`; unused otherwise.
+ * @param {Function} [callbacks.onAnchorScroll] - Called with the distance the
+ *   view moved after a layout change re-places the top picture by setting
+ *   scrollTop, so the parent can move a scroll place it holds by as much.
  */
 export function useVirtualScroll(
   scrollWrapper,
   gridContainer,
   props,
   allGridImagesLength,
-  { onVisibleRangeChange, afterRowHeightUpdate, getAspectRatios } = {},
+  {
+    onVisibleRangeChange,
+    afterRowHeightUpdate,
+    getAspectRatios,
+    onAnchorScroll,
+  } = {},
 ) {
   const gridStore = useGridStore();
   // ── Render buffer ──────────────────────────────────────────────────────────
@@ -177,7 +185,9 @@ export function useVirtualScroll(
     if (!el || !anchor) return;
     const cols = Math.max(1, gridStore.columns || 1);
     const row = Math.floor(anchor.idx / cols);
+    const before = el.scrollTop;
     el.scrollTop = squareRowTop(row) + anchor.frac * rowHeight.value;
+    onAnchorScroll?.(el.scrollTop - before);
   }
 
   // Measures the square pitch and, when it (or the column count, given as
@@ -284,7 +294,9 @@ export function useVirtualScroll(
         newLayout.itemScaledWidths.length - 1,
       );
       const newRow = rowOfIndex(newLayout.rowStarts, Math.max(0, clampedIdx));
+      const before = el.scrollTop;
       el.scrollTop = newLayout.rowOffsets[newRow];
+      onAnchorScroll?.(el.scrollTop - before);
     }
     recalculateVisibleRange();
   }

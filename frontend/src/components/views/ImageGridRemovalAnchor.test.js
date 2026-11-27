@@ -486,4 +486,46 @@ describe("a re-read's end does not undo a scroll made while it was out", () => {
     expect(scroll.top).toBe(startTop - vm.rowHeight);
     expect(offsetOf(vm, scroll, topId)).toBe(before);
   });
+
+  it("keeps the top picture where a column change held it", async () => {
+    const { vm, cols, scroll, startTop, land } = await heldReread();
+    // The square pitch a browser measures: a card's track plus the row gap.
+    const gap = 4;
+    const track = vm.rowHeight - gap;
+    vi.stubGlobal("getComputedStyle", () => ({
+      display: "grid",
+      rowGap: `${gap}px`,
+    }));
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function () {
+        const height = this.classList?.contains("image-card") ? track : 0;
+        return { width: 0, height, top: 0, left: 0, right: 0, bottom: 0 };
+      });
+    try {
+      vm.updateRowHeightFromGrid();
+      await settle();
+      const pitch = vm.rowHeight;
+      const into = scroll.top - vm.squareRowTop(0);
+      const row = Math.floor(into / pitch);
+      const frac = (into - row * pitch) / pitch;
+
+      useGridStore().sizeLevel += 1;
+      const newCols = useGridStore().columns;
+      expect(newCols).not.toBe(cols);
+      await settle();
+      // useVirtualScroll's anchor: the old top row's first picture, re-placed.
+      const anchoredTop = scroll.top;
+      expect(anchoredTop).toBeCloseTo(
+        vm.squareRowTop(Math.floor((row * cols) / newCols)) + frac * pitch,
+      );
+      expect(anchoredTop).not.toBe(startTop);
+      await land();
+
+      expect(scroll.top).toBe(anchoredTop);
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -6521,6 +6521,7 @@ const {
   onVisibleRangeChange: () => updateVisibleThumbnails(),
   afterRowHeightUpdate: () => refreshAllThumbnailInfoDisplays(),
   getAspectRatios: () => gridAspectRatios.value,
+  onAnchorScroll: movePendingScrollPlace,
 });
 
 // ---- Justified-mode card geometry ----
@@ -9285,13 +9286,21 @@ function restoreScrollAnchor(anchor) {
     if (rows === 0) return;
     target = wrapper.scrollTop - rows * anchor.pitch;
   }
-  // A running re-read that keeps the scroll puts the view back to the place
-  // it recorded (useGridFetch); the place moves with the hold, or the re-read's
-  // end would undo it.
-  if (pendingScrollTop.value !== null) {
-    pendingScrollTop.value.top += target - wrapper.scrollTop;
-  }
+  movePendingScrollPlace(target - wrapper.scrollTop);
   wrapper.scrollTop = target;
+}
+
+/**
+ * The grid moved the view by `delta` to keep the pictures on screen (a
+ * removal's hold, or useVirtualScroll's anchor after a layout change): move
+ * the place a running re-read keeps by as much. The re-read's end puts the
+ * view back to that place (useGridFetch), so a place left behind would undo
+ * the move.
+ */
+function movePendingScrollPlace(delta) {
+  if (pendingScrollTop.value !== null) {
+    pendingScrollTop.value.top += delta;
+  }
 }
 
 // Keys that scroll the grid outside a text field: the browser's own scroll

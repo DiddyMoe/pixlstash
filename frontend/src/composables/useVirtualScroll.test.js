@@ -22,7 +22,7 @@ beforeEach(() => {
 const VIEWPORT_H = 600;
 const CONTAINER_W = 1000;
 
-function makeHarness() {
+function makeHarness({ onAnchorScroll } = {}) {
   const scrollWrapper = ref({
     scrollTop: 0,
     clientHeight: VIEWPORT_H,
@@ -53,9 +53,16 @@ function makeHarness() {
     {
       onVisibleRangeChange,
       getAspectRatios: () => aspectRatios.value,
+      onAnchorScroll,
     },
   );
-  return { vs, aspectRatios, onVisibleRangeChange, scrollWrapper };
+  return {
+    vs,
+    aspectRatios,
+    onVisibleRangeChange,
+    scrollWrapper,
+    gridContainer,
+  };
 }
 
 describe("useVirtualScroll justified layout", () => {
@@ -143,6 +150,26 @@ describe("useVirtualScroll justified layout", () => {
     const ringBottom =
       layout.rowOffsets[row] + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
     expect(scrollWrapper.value.scrollTop + VIEWPORT_H).toBe(ringBottom);
+  });
+
+  it("reports how far a width change's re-pack moved the view", async () => {
+    const onAnchorScroll = vi.fn();
+    const { vs, aspectRatios, scrollWrapper, gridContainer } = makeHarness({
+      onAnchorScroll,
+    });
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 600 }, () => 1.5);
+    await nextTick();
+    scrollWrapper.value.scrollTop = 5000;
+
+    gridContainer.value.getBoundingClientRect = () => ({
+      width: CONTAINER_W / 2,
+    });
+    vs.updateRowHeightFromGrid();
+
+    const moved = scrollWrapper.value.scrollTop - 5000;
+    expect(moved).not.toBe(0);
+    expect(onAnchorScroll).toHaveBeenCalledWith(moved);
   });
 });
 
