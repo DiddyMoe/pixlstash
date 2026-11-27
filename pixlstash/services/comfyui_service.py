@@ -53,7 +53,7 @@ from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.comfyui_tenant import PeakSampler
 from pixlstash.resources.ledger import ledger
-from pixlstash.services import import_dedup_service
+from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.scoring import match_faces_to_characters
@@ -1845,6 +1845,7 @@ def _import_comfyui_outputs(
     reference_folder_id: int | None = None,
     source_file_stem: str | None = None,
     on_output_failed: Callable[[int, Exception], None] | None = None,
+    restore_scrapheaped: bool = True,
 ) -> tuple[list[int], list[int]]:
     """Import a run's fetched outputs; return ``(new ids, duplicate ids)``.
 
@@ -1853,6 +1854,10 @@ def _import_comfyui_outputs(
     library from its file, never read whole into memory; the files stay
     where they are, for the caller to remove. The name a file was fetched
     under is not recorded as the picture's own.
+
+    An entry matching a picture in the Scrapheap restores it, as an import of
+    the same bytes does, and counts as a duplicate. With *restore_scrapheaped*
+    off such an entry is imported new.
 
     *on_output_failed* is called ``(index, exc)`` for an entry that cannot be
     published; that entry is left out and the rest are imported. Without it
@@ -1874,11 +1879,23 @@ def _import_comfyui_outputs(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
-        False,
+        restore_scrapheaped,
     )
-    existing_map, _scrapheaped_map = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root
     )
+    if scrapheaped_map:
+        restored = set(
+            scrapheap_service.restore_pictures(
+                server.vault, list({match.id for match in scrapheaped_map.values()})
+            )
+        )
+        # A match purged since the lookup is not restored; its output imports new.
+        existing_map.update(
+            (fingerprint, match)
+            for fingerprint, match in scrapheaped_map.items()
+            if match.id in restored
+        )
 
     # Placement on write (v1.11 Phase 4b). `None` whenever `output_dir` is set:
     # an edit written beside its original in a reference folder is already where
@@ -2385,6 +2402,8 @@ def _process_comfyui_outputs(
 
     *hold* imports them held: soft-deleted at once and announced to nobody,
     left in the Scrapheap for the caller to cut from or the owner to restore.
+    A held output matching a picture already in the Scrapheap is held as a
+    copy of its own and the match stays there.
 
     *vram_lease* is the run's lease from the VRAM arbiter. It is released the
     moment ComfyUI's history gives the run's final status - not after the
@@ -2691,6 +2710,7 @@ def _process_comfyui_outputs(
                 reference_folder_id=ref_folder_id,
                 source_file_stem=source_file_stem,
                 on_output_failed=output_failed,
+                restore_scrapheaped=not hold,
             )
             if failed_outputs and not (new_ids or duplicate_ids or pixlstash_ids):
                 raise failed_outputs[0]

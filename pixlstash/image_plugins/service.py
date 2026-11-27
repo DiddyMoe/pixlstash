@@ -20,7 +20,7 @@ from pixlstash.db_models import (
     TAG_PENDING_SENTINEL,
 )
 from pixlstash.image_plugins.base import ImagePlugin
-from pixlstash.services import import_dedup_service
+from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
@@ -247,6 +247,9 @@ def _import_output_images(
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs; return ``(new_ids, duplicate_ids, ordered_output_ids)``.
 
+    An output matching a picture in the Scrapheap restores it, as an import of
+    the same bytes does, and counts as a duplicate.
+
     *on_output_failed* is called ``(index, exc)`` for an output that cannot be
     published; that output is left out, of ``ordered_output_ids`` too, and the
     rest are imported. Without it the error is raised, and the files of the
@@ -267,11 +270,22 @@ def _import_output_images(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sha, size) for sha, size, _full in fingerprints],
-        False,
     )
-    existing_map, _scrapheaped = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root
     )
+    if scrapheaped_map:
+        restored = set(
+            scrapheap_service.restore_pictures(
+                server.vault, list({match.id for match in scrapheaped_map.values()})
+            )
+        )
+        # A match purged since the lookup is not restored; its output imports new.
+        existing_map.update(
+            (fingerprint, match)
+            for fingerprint, match in scrapheaped_map.items()
+            if match.id in restored
+        )
 
     new_entries = [
         (orig_idx, entry, fingerprint)

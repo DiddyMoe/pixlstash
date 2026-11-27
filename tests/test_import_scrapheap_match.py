@@ -854,8 +854,8 @@ def test_staging_and_comfy_batches_keep_sampled_collisions_distinct(
 def test_comfy_batch_searches_its_hashes_and_leaves_the_scrapheap_out(
     owner_server, key_list_plan, tmp_path
 ):
-    """A ComfyUI batch looks its files up by content hash, and only among kept
-    pictures: an output matching a scrapheaped picture is a new picture."""
+    """A held ComfyUI batch looks its files up by content hash, and only among
+    kept pictures: an output matching a scrapheaped picture is a new picture."""
     srv, client = owner_server
     kept = _png_bytes((11, 22, 33))
     heaped = _png_bytes((44, 55, 66))
@@ -875,7 +875,9 @@ def test_comfy_batch_searches_its_hashes_and_leaves_the_scrapheap_out(
     )
 
     with key_list_plan(*plan):
-        new_ids, duplicate_ids = _import_comfyui_outputs(srv, outputs)
+        new_ids, duplicate_ids = _import_comfyui_outputs(
+            srv, outputs, restore_scrapheaped=False
+        )
     assert duplicate_ids == [kept_id]
     assert len(new_ids) == 1 and new_ids[0] not in (kept_id, heaped_id)
 
@@ -896,6 +898,81 @@ def test_comfy_batch_searches_its_hashes_and_leaves_the_scrapheap_out(
         )
         == {}
     )
+
+
+def _comfyui_run(srv, monkeypatch, served):
+    """Serve *served* (file name to bytes) as a ComfyUI run's outputs; return
+    ``run(prompt_id, **kwargs)``, which processes a run and gives its outcome."""
+    monkeypatch.setattr(
+        comfyui_service,
+        "_wait_for_comfyui_outputs",
+        lambda *a, **k: ([{"filename": name} for name in served], None),
+    )
+
+    def download(_base_url, entry, dest_dir):
+        path = os.path.join(dest_dir, entry["filename"])
+        with open(path, "wb") as handle:
+            handle.write(served[entry["filename"]])
+        return path, ".png"
+
+    monkeypatch.setattr(comfyui_service, "_download_comfyui_image", download)
+    lease = srv.library_coordinator.acquire_read()
+    srv.library_coordinator.release_read(lease)
+
+    def run(prompt_id, **kwargs):
+        comfyui_service._process_comfyui_outputs(
+            srv,
+            "http://comfy",
+            prompt_id,
+            None,
+            None,
+            None,
+            origin_library_uuid=lease.library_uuid,
+            **kwargs,
+        )
+        return comfyui_service.run_outcome(prompt_id)
+
+    return run
+
+
+def test_a_plugin_output_matching_a_scrapheaped_picture_brings_it_back(
+    owner_server,
+):
+    """As an import of the same bytes does: no second row."""
+    srv, client = owner_server
+    data = _png_bytes((73, 74, 75))
+    (heaped_id,), _duplicates, _ordered = _import_output_images(srv, [(data, ".png")])
+    _scrapheap(client, heaped_id)
+
+    imported = _import_output_images(srv, [(data, ".png")])
+
+    assert imported == ([], [heaped_id], [heaped_id])
+    assert _picture_ids(srv) == [heaped_id]
+    assert _picture_ids(srv, deleted=False) == [heaped_id]
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_generation_run_matching_a_scrapheaped_picture_brings_it_back_unless_held(
+    owner_server, monkeypatch, hold
+):
+    """A held run, whose own pictures go to the Scrapheap, leaves the match
+    there and holds a copy of its own, as it always has."""
+    srv, client = owner_server
+    data = _png_bytes((76, 77, 78))
+    (heaped_id,), _duplicates, _ordered = _import_output_images(srv, [(data, ".png")])
+    _scrapheap(client, heaped_id)
+    run = _comfyui_run(srv, monkeypatch, {"test-heaped.png": data})
+
+    outcome = run("test-heaped-run", hold=hold)
+
+    assert outcome["status"] == "completed", outcome
+    if hold:
+        (held_id,) = outcome["picture_ids"]
+        assert _picture_ids(srv, deleted=True) == [heaped_id, held_id]
+    else:
+        assert outcome["picture_ids"] == []
+        assert _picture_ids(srv) == [heaped_id]
+        assert _picture_ids(srv, deleted=False) == [heaped_id]
 
 
 def test_restore_announces_exactly_the_pictures_it_restored(owner_server):
@@ -1767,33 +1844,7 @@ def test_a_generation_run_imports_its_good_outputs_past_one_that_cannot_be(
     srv, _client = owner_server
     good = _png_bytes((70, 71, 72))
     served = {"test-bad.png": b"test-not-a-picture", "test-good.png": good}
-    monkeypatch.setattr(
-        comfyui_service,
-        "_wait_for_comfyui_outputs",
-        lambda *a, **k: ([{"filename": name} for name in served], None),
-    )
-
-    def download(_base_url, entry, dest_dir):
-        path = os.path.join(dest_dir, entry["filename"])
-        with open(path, "wb") as handle:
-            handle.write(served[entry["filename"]])
-        return path, ".png"
-
-    monkeypatch.setattr(comfyui_service, "_download_comfyui_image", download)
-    lease = srv.library_coordinator.acquire_read()
-    srv.library_coordinator.release_read(lease)
-
-    def run(prompt_id):
-        comfyui_service._process_comfyui_outputs(
-            srv,
-            "http://comfy",
-            prompt_id,
-            None,
-            None,
-            None,
-            origin_library_uuid=lease.library_uuid,
-        )
-        return comfyui_service.run_outcome(prompt_id)
+    run = _comfyui_run(srv, monkeypatch, served)
 
     outcome = run("test-partial-run")
     assert outcome["status"] == "completed", outcome
