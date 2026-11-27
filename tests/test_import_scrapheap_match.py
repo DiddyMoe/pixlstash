@@ -1448,6 +1448,26 @@ def test_generation_import_overlapping_a_staged_import_adds_one_picture(
     assert results["second"] == ([], staged_ids, []), results
 
 
+def test_overlapping_plugin_outputs_of_new_content_add_one_picture(
+    owner_server, monkeypatch
+):
+    srv, _client = owner_server
+    data = _png_bytes((5, 250, 150))
+    state, first_decided, first_waits = _hold_first_decision(monkeypatch)
+
+    results = _run_overlapping(
+        state,
+        first_decided,
+        lambda: _import_output_images(srv, [(data, ".png")]),
+        lambda: _import_output_images(srv, [(data, ".png")]),
+    )
+
+    assert first_waits == [True], "the second plugin output import never got going"
+    assert _row_count(srv) == 1
+    (new_id,) = results["first"][0]
+    assert results["second"] == ([], [new_id], [new_id]), results
+
+
 def _edit_of(srv, folder, data) -> None:
     """Import *data* as an edit of ``photo.png`` in reference folder *folder*."""
     _import_output_images(
@@ -1459,52 +1479,34 @@ def _edit_of(srv, folder, data) -> None:
     )
 
 
-def test_overlapping_edits_of_one_reference_picture_each_get_a_file(
+def test_an_edit_moves_on_from_a_name_taken_after_it_was_found_free(
     owner_server, monkeypatch, tmp_path
 ):
-    """Two plugin runs that both found ``photo_edit1.png`` free land on two names.
+    """A program saving ``photo_edit1.png`` into the folder keeps its file.
 
-    The outputs hold the same bytes, and neither run's lookup sees the other's
-    picture before it commits, so each publishes one.
+    It saves after the edit found the name free and before the edit claims it.
     """
     srv, _client = owner_server
     data = _png_bytes((70, 80, 90))
+    theirs = _png_bytes((90, 80, 70))
     folder = tmp_path / "reference"
     folder.mkdir()
-    both_named = threading.Barrier(2, timeout=30)
-    named: set[threading.Thread] = set()
+    taken = folder / "photo_edit1.png"
     real_publish = ImageUtils.create_picture_from_bytes
 
     def _publish(*args, **kwargs):
-        if threading.current_thread() not in named:
-            named.add(threading.current_thread())
-            both_named.wait()
+        if not taken.exists():
+            taken.write_bytes(theirs)
         return real_publish(*args, **kwargs)
 
     monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(_publish))
-    errors = []
 
-    def _run():
-        try:
-            _edit_of(srv, folder, data)
-        except Exception as exc:  # surfaced by the assertion below
-            errors.append(exc)
+    _edit_of(srv, folder, data)
 
-    runs = [threading.Thread(target=_run) for _ in range(2)]
-    for run in runs:
-        run.start()
-    for run in runs:
-        run.join(timeout=60)
-
-    assert errors == []
-    paths = sorted(_vault_path(srv, picture_id) for picture_id in _picture_ids(srv))
-    assert [os.path.basename(path) for path in paths] == [
-        "photo_edit1.png",
-        "photo_edit2.png",
-    ]
-    for path in paths:
-        with open(path, "rb") as handle:
-            assert handle.read() == data
+    (picture_id,) = _picture_ids(srv)
+    assert os.path.basename(_vault_path(srv, picture_id)) == "photo_edit2.png"
+    assert (folder / "photo_edit2.png").read_bytes() == data
+    assert taken.read_bytes() == theirs
 
 
 def test_an_edit_passes_over_a_link_holding_its_name(owner_server, tmp_path):

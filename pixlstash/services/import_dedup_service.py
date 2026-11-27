@@ -47,13 +47,13 @@ export or dedup query that relies on the existing exclusion.
 **One import decides at a time.** An import looks up matches, decides which
 files are new and then inserts them. Two imports of the same new content that
 overlap would both decide "new" and both insert. Each batch of a staged
-import, and a ComfyUI generation import, hold :func:`serialised_import` from
-the lookup to the insert, so the second one looks up after the first one's
-rows exist. The one-shot import route, the watch folder and plugin or
-edit-copy outputs do not take it, so they can still add the same new picture
-as an overlapping import. The database cannot enforce this
-instead: ``pixel_sha`` is not unique, because a sampled-hash collision is two
-different pictures that both belong in the library.
+import, a ComfyUI generation import and an import of plugin, edit-copy or
+character-sheet outputs hold :func:`serialised_import` from the lookup to the
+insert, so the second one looks up after the first one's rows exist. The
+one-shot import route and the watch folder do not take it, so they can still
+add the same new picture as an overlapping import. The database cannot
+enforce this instead: ``pixel_sha`` is not unique, because a sampled-hash
+collision is two different pictures that both belong in the library.
 """
 
 import threading
