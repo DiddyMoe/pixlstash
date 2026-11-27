@@ -43,8 +43,9 @@ let modelDropSeq = 0;
 /**
  * Import what is dropped or pasted anywhere in the window.
  *
- * The grid and Project Files take their own drops, so picture drops that land
- * on them are left alone; this is the catch-all for everywhere else. Listeners
+ * The grid and any element marked `data-owns-file-drop` take their own drops,
+ * so picture drops that land on them are left alone; this is the catch-all for
+ * everywhere else. Listeners
  * are registered in the capture phase so a drop is claimed before the browser
  * navigates to the file.
  *

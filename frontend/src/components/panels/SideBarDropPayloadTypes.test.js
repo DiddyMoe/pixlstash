@@ -16,7 +16,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
-import { ref } from "vue";
+import { defineComponent, ref } from "vue";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -67,6 +67,7 @@ vi.mock("vue-router", () => ({
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
 import { FACE_DRAG_MIME, PICTURE_DRAG_MIME } from "../../utils/media.js";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useWindowFileImport } from "../../composables/useWindowFileImport";
 import {
   resetShareDragForTests,
   runShareDrag,
@@ -98,7 +99,7 @@ function respond(url) {
   return { data: [] };
 }
 
-async function mountSidebar(stubs = {}) {
+async function mountSidebar(stubs = {}, options = {}) {
   const wrapper = mount(SideBar, {
     shallow: true,
     props: { backendUrl: "/api/v1" },
@@ -108,6 +109,7 @@ async function mountSidebar(stubs = {}) {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
     },
+    ...options,
   });
   wrapper.vm.refreshSidebar();
   for (let i = 0; i < 5; i += 1) await flushPromises();
@@ -389,6 +391,131 @@ describe("sidebar rows take a desktop drag-out", () => {
 
     expect(wrapper.emitted("images-moved")).toBeUndefined();
     wrapper.unmount();
+  });
+});
+
+// The window's own drop handler (useWindowFileImport) runs first, in the
+// capture phase, and imports any file drop it is not told another element
+// takes. A set or person row imports the files itself, into that set or person.
+describe("a file dropped on a set or person row", () => {
+  const COPY = "/home/me/share-copies/0123abcd/101.png";
+  const KID = { id: 12, name: "Kid", image_count: 1, parent_character_id: ADA.id };
+  const FOLDERS = [
+    { path: "Book", name: "Book", kind: "project", entity_id: PROJECT.id, project_id: PROJECT.id, count: 1 },
+    { path: "Ada", name: "Ada", kind: "character", entity_id: ADA.id, project_id: null, count: 3 },
+    { path: "Shoot", name: "Shoot", kind: "set", entity_id: SET.id, project_id: null, count: 2 },
+  ];
+
+  function fileDrop(path) {
+    const name = path.split("/").pop();
+    const file = Object.assign(new File(["x"], name), { path });
+    const entry = {
+      isFile: true,
+      isDirectory: false,
+      name,
+      fullPath: `/${name}`,
+      file: (ok) => ok(file),
+    };
+    return {
+      types: ["Files"],
+      dropEffect: "",
+      effectAllowed: "copy",
+      files: [file],
+      items: [{ kind: "file", webkitGetAsEntry: () => entry }],
+      getData: () => "",
+    };
+  }
+
+  /** Drop `path` on the row `find` picks, with the window's handler live. */
+  async function dropOn(find, path) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes("/library/folders"))
+        return Promise.resolve({ data: { folders: FOLDERS } });
+      if (u.includes("/picture_sets"))
+        return Promise.resolve({ data: [SET, KID] });
+      return Promise.resolve(respond(url));
+    });
+    const startImport = vi.fn();
+    const sidebarRef = { value: null };
+    const host = mount(
+      defineComponent({
+        setup() {
+          useWindowFileImport({ sidebarRef });
+          return () => null;
+        },
+      }),
+    );
+    const wrapper = await mountSidebar(
+      { ImageImporter: { render: () => null, methods: { startImport } } },
+      { attachTo: document.body },
+    );
+    sidebarRef.value = wrapper.vm;
+    const row = await find(wrapper);
+    await fire(row, "drop", fileDrop(path));
+    // Both handlers await the DataTransfer walk before importing.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+    host.unmount();
+    return startImport.mock.calls.map(([, options]) => options);
+  }
+
+  const inFolders = (testid) => async (wrapper) => {
+    wrapper.vm.setTreeMode("folders");
+    await flushPromises();
+    return wrapper.get(`[data-testid="sidebar-folder-${testid}"]`);
+  };
+  const ROWS = [
+    ["a person row", async (w) => rowByTitle(w, `${ADA.name} (`), { characterId: ADA.id }],
+    ["a set row", async (w) => rowByTitle(w, `${SET.name} (`), { setId: SET.id }],
+    [
+      "a set row under a person",
+      async (w) => {
+        w.vm.expandTreeKeys([`c:${ADA.id}`]);
+        await flushPromises();
+        return rowByTitle(w, `${KID.name} (`);
+      },
+      { setId: KID.id },
+    ],
+    ["a person folder", inFolders("character"), { characterId: ADA.id }],
+    ["a set folder", inFolders("set"), { setId: SET.id }],
+  ];
+
+  it.each(ROWS)("on %s is imported once, into that row", async (_, find, options) => {
+    expect(await dropOn(find, "/home/me/Pictures/keep.jpg")).toEqual([options]);
+  });
+
+  it("on a project folder is still imported by the window", async () => {
+    expect(await dropOn(inFolders("project"), "/home/me/Pictures/keep.jpg")).toEqual([{}]);
+  });
+
+  const unsupportedNotices = () =>
+    useNoticeStore()
+      .notices.filter((n) => n.key === "import-unsupported-files")
+      .map((n) => n.count);
+
+  it.each(ROWS.slice(0, 2))("on %s says once that nothing in it can be imported", async (_, find) => {
+    expect(await dropOn(find, "/home/me/Documents/other.bin")).toEqual([]);
+    expect(unsupportedNotices()).toEqual([1]);
+  });
+
+  it.each(ROWS.slice(0, 2))("on %s, a drag-out's copy dropped back, is not called unsupported", async (_, find) => {
+    resetShareDragForTests();
+    window.pixlstashDesktop = {
+      startShareDrag: () => Promise.resolve(),
+      getDroppedFilePath: (file) => file.path,
+    };
+    await runShareDrag(PICTURES.imageIds, [COPY]);
+    window.dispatchEvent(new Event("pointerdown"));
+    try {
+      expect(await dropOn(find, COPY)).toEqual([]);
+      expect(unsupportedNotices()).toEqual([]);
+    } finally {
+      resetShareDragForTests();
+      delete window.pixlstashDesktop;
+    }
   });
 });
 

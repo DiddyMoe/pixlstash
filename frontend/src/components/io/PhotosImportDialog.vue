@@ -2,11 +2,14 @@
 import { computed, nextTick, ref, watch } from "vue";
 import {
   extractSupportedImportFilesFromDataTransfer,
+  isFileDrag,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
   unreadableDropReporter,
 } from "../../utils/media.js";
 import { listProjects } from "../../api/projects.js";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -19,6 +22,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:open", "local-import", "project-created"]);
+const noticeStore = useNoticeStore();
 
 const dialogOpen = computed({
   get: () => props.open,
@@ -158,8 +162,18 @@ async function handleLocalDrop(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
   dragActive.value = false;
-  const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
-  if (!files.length) return;
+  const dataTransfer = event?.dataTransfer;
+  // Not a file drop, or our own drag-out dropped back (the window-level
+  // handler says so): neither is a drop of unsupported files.
+  if (!isFileDrag(dataTransfer) || isOwnShareCopyDrop(dataTransfer)) return;
+  const files = await getSupportedFilesFromDataTransfer(dataTransfer);
+  if (!files.length) {
+    noticeStore.warning(
+      "None of those files are a supported image, video or archive.",
+      { key: "import-unsupported-files" },
+    );
+    return;
+  }
   triggerLocalImport(files);
 }
 
@@ -212,6 +226,7 @@ watch(dialogOpen, (isOpen) => {
           </p>
           <div
             class="local-import-dropzone"
+            data-owns-file-drop
             :class="{ 'is-dragging': dragActive }"
             @dragenter.stop.prevent="handleLocalDragEnter"
             @dragover.stop.prevent="handleLocalDragOver"

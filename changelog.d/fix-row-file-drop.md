@@ -1,0 +1,1 @@
+- Fixed: a file dropped on a person or set in the sidebar, or on the Import photos drop zone, also started a second import, so the pictures could miss that person, set or project.

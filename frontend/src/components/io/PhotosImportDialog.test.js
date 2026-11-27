@@ -1,0 +1,142 @@
+// Import photos: a file dropped on the dialog's drop zone is imported into the
+// project the dialog names. The window's capture handler (useWindowFileImport)
+// sees the drop first; a drop elsewhere still imports there.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { defineComponent, h } from "vue";
+
+vi.mock("../../api/projects.js", () => ({
+  listProjects: vi.fn().mockResolvedValue([{ id: 3, name: "Book" }]),
+}));
+
+import PhotosImportDialog from "./PhotosImportDialog.vue";
+import { useWindowFileImport } from "../../composables/useWindowFileImport";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { resetShareDragForTests, runShareDrag } from "../../utils/shareDrag.js";
+
+enableAutoUnmount(afterEach);
+
+const COPY = "/home/me/share-copies/0123abcd/101.png";
+const startLocalImport = vi.fn();
+const localImport = vi.fn();
+
+const Host = defineComponent({
+  setup() {
+    useWindowFileImport({
+      sidebarRef: { value: { startLocalImport, currentProjectId: null } },
+    });
+    return () =>
+      h(PhotosImportDialog, {
+        open: true,
+        defaultProjectId: 3,
+        onLocalImport: localImport,
+      });
+  },
+});
+
+function fileDrop(path) {
+  const name = path.split("/").pop();
+  const file = Object.assign(new File(["x"], name), { path });
+  const entry = {
+    isFile: true,
+    isDirectory: false,
+    name,
+    fullPath: `/${name}`,
+    file: (ok) => ok(file),
+  };
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  event.dataTransfer = {
+    types: ["Files"],
+    files: [file],
+    items: [{ kind: "file", webkitGetAsEntry: () => entry }],
+    getData: () => "",
+  };
+  return event;
+}
+
+async function dropOnZone(event) {
+  const wrapper = mount(Host, {
+    attachTo: document.body,
+    global: {
+      stubs: {
+        AppDialog: { props: ["open"], template: "<div v-if='open'><slot /></div>" },
+        AppButton: { template: '<button type="button"><slot /></button>' },
+        ProjectEditor: true,
+        "v-select": true,
+        "v-tabs": true,
+        "v-tab": true,
+        "v-window": { template: "<div><slot /></div>" },
+        "v-window-item": { template: "<div><slot /></div>" },
+      },
+    },
+  });
+  await flushPromises();
+  wrapper.get(".local-import-dropzone").element.dispatchEvent(event);
+  // Both handlers await the DataTransfer walk before importing.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await flushPromises();
+}
+
+const unsupportedNotices = () =>
+  useNoticeStore()
+    .notices.filter((n) => n.key === "import-unsupported-files")
+    .map((n) => n.count);
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  startLocalImport.mockReset();
+  localImport.mockReset();
+});
+
+describe("a file dropped on the Import photos drop zone", () => {
+  it("is imported once, into the project the dialog names", async () => {
+    await dropOnZone(fileDrop("/home/me/Pictures/keep.jpg"));
+
+    expect(startLocalImport).not.toHaveBeenCalled();
+    expect(localImport.mock.calls.map(([e]) => [e.files.map((f) => f.name), e.projectId])).toEqual([
+      [["keep.jpg"], 3],
+    ]);
+  });
+
+  it("says once that nothing in it can be imported", async () => {
+    await dropOnZone(fileDrop("/home/me/Documents/other.bin"));
+
+    expect(localImport).not.toHaveBeenCalled();
+    expect(unsupportedNotices()).toEqual([1]);
+  });
+
+  it("says nothing when it carries no files", async () => {
+    // How a file manager on X11 hands over a very large selection.
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    event.dataTransfer = {
+      types: ["text/plain"],
+      files: [],
+      items: [],
+      getData: () => "file:///home/me/Pictures/keep.jpg",
+    };
+    await dropOnZone(event);
+
+    expect(unsupportedNotices()).toEqual([]);
+  });
+
+  it("is not called unsupported when it is a drag-out's copy dropped back", async () => {
+    resetShareDragForTests();
+    window.pixlstashDesktop = {
+      startShareDrag: () => Promise.resolve(),
+      getDroppedFilePath: (file) => file.path,
+    };
+    await runShareDrag([101], [COPY]);
+    window.dispatchEvent(new Event("pointerdown"));
+    try {
+      await dropOnZone(fileDrop(COPY));
+
+      expect(localImport).not.toHaveBeenCalled();
+      expect(unsupportedNotices()).toEqual([]);
+    } finally {
+      resetShareDragForTests();
+      delete window.pixlstashDesktop;
+    }
+  });
+});
