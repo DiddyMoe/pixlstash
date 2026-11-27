@@ -10,7 +10,7 @@ load-bearing and preserved verbatim.
 
 import os
 import shutil
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Iterator, Optional
 
@@ -194,16 +194,16 @@ class FullRestoreMixin:
             # lost in the swap and its files orphaned. The safety snapshot
             # taken below runs on this thread and re-enters the lock.
             self._vault.snapshot_service.hold_registrations(),
+            ExitStack() as scratch,
         ):
             # Every check that can refuse runs before STARTED, and a dry run
             # returns before it: on STARTED every other open tab drops its
             # session, and on FAILED it reloads.
             upgraded_snapshot, missing_ids, deleted_ids = self._restore_full_checks(
-                vault_root, report, allow_without_safety, abs_snapshot
+                vault_root, report, allow_without_safety, abs_snapshot, scratch
             )
             if dry_run:
                 logger.info("RestoreService: dry_run=True - skipping DB swap.")
-                shutil.rmtree(os.path.dirname(upgraded_snapshot), ignore_errors=True)
                 return report
             # Anything that throws from here on emits FAILED so the frontend
             # can clear ``activeJob``.
@@ -274,9 +274,13 @@ class FullRestoreMixin:
         report: "RestoreReport",
         allow_without_safety: bool,
         abs_snapshot: str,
+        scratch: ExitStack,
     ) -> tuple[str, list[int], set[int]]:
         """Full restore steps 1-3: everything before the first change that
         can refuse the restore.
+
+        ``scratch`` removes the upgraded snapshot copy when the caller's
+        block ends, however it ends; after a swap the copy is already gone.
 
         Returns:
             The upgraded snapshot copy's path, the snapshot picture ids whose
@@ -309,6 +313,9 @@ class FullRestoreMixin:
         if upgraded_snapshot is None:
             report.errors.append("Schema upgrade failed; aborting restore.")
             raise RuntimeError("Schema upgrade failed; aborting restore.")
+        scratch.callback(
+            shutil.rmtree, os.path.dirname(upgraded_snapshot), ignore_errors=True
+        )
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
