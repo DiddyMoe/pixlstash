@@ -302,6 +302,30 @@ def test_move_directory_moves_the_tree_and_removes_the_source(tmp_path):
     assert not source.exists()
 
 
+def test_a_link_in_a_pack_arrives_as_the_link_and_the_rest_as_it_was(
+    tmp_path, monkeypatch
+):
+    """Copied through, the target's bytes would sit in the model folder."""
+    _write_pack(tmp_path / "from", "buffalo_l")
+    source = tmp_path / "from" / "buffalo_l"
+    outside = tmp_path / "private.onnx"
+    outside.write_bytes(b"secret")
+    os.symlink(outside, source / "extra.onnx")
+    pack = {name: (source / name).read_bytes() for name in _PACK_FILES}
+    destination = tmp_path / "to" / "buffalo_l"
+    destination.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        "pixlstash.services.model_mover.same_device", lambda *args: False
+    )
+
+    move_directory(str(source), str(destination))
+
+    assert os.path.islink(destination / "extra.onnx")
+    assert os.readlink(destination / "extra.onnx") == str(outside)
+    assert {name: (destination / name).read_bytes() for name in _PACK_FILES} == pack
+    assert not source.exists()
+
+
 def test_a_crash_mid_copy_never_leaves_a_pack_under_its_real_name(
     tmp_path, monkeypatch
 ):

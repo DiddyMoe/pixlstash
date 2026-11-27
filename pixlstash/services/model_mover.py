@@ -611,6 +611,9 @@ def move_directory(source_path: str, destination_path: str) -> None:
     half-populated directory under the name ``FaceAnalysis`` loads, which would
     be a face pipeline that starts and then fails on a missing model.
 
+    **A link is carried as the link**, the root included: copied through, its
+    target's bytes would land inside the destination folder.
+
     **No SHA-256 verify, unlike a model file.** These rows have no ``sha256`` to
     compare against - the packs are declared from a directory listing, never
     hashed - so there is nothing to verify against, and ``copytree`` raises on
@@ -631,9 +634,16 @@ def move_directory(source_path: str, destination_path: str) -> None:
         os.rename(source_path, destination_path)
         return
 
+    if is_link_or_missing(source_path):
+        # ``copytree`` follows the directory it is handed, whatever ``symlinks``
+        # says.
+        os.symlink(os.readlink(source_path), destination_path, target_is_directory=True)
+        os.unlink(source_path)
+        return
+
     partial = destination_path + PARTIAL_SUFFIX
     try:
-        shutil.copytree(source_path, partial)
+        shutil.copytree(source_path, partial, symlinks=True)
         os.rename(partial, destination_path)
     except BaseException:
         discard_partial_tree(partial)
@@ -740,10 +750,14 @@ def carry_samples(
     try:
         if delete_source:
             move_directory(source_dir, destination_dir)
+        elif is_link_or_missing(source_dir):
+            os.symlink(
+                os.readlink(source_dir), destination_dir, target_is_directory=True
+            )
         else:
             partial = destination_dir + PARTIAL_SUFFIX
             try:
-                shutil.copytree(source_dir, partial)
+                shutil.copytree(source_dir, partial, symlinks=True)
                 os.rename(partial, destination_dir)
             except BaseException:
                 discard_partial_tree(partial)

@@ -30,6 +30,7 @@ import os
 import pytest
 
 from pixlstash.hub.db import HubDatabase
+from pixlstash.routes.model_imports import model_sample_path_within
 from pixlstash.services import model_dir_mover as dir_mover_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.model_dir_mover import (
@@ -657,6 +658,68 @@ def test_previews_that_arrived_are_not_reported_as_lost(two_folders, monkeypatch
     ]
     # The duplicate the failed removal left. Logged, not reported.
     assert os.path.isdir(two_folders["source_dir"] / "alice_samples")
+
+
+def _move_alice(two_folders):
+    mover = ModelMover(two_folders["hub"])
+    return mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+
+def test_a_linked_sample_arrives_as_the_link_not_its_target(
+    two_folders, cross_device, tmp_path
+):
+    """Copied through, the target's bytes would sit inside the destination
+    folder, where the sample route's containment accepts them."""
+    secret = tmp_path / "private.png"
+    secret.write_bytes(b"secret")
+    os.symlink(secret, _with_samples(two_folders) / "1712345678901__000000500_0.png")
+
+    report = _move_alice(two_folders)
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    arrived = two_folders["destination_dir"] / "alice_samples"
+    assert os.path.islink(arrived / "1712345678901__000000500_0.png")
+    assert os.readlink(arrived / "1712345678901__000000500_0.png") == str(secret)
+    with pytest.raises(ValueError):
+        model_sample_path_within(
+            str(two_folders["destination_dir"]),
+            "alice.safetensors",
+            "1712345678901__000000500_0.png",
+        )
+
+
+def test_a_linked_samples_directory_arrives_as_the_link(
+    two_folders, cross_device, tmp_path
+):
+    """``copytree`` always follows the directory it is handed, so the link
+    itself has to be carried; its target stays where it was."""
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "1712345678901__000000500_0.png").write_bytes(b"secret")
+    os.symlink(
+        outside, two_folders["source_dir"] / "alice_samples", target_is_directory=True
+    )
+
+    report = _move_alice(two_folders)
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert report.outcomes[0].detail is None
+    arrived = two_folders["destination_dir"] / "alice_samples"
+    assert os.path.islink(arrived)
+    assert os.readlink(arrived) == str(outside)
+    assert not os.path.lexists(two_folders["source_dir"] / "alice_samples")
+    assert (outside / "1712345678901__000000500_0.png").read_bytes() == b"secret"
+    with pytest.raises(ValueError):
+        model_sample_path_within(
+            str(two_folders["destination_dir"]),
+            "alice.safetensors",
+            "1712345678901__000000500_0.png",
+        )
 
 
 def test_a_model_with_no_samples_directory_moves_as_before(two_folders):
