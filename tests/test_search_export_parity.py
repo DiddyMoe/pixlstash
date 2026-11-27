@@ -131,11 +131,10 @@ def _finish(client, task_id, timeout_s=60):
 
 
 def _exported_names(client, params) -> list[str]:
-    """Export with the search's query string; the ZIP's pictures in order."""
+    """Export with the view's query string; the ZIP's pictures in order."""
     r = client.get(
         EXPORT,
         params={
-            **SEARCH,
             **params,
             "caption_mode": "none",
             "use_original_file_names": "true",
@@ -188,4 +187,15 @@ def test_a_search_export_packages_the_search_views_pictures_in_its_order(
     # the comparison below is not between two empty answers.
     assert set(_file_names(server, shown)) == expected
 
-    assert _exported_names(client, params) == _file_names(server, shown)
+    assert _exported_names(client, {**SEARCH, **params}) == _file_names(server, shown)
+
+
+def test_a_set_export_packages_the_set_views_pictures(library):
+    """A set view with a filter exports what the view lists, not the whole set."""
+    server, client, set_id = library
+    params = {"set_id": set_id, "min_score": 3}
+    resp = client.get("/pictures", params=params)
+    assert resp.status_code == 200, resp.text
+    assert _file_names(server, [row["id"] for row in resp.json()]) == ["Bad1.png"]
+
+    assert _exported_names(client, params) == ["Bad1.png"]

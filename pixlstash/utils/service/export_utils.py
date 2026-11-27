@@ -730,7 +730,9 @@ class ExportUtils:
                 select_fields=select_fields,
                 include_deleted=only_deleted,
             )
-        elif set_id is not None:
+        elif set_id is not None and request is None:
+            # A training dataset: the whole set. A view's set is one of its
+            # listing filters, read with the rest below.
             logger.debug("Exporting pictures set {} ".format(set_id))
 
             def fetch_members(session, set_id):
@@ -775,7 +777,6 @@ class ExportUtils:
                 return_ids_only=True,
                 exclude_query_params={
                     "query",
-                    "set_id",
                     "threshold",
                     "caption_mode",
                     "include_character_name",
