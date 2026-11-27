@@ -25,6 +25,7 @@ from starlette.routing import compile_path
 from pixlstash.database import DBPriority, VaultDatabase
 from pixlstash.db_models import Character, PictureSet, Project, User, UserToken
 from pixlstash.server_config_io import persist_server_config
+from pixlstash.utils.bounded_http import reached_address
 from pixlstash.utils.system_utils import default_max_vram_gb
 
 
@@ -489,15 +490,20 @@ _TESTCLIENT_HOST = "testclient"
 def is_local_ip(ip: str) -> bool:
     """Return True if *ip* is a loopback or RFC 1918 private address.
 
+    A tunnelled or translated IPv6 form is judged by the host it reaches
+    (:func:`~pixlstash.utils.bounded_http.reached_address`): 6to4 and
+    IPv4-mapped by the IPv4 address they carry, and Teredo or local-use NAT64,
+    which can carry a client from anywhere, are not local.
+
     A non-parseable host fails closed (returns ``False``), except the in-process
     ``TestClient`` sentinel (:data:`_TESTCLIENT_HOST`), which stays local so the
     unit suite is not blocked.
     """
     try:
-        addr = ipaddress.ip_address(ip)
-        return addr.is_loopback or addr.is_private
+        addr = reached_address(ipaddress.ip_address(ip))
     except ValueError:
         return ip == _TESTCLIENT_HOST
+    return addr is not None and (addr.is_loopback or addr.is_private)
 
 
 # Tailscale addresses an owner's own devices out of the CGNAT / shared-address
