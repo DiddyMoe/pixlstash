@@ -719,6 +719,10 @@ class ModelFolderScanner:
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue
                 abs_path = os.path.join(directory, name)
+                # Regular files only: opening a named pipe to read waits for a
+                # writer.
+                if not os.path.isfile(abs_path):
+                    continue
                 if is_link_or_missing(abs_path) and validate_reference_folder_path(
                     abs_path
                 ):

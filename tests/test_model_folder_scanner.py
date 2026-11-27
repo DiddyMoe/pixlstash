@@ -36,6 +36,7 @@ from pixlstash.services.model_folder_scanner import (
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
 from pixlstash.utils import reference_folder_validator
+from tests.utils import named_pipe
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -900,6 +901,23 @@ class TestUnreadableFiles:
         assert result.unreadable == 1
         assert models(hub) == {}
         assert located(hub) == {}
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_named_like_a_model_is_not_opened(
+        self, hub, scanner, tmp_path
+    ):
+        """Opening a named pipe to read waits for a writer, so one named like a
+        model would hold up the scan."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        write_adapter(folder / "real.safetensors", name="Real")
+        folder_id = register_folder(hub, folder)
+
+        with named_pipe(str(folder / "pipe.safetensors")) as freed:
+            scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert freed == [], "the scan opened the named pipe"
+        assert set(located(hub)) == {"real.safetensors"}
 
 
 class TestProgressReporting:
