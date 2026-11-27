@@ -367,6 +367,62 @@ def test_the_lazy_engine_build_also_loads_the_copies_first(monkeypatch):
     assert stand_in._engine is engine
 
 
+def test_the_lazy_engine_build_waits_for_a_build_under_way(monkeypatch):
+    """A caller that finds no engine while another thread builds one waits for
+    that build, rather than starting a second model load beside it."""
+    stand_in, engine = _stand_in_vault(monkeypatch, [])
+    stand_in._planner_watchers_lock = threading.Lock()
+    stand_in._planner_watchers = {}
+    stand_in._planner_attr_current_value = lambda *_: (False, None)
+    builds = []
+    building = threading.Event()
+    second_caller_in = threading.Event()
+    finish = threading.Event()
+
+    def create_engine():
+        builds.append(threading.current_thread().name)
+        if len(builds) == 1:
+            building.set()
+            finish.wait(10)
+        else:
+            second_caller_in.set()
+        return engine
+
+    class _BuildLock:
+        """The build lock, telling when a second caller reaches it."""
+
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._callers = 0
+
+        def __enter__(self):
+            self._callers += 1
+            if self._callers > 1:
+                second_caller_in.set()
+            self._lock.acquire()
+
+        def __exit__(self, *exc):
+            self._lock.release()
+
+    stand_in._create_engine = create_engine
+    stand_in._engine_build_lock = _BuildLock()
+    first = threading.Thread(target=Vault.ensure_ready, args=(stand_in,))
+    first.start()
+    assert building.wait(10)
+    second = threading.Thread(
+        target=Vault.get_worker_future,
+        args=(stand_in, TaskType.TAGGER, object, 1, "tags"),
+    )
+    second.start()
+    # The second caller is at the lock, or already in a build of its own.
+    assert second_caller_in.wait(10)
+    finish.set()
+    first.join(10)
+    second.join(10)
+
+    assert len(builds) == 1, f"two builds ran at once: {builds}"
+
+
 # ---------------------------------------------------------------------------
 # Released by the idle sweep, reloaded by the next search
 # ---------------------------------------------------------------------------

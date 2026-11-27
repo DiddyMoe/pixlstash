@@ -2476,8 +2476,10 @@ class Vault:
             concurrent.futures.Future: Future set to True when completed.
         """
         if not self._engine and self._planner_finders is None:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+            with self._engine_build_lock:
+                if not self._engine:
+                    self._engine = self._create_engine()
+                    self._bind_engine_services()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap
