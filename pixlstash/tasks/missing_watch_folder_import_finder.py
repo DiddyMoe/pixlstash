@@ -285,6 +285,10 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         A single ``os.stat`` call so all three values describe the same moment;
         comparing this tuple across scans is what detects a file that is still
         being written into the watch folder.
+
+        None too for anything but a regular file: opening a named pipe to read
+        waits for a writer, and a device can read without end, so either one
+        named like a picture would hold the import pass on its first read.
         """
         try:
             stat_result = os.stat(file_path)
@@ -295,6 +299,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 file_path,
                 exc,
             )
+            return None
+        if not stat.S_ISREG(stat_result.st_mode):
             return None
         return (stat_result.st_size, stat_result.st_mtime, stat_result.st_ctime)
 

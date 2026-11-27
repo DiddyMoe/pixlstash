@@ -1061,6 +1061,26 @@ def _imported(server, result) -> dict:
     return {picture.original_file_name: picture for picture in pictures}
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_watch_folder_is_not_offered(watch_server, tmp_path):
+    """Opening a named pipe to read waits for a writer, so one named like a
+    picture must never reach the import pass; the picture beside it imports.
+    Wrong if the pipe is offered (the pass then waits on it for good)."""
+    _write_picture(tmp_path / "picture.png")
+    os.mkfifo(tmp_path / "pipe.png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        watch_server.vault.db
+    )
+    finder.SETTLE_SECONDS = 0
+    rows = [ImportFolder(id=1, folder=str(tmp_path), label="watch")]
+
+    assert finder._find_task_from_db(rows) is None
+    task = finder._find_task_from_db(rows)
+
+    assert task.params["candidate_count"] == 1
+    assert list(_imported(watch_server, task._run_task())) == ["picture.png"]
+
+
 @pytest.mark.parametrize(
     "link",
     [
