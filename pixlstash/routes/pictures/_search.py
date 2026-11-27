@@ -555,8 +555,9 @@ def register_routes(router, server):
         offset: SqliteInt = 0,
         limit: SqliteInt = sys.maxsize,
         threshold: float = Query(0.5),
-        # Declared to validate it; search_results reads it from the query string.
+        # Declared to validate them; search_results reads them from the query string.
         unassigned_by: Literal["character", "set"] | None = Query(None),
+        min_score: SqliteInt | None = None,
     ):
         results = search_results(
             server,

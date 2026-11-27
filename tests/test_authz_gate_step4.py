@@ -879,6 +879,7 @@ def test_integration_id_past_sqlite_range_is_refused_for_a_share_token(env):
     "method, path, body",
     [
         ("POST", "/pictures/face-search?source_picture_id={v}", None),
+        ("GET", "/pictures/search?query=x&min_score={v}", None),
         ("GET", "/picture_sets/{v}", None),
         ("GET", "/characters/{v}", None),
         ("GET", "/dedup/auto-stack/runs/{v}", None),
@@ -903,6 +904,7 @@ def test_integration_id_past_sqlite_range_is_refused_for_a_share_token(env):
     ],
     ids=[
         "search",
+        "search-min-score",
         "sets",
         "characters",
         "dedup",
