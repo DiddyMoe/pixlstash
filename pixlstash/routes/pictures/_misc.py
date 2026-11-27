@@ -1,4 +1,6 @@
+import hashlib
 import os
+import sys
 from collections import defaultdict, deque
 from datetime import datetime
 
@@ -69,6 +71,7 @@ from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
 )
+from ._listing import select_pictures_for_listing
 
 
 logger = get_logger(__name__)
@@ -1222,27 +1225,8 @@ def register_routes(router, server):
                 str(t).strip().lower() for t in (raw_penalised or {}).keys() if t
             } or None
 
-        character_id_raw = request.query_params.get("character_id")
-        character_ids_raw = request.query_params.getlist("character_ids")
-        character_id_list: list[int] = []
-        for _v in character_ids_raw:
-            try:
-                _cid = parse_sqlite_int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
-                continue
-        character_id_list = sorted(set(character_id_list))
-        character_mode_raw = request.query_params.get("character_mode", "union")
-        character_mode = (character_mode_raw or "union").strip().lower()
-        if character_mode not in {"union", "intersection", "difference", "xor"}:
-            character_mode = "union"
-        set_id_raw = request.query_params.get("set_id")
-        set_ids_raw = request.query_params.getlist("set_ids")
-        set_mode_raw = request.query_params.get("set_mode", "union")
-        project_id_raw = request.query_params.get("project_id")
-        # Intrinsic-attribute query params via the shared parser.  Membership / scope
-        # params keep their bespoke handling, and min/max score keep their dedicated
+        # Intrinsic-attribute query params via the shared parser.  Membership
+        # params are the listing's (below), and min/max score keep their dedicated
         # HTTPException-on-invalid coercion below.
         _predicate_filter = PredicateFilter.from_query_params(request)
         tags_filter = _predicate_filter.tags_filter or []
@@ -1262,17 +1246,6 @@ def register_routes(router, server):
         include = set(request.query_params.getlist("include"))
 
         only_deleted = request_targets_scrapheap(request.query_params)
-        if is_scrapheap_view_id(character_id_raw):
-            character_id_raw = None
-        # The Inbox is the unassigned view narrowed to its period, as the
-        # listing reads it (`select_pictures_for_listing`).
-        if request.query_params.get("inbox") is not None:
-            character_id_raw = "UNASSIGNED"
-        set_mode = normalize_set_mode(set_mode_raw)
-        set_filter_ids = collect_set_filter_ids(
-            set_id_value=set_id_raw,
-            set_ids_values=set_ids_raw or None,
-        )
         try:
             min_score = (
                 parse_sqlite_int(min_score_raw) if min_score_raw is not None else None
@@ -1293,19 +1266,47 @@ def register_routes(router, server):
                 detail="Invalid max_score: must be an integer",
             ) from exc
 
-        # Enforce token scope: compute allowed picture IDs for scoped tokens so
-        # that stats are restricted to the authorised resource only.
+        # The stats count what the grid lists: the listing applies the
+        # membership filters (sets, people, projects, the Inbox) and those the
+        # stats do not read (workflow, model, reference folder, sharing, hidden
+        # tags, face cluster, ...). The score filters stay out because the
+        # agreement matrix must not
+        # filter itself (`_agreement_scope`), and the folder prefix because the
+        # stats match its whole sub-tree; the stats apply both themselves.
+        listed_ids = select_pictures_for_listing(
+            server=server,
+            request=request,
+            sort=None,
+            descending=True,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            return_ids_only=True,
+            exclude_query_params={
+                "sort",
+                "descending",
+                "offset",
+                "limit",
+                "min_score",
+                "max_score",
+                "unscored",
+                "smart_score_bucket",
+                "file_path_prefix",
+            },
+        )
+        # Enforce token scope: stats are restricted to the authorised resource.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
-        scoped_picture_ids = list(scope_allowed) if scope_allowed is not None else None
+        scoped_picture_ids = [
+            pid for pid in listed_ids if scope_allowed is None or pid in scope_allowed
+        ]
+        # The ids carry state that changes with no picture event to clear the
+        # cache (the hidden-tag list, shares), so they are part of its key.
+        cache_key += (
+            f"|ids:{hashlib.sha256(repr(scoped_picture_ids).encode()).hexdigest()}"
+        )
 
         params = PictureStatsParams(
             only_deleted=only_deleted,
-            set_filter_ids=set_filter_ids,
-            set_mode=set_mode,
-            character_id_list=character_id_list,
-            character_mode=character_mode,
-            character_id_raw=character_id_raw,
-            project_id_raw=project_id_raw,
             format_filter=format_filter,
             min_score=min_score,
             max_score=max_score,

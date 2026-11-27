@@ -4,22 +4,17 @@ import dataclasses
 import time
 from datetime import datetime
 
-from fastapi import HTTPException
-from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_
+from sqlalchemy import Integer, and_, case, cast, desc, func, or_
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Face, Picture, Tag, TagPrediction
+from pixlstash.db_models import Picture, Tag, TagPrediction
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.service.filter_helpers import (
-    fetch_set_candidate_ids,
-    project_membership_exists_clause,
-    project_unassigned_clause,
-)
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     tag_state_predicates,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -47,12 +42,6 @@ class PictureStatsParams:
     """Parsed query parameters for the /pictures/stats endpoint."""
 
     only_deleted: bool
-    set_filter_ids: list[int]
-    set_mode: str
-    character_id_list: list[int]
-    character_mode: str
-    character_id_raw: str | None
-    project_id_raw: str | None
     format_filter: list[str]
     min_score: int | None
     max_score: int | None
@@ -109,110 +98,25 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
     Returns:
         A SQLAlchemy subquery of matching picture ids, or ``None`` when the
         filter resolves to an empty candidate set (caller should return early).
-
-    Raises:
-        HTTPException: 400 for invalid ``character_id`` or ``project_id``.
     """
     deleted_clause = (
         Picture.deleted.is_(True) if params.only_deleted else Picture.deleted.is_(False)
     )
     pic_q = select(Picture.id).where(deleted_clause)
 
-    # Hard-limit to token-scoped pictures when the request is authorised via
-    # a scoped token (picture_set, character, or project).
+    # Hard-limit to the pictures the grid lists for this request, within the
+    # token's scope. The list can hold the whole library, so it is read
+    # through a temp table rather than one bound parameter per id.
     if params.scoped_picture_ids is not None:
         if not params.scoped_picture_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
-
-    if params.set_filter_ids:
-        candidate_ids = fetch_set_candidate_ids(
-            session,
-            set_ids=params.set_filter_ids,
-            set_mode=params.set_mode,
-            deleted_only=params.only_deleted,
-        )
-        if not candidate_ids:
-            return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
-    elif params.character_id_list:
-        rows = session.exec(
-            select(Face.character_id, Face.picture_id).where(
-                Face.character_id.in_(params.character_id_list)
-            )
-        ).all()
-        members_by_char: dict[int, set[int]] = {
-            cid: set() for cid in params.character_id_list
-        }
-        for cid, pid in rows:
-            members_by_char.setdefault(int(cid), set()).add(int(pid))
-
-        candidate_ids: set[int]
-        if params.character_mode == "intersection":
-            intersection: set[int] | None = None
-            for cid in params.character_id_list:
-                current = members_by_char.get(cid, set())
-                intersection = (
-                    set(current) if intersection is None else intersection & current
-                )
-            candidate_ids = intersection or set()
-        elif params.character_mode == "difference":
-            first = members_by_char.get(params.character_id_list[0], set())
-            rest: set[int] = set()
-            for cid in params.character_id_list[1:]:
-                rest |= members_by_char.get(cid, set())
-            candidate_ids = first - rest
-        elif params.character_mode == "xor":
-            xor_union: set[int] = set()
-            for cid in params.character_id_list:
-                xor_union |= members_by_char.get(cid, set())
-            xor_intersection: set[int] | None = None
-            for cid in params.character_id_list:
-                current = members_by_char.get(cid, set())
-                xor_intersection = (
-                    set(current)
-                    if xor_intersection is None
-                    else xor_intersection & current
-                )
-            candidate_ids = xor_union - (xor_intersection or set())
-        else:
-            candidate_ids = set()
-            for cid in params.character_id_list:
-                candidate_ids |= members_by_char.get(cid, set())
-
-        if not candidate_ids:
-            return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
-    elif params.character_id_raw == "UNASSIGNED":
-        unassigned_conditions = Picture.build_unassigned_conditions(
-            enforce_stack_assignment=True,
-        )
-        pic_q = pic_q.where(*unassigned_conditions)
-    elif params.character_id_raw is not None and params.character_id_raw not in (
-        "",
-        "ALL",
-    ):
-        try:
-            char_id_int = int(params.character_id_raw)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid character_id") from exc
         pic_q = pic_q.where(
-            exists(
-                select(Face.id).where(
-                    Face.picture_id == Picture.id,
-                    Face.character_id == char_id_int,
+            Picture.id.in_(
+                scope_id_subquery(
+                    session, params.scoped_picture_ids, name="_pixlstash_stats_ids"
                 )
             )
         )
-
-    if params.project_id_raw == "UNASSIGNED":
-        pic_q = pic_q.where(project_unassigned_clause(Picture))
-    elif params.project_id_raw is not None:
-        try:
-            pid_int = int(params.project_id_raw)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid project_id") from exc
-        pic_q = pic_q.where(project_membership_exists_clause(pid_int, Picture))
 
     # Intrinsic-attribute predicates via the shared compiler.  The stats sidebar
     # uppercases formats and matches a file-path prefix as a whole sub-tree (not just

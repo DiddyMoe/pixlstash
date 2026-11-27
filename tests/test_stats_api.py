@@ -12,7 +12,7 @@ from sqlmodel import delete, select
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
 from pixlstash.utils.service import picture_stats as picture_stats_module
 from pixlstash.utils.service.picture_stats import STATS_TTL, clear_stats_cache
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -420,6 +420,88 @@ def test_stats_empty_scrapheap_is_zero():
 
         clear_stats_cache()
         assert client.get("/pictures/stats").json()["total"] == 1
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_stats_count_what_the_grid_lists_under_each_filter():
+    """Every filter the grid sends narrows the stats as it narrows the grid."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        first = _upload_picture(client, "Bad1.png")
+        second = _upload_picture(client, "Bad2.png")
+        assert (
+            client.post(f"/pictures/{first}/tags", json={"tag": "hide_me"}).status_code
+            == 200
+        )
+        assert (
+            client.patch(
+                "/users/me/config", json={"hidden_tags": ["hide_me"]}
+            ).status_code
+            == 200
+        )
+        set_ids = []
+        for name, members in (("A", [first]), ("B", [first, second])):
+            resp = client.post("/picture_sets", json={"name": name})
+            set_id = resp.json()["picture_set"]["id"]
+            resp = client.post(
+                f"/picture_sets/{set_id}/members", json={"picture_ids": members}
+            )
+            assert resp.status_code == 200, resp.text
+            set_ids.append(set_id)
+        set_a, set_b = set_ids
+        person = client.post("/characters", json={"name": "Ida"}).json()["character"]
+
+        def add_face(session):
+            session.add(Face(picture_id=first, character_id=person["id"]))
+            session.commit()
+
+        server.vault.db.run_task(add_face)
+
+        cases = [
+            ({}, {"workflow": "no-such-workflow"}),
+            ({}, {"comfyui_model": "none.safetensors"}),
+            ({}, {"comfyui_lora": "none.safetensors"}),
+            ({}, {"reference_folder_id": "999"}),
+            ({}, {"shared_only": "true"}),
+            ({}, {"apply_tag_filter": "true"}),
+            ({}, {"impossible_tag_source": "no_face"}),
+            ({"character_id": "UNASSIGNED"}, {"unassigned_by": "character"}),
+            (
+                {"set_ids": [set_a, set_b], "set_mode": "difference"},
+                {"base_set_id": set_b},
+            ),
+            ({"character_id": person["id"]}, {"face_cluster": 1}),
+        ]
+        mismatches = []
+        for view, narrowed_by in cases:
+            params = {**view, **narrowed_by}
+            listed = client.get("/pictures", params={**params, "fields": "id"})
+            assert listed.status_code == 200, (params, listed.text)
+            unnarrowed = client.get("/pictures", params={**view, "fields": "id"})
+            assert len(listed.json()) != len(unnarrowed.json()), (
+                f"{narrowed_by} does not narrow the grid, so the stats below "
+                "would prove nothing"
+            )
+            clear_stats_cache()
+            stats = client.get("/pictures/stats", params=params)
+            assert stats.status_code == 200, (params, stats.text)
+            if stats.json()["total"] != len(listed.json()):
+                mismatches.append(
+                    (narrowed_by, stats.json()["total"], len(listed.json()))
+                )
+        assert not mismatches, f"(filter, stats total, grid count): {mismatches}"
+
+        # No picture event clears the cache when the hidden-tag list changes,
+        # and the stats still follow it at once, as the grid does.
+        hidden = {"apply_tag_filter": "true"}
+        assert client.get("/pictures/stats", params=hidden).json()["total"] == 1
+        resp = client.patch("/users/me/config", json={"hidden_tags": []})
+        assert resp.status_code == 200
+        assert client.get("/pictures/stats", params=hidden).json()["total"] == 2
     finally:
         server.close()
         temp_dir.cleanup()
