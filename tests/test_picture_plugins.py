@@ -777,3 +777,66 @@ def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
 
     assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
     assert [call for call, thread in ran_on.items() if thread is loop_thread] == []
+
+
+def test_plugin_runs_waiting_for_the_load_hold_no_default_executor_thread(
+    monkeypatch,
+):
+    """A token allowed to run plugins could queue runs behind a model load
+    until every default-executor thread waited on MODEL_CONSTRUCTION_LOCK,
+    stalling all other ``to_thread`` work in the server."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+
+    loads = []
+
+    class _Manager:
+        def reload(self):
+            with MODEL_CONSTRUCTION_LOCK:
+                loads.append(threading.current_thread().name)
+
+        def get_plugin(self, name):
+            return None
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _Manager)
+    model_loading = threading.Event()
+    model_loaded = threading.Event()
+
+    def model_load():
+        with MODEL_CONSTRUCTION_LOCK:
+            model_loading.set()
+            model_loaded.wait(10)
+
+    async def scenario():
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=2)
+        )
+        runs = [
+            asyncio.ensure_future(
+                plugin_service.run_plugin_on_pictures(None, "example-plugin", [1], {})
+            )
+            for _ in range(3)
+        ]
+        await asyncio.sleep(0.2)
+        try:
+            other_work = await asyncio.wait_for(
+                asyncio.to_thread(lambda: "done"), timeout=2
+            )
+        finally:
+            model_loaded.set()
+        return other_work, await asyncio.gather(*runs, return_exceptions=True)
+
+    loader = threading.Thread(target=model_load)
+    loader.start()
+    try:
+        assert model_loading.wait(5)
+        other_work, outcomes = asyncio.run(scenario())
+    finally:
+        model_loaded.set()
+        loader.join()
+
+    assert other_work == "done"
+    # Once the model load ends, every queued run still loads the plugins.
+    assert len(loads) == 3
+    assert [type(outcome) for outcome in outcomes] == [ValueError] * 3

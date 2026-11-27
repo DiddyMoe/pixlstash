@@ -6,6 +6,7 @@ Provides the async orchestration for running image plugins with progress trackin
 
 import asyncio
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from pixlstash.event_types import EventType
@@ -18,6 +19,14 @@ if TYPE_CHECKING:
     from pixlstash.vault import Vault
 
 logger = get_logger(__name__)
+
+# Loading the plugins waits on MODEL_CONSTRUCTION_LOCK, which a model load can
+# hold for minutes. Runs queue for that wait on this one worker instead of each
+# holding a default-executor thread, which a token allowed to run plugins could
+# otherwise use up. One worker loses nothing: a reload holds the manager's lock.
+_plugin_load_executor = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="plugin-load"
+)
 
 
 def list_plugins(vault: "Vault") -> dict:
@@ -84,9 +93,11 @@ async def run_plugin_on_pictures(
         return manager.get_plugin(name)
 
     # Off the loop: building and reloading the manager wait on
-    # MODEL_CONSTRUCTION_LOCK, which a model load can hold for minutes, and
-    # get_plugin waits for a reload running in another thread.
-    plugin: "ImagePlugin | None" = await asyncio.to_thread(_reloaded_plugin)
+    # MODEL_CONSTRUCTION_LOCK, and get_plugin waits for a reload running in
+    # another thread.
+    plugin: "ImagePlugin | None" = await asyncio.get_running_loop().run_in_executor(
+        _plugin_load_executor, _reloaded_plugin
+    )
     if plugin is None:
         raise ValueError(f"Plugin not found: {name!r}")
 
