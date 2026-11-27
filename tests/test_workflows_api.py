@@ -16391,8 +16391,8 @@ def test_abort_cancels_the_runs_waiting_for_the_gpu(held):
     run_id = r.json()["prompts"][0]["run_id"]
     # Never the ComfyUI on the default address: a development box runs one.
     held.runnable.monkeypatch.setattr(
-        comfyui_service.requests,
-        "post",
+        comfyui_service,
+        "bounded_request",
         lambda *a, **k: SimpleNamespace(status_code=200, text=""),
     )
     r = held.owner.post(f"{API}/comfyui/abort")
@@ -16421,12 +16421,12 @@ def test_abort_reaches_comfyui_off_the_event_loop(workflow_env, monkeypatch):
     server = workflow_env.server
     posted = []
 
-    def fake_post(url, *args, **kwargs):
+    def fake_post(method, url, *args, **kwargs):
         posted.append((urlsplit(url).path, _on_event_loop()))
         return SimpleNamespace(status_code=200, text="")
 
     # Never the ComfyUI on the default address: a development box runs one.
-    monkeypatch.setattr(comfyui_service.requests, "post", fake_post)
+    monkeypatch.setattr(comfyui_service, "bounded_request", fake_post)
     reads = []
     real_read = server.hub_engine.run_immediate_read_task
 
@@ -16517,9 +16517,9 @@ def test_stopping_the_drawing_run_interrupts_it_and_no_other(held):
     sent = []
     # Never the ComfyUI on the default address: a development box runs one.
     held.runnable.monkeypatch.setattr(
-        comfyui_service.requests,
-        "post",
-        lambda url, json=None, **k: (
+        comfyui_service,
+        "bounded_request",
+        lambda method, url, json=None, **k: (
             sent.append((url.rsplit("/", 1)[-1], json))
             or SimpleNamespace(status_code=200, text="")
         ),

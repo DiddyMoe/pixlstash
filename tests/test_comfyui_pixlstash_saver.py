@@ -1384,8 +1384,8 @@ class TestWaitingOutARun:
             monkeypatch.setattr(comfyui_service, registry, {})
         log = _comfyui_answers(monkeypatch, [{}], [RUNNING, GONE])
         monkeypatch.setattr(
-            comfyui_service.requests,
-            "post",
+            comfyui_service,
+            "bounded_request",
             lambda *a, **k: SimpleNamespace(status_code=200, text=""),
         )
 
@@ -1412,8 +1412,8 @@ class TestWaitingOutARun:
         """A clear ComfyUI refused emptied nothing, so there is nothing new
         for a poller to learn from the queue."""
         monkeypatch.setattr(
-            comfyui_service.requests,
-            "post",
+            comfyui_service,
+            "bounded_request",
             lambda *a, **k: type("R", (), {"status_code": status, "text": ""})(),
         )
         before = comfyui_service._queue_cleared
@@ -1426,7 +1426,7 @@ class TestWaitingOutARun:
         def refuse(*a, **k):
             raise comfyui_service.requests.ConnectionError("refused")
 
-        monkeypatch.setattr(comfyui_service.requests, "post", refuse)
+        monkeypatch.setattr(comfyui_service, "bounded_request", refuse)
         before = comfyui_service._queue_cleared
         comfyui_service._comfyui_abort("http://comfy")
         assert comfyui_service._queue_cleared == before

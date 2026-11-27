@@ -43,14 +43,14 @@ class _FakeResponse:
 def _capture_submit_payload(monkeypatch, **submit_kwargs) -> dict:
     captured = {}
 
-    def fake_post(url, json=None, timeout=None, allow_redirects=True, proxies=None):
+    def fake_request(method, url, json=None, proxies=None, **_kwargs):
+        captured["method"] = method
         captured["url"] = url
         captured["payload"] = json
-        captured["allow_redirects"] = allow_redirects
         captured["proxies"] = proxies
         return _FakeResponse()
 
-    monkeypatch.setattr(comfyui_service.requests, "post", fake_post)
+    monkeypatch.setattr(comfyui_service, "bounded_request", fake_request)
     result = comfyui_service._submit_comfyui_prompt(
         "http://comfy.test", WORKFLOW, **submit_kwargs
     )
@@ -71,11 +71,12 @@ class TestSubmitPayload:
     def test_prompt_carries_the_cleaned_workflow(self, monkeypatch):
         captured = _capture_submit_payload(monkeypatch)
         payload = captured["payload"]
-        assert captured["url"] == "http://comfy.test/prompt"
-        # Straight to the address asked, never through an environment proxy,
-        # and never on to wherever a redirect points.
+        assert (captured["method"], captured["url"]) == (
+            "POST",
+            "http://comfy.test/prompt",
+        )
+        # Straight to the address asked, never through an environment proxy.
         assert captured["proxies"] is comfyui_service.NO_PROXY
-        assert captured["allow_redirects"] is False
         assert payload["prompt"] == {
             k: v for k, v in WORKFLOW.items() if not k.startswith("pixlstash_")
         }
@@ -90,13 +91,11 @@ class TestSubmitPayload:
         # hash, and requests refuses to serialise a NaN, so the run never left.
         sent = {}
 
-        def strict_post(
-            url, json=None, timeout=None, allow_redirects=True, proxies=None
-        ):
+        def strict_request(method, url, json=None, **_kwargs):
             sent["body"] = stdlib_json.dumps(json, allow_nan=False)
             return _FakeResponse()
 
-        monkeypatch.setattr(comfyui_service.requests, "post", strict_post)
+        monkeypatch.setattr(comfyui_service, "bounded_request", strict_request)
         graph = {
             "81": {
                 "class_type": "LoadImage",
@@ -491,13 +490,17 @@ def test_every_request_of_a_run_goes_straight_to_comfyui(monkeypatch, tmp_path):
 
         return request
 
-    def bounded(url, proxies=None, **_kwargs):
+    def bounded(method, url, proxies=None, **_kwargs):
         # The bounded client follows no redirect.
-        return answer("GET")(url, allow_redirects=False, proxies=proxies)
+        return answer(method)(url, allow_redirects=False, proxies=proxies)
 
+    # Only the output fetch streams through ``requests``; every other
+    # request goes through the bounded client.
     monkeypatch.setattr(comfyui_service.requests, "get", answer("GET"))
-    monkeypatch.setattr(comfyui_service.requests, "post", answer("POST"))
-    monkeypatch.setattr(comfyui_service, "bounded_get", bounded)
+    monkeypatch.setattr(comfyui_service, "bounded_request", bounded)
+    monkeypatch.setattr(
+        comfyui_service, "bounded_get", lambda url, **kw: bounded("GET", url, **kw)
+    )
     picture = tmp_path / "test-in.png"
     picture.write_bytes(b"fake-png")
 

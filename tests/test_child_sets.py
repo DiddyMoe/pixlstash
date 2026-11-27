@@ -268,14 +268,13 @@ def test_cancel_runs_takes_only_its_prompts_off_comfyui(monkeypatch):
         status_code = 200
         text = ""
 
-    def post(url, json=None, timeout=None, allow_redirects=True, proxies=None):
-        # Straight to ComfyUI: no environment proxy, no redirect followed.
-        assert allow_redirects is False
-        assert proxies == comfyui_service.NO_PROXY
+    def post(method, url, json=None, proxies=None, **_kwargs):
+        # Straight to ComfyUI: no environment proxy.
+        assert (method, proxies) == ("POST", comfyui_service.NO_PROXY)
         calls.append((url, json))
         return Answer()
 
-    monkeypatch.setattr(comfyui_service.requests, "post", post)
+    monkeypatch.setattr(comfyui_service, "bounded_request", post)
     base = "http://comfy.invalid"
     live = {
         "p-running": {"status": "running"},
@@ -314,12 +313,11 @@ def test_cancel_runs_does_not_count_a_run_comfyui_refused(monkeypatch):
 
     codes = {"p-ok": 200, "p-refused": 500}
 
-    def post(url, json=None, timeout=None, allow_redirects=True, proxies=None):
-        assert allow_redirects is False
-        assert proxies == comfyui_service.NO_PROXY
+    def post(method, url, json=None, proxies=None, **_kwargs):
+        assert (method, proxies) == ("POST", comfyui_service.NO_PROXY)
         return Answer(codes[json["delete"][0]])
 
-    monkeypatch.setattr(comfyui_service.requests, "post", post)
+    monkeypatch.setattr(comfyui_service, "bounded_request", post)
     with comfyui_service._run_outcomes_lock:
         for pid in codes:
             comfyui_service._live_runs[pid] = {

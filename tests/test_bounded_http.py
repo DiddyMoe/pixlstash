@@ -5,6 +5,7 @@ server will not: dribble its status line or headers, or send without end.
 """
 
 import contextlib
+import email
 import gzip
 import ipaddress
 import socket
@@ -330,6 +331,60 @@ def test_object_info_cuts_an_endless_answer_at_its_cap(monkeypatch):
             comfyui_recipe_service._get_object_info_text(peer.url)
     assert isinstance(raised.value.__cause__, ResponseTooLarge)
     assert sum(sent) < 16 << 20
+
+
+def test_a_prompt_answer_past_the_cap_is_cut_and_refused(monkeypatch):
+    """Wrong if a run's POST reads all of whatever ComfyUI sends back."""
+    monkeypatch.setattr(comfyui_service, "READ_MAX_BYTES", 64 * 1024)
+    sent = []
+    with _Peer(lambda conn, _: _endless(conn, sent, 64 << 20)) as peer, _within(5.0):
+        with pytest.raises(comfyui_service.HTTPException) as raised:
+            comfyui_service._submit_comfyui_prompt(peer.url, {"1": {"inputs": {}}})
+    assert raised.value.status_code == 502
+    assert isinstance(raised.value.__cause__, ResponseTooLarge)
+    assert sum(sent) < 16 << 20
+
+
+def test_a_picture_reaches_comfyui_as_the_form_it_reads(tmp_path):
+    """Wrong if the upload drops or renames a field ``/upload/image`` reads."""
+    picture = tmp_path / "test-in.png"
+    picture.write_bytes(b"test-picture")
+    answer = b'{"name": "test-out.png", "subfolder": "test-sub"}'
+    asked = []
+
+    def handler(conn, request):
+        asked.append(request)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(answer))
+        conn.sendall(answer)
+
+    with _Peer(handler) as peer:
+        name = comfyui_service._upload_image_to_comfyui(
+            peer.url, str(picture), "test-named.png"
+        )
+    assert name == "test-sub/test-out.png"
+    head, _, body = asked[0].partition(b"\r\n\r\n")
+    (content_type,) = [
+        line.partition(b":")[2].strip()
+        for line in head.split(b"\r\n")
+        if line.lower().startswith(b"content-type:")
+    ]
+    form = email.message_from_bytes(
+        b"Content-Type: %s\r\n\r\n%s" % (content_type, body)
+    )
+    fields = {
+        part.get_param("name", header="content-disposition"): part
+        for part in form.get_payload()
+    }
+    assert (fields["type"].get_payload(), fields["overwrite"].get_payload()) == (
+        "input",
+        "true",
+    )
+    image = fields["image"]
+    assert (image.get_filename(), image.get_content_type()) == (
+        "test-named.png",
+        "image/png",
+    )
+    assert image.get_payload(decode=True) == b"test-picture"
 
 
 def test_the_comfyui_probe_reads_a_dribbled_answer_as_no_answer():

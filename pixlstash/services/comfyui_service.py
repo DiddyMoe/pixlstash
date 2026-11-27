@@ -26,6 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from urllib3 import encode_multipart_formdata
 from urllib3.util import parse_url
 
 import requests
@@ -69,7 +70,7 @@ from pixlstash.services.comfyui_recipe_service import (
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import vram_history
 from pixlstash.stacking import normalize_stack_positions
-from pixlstash.utils.bounded_http import bounded_get
+from pixlstash.utils.bounded_http import bounded_get, bounded_request
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -114,8 +115,8 @@ VHS_FILES_KEY = "gifs"
 # environment's entry for that key, so ``all`` must be named as well. A
 # redirect names a host nobody checked too, and ``requests`` takes the
 # environment's proxy again for it (a 307 with the body), so each request
-# passes ``allow_redirects=False`` beside this or goes through ``bounded_get``,
-# which follows none.
+# passes ``allow_redirects=False`` beside this or goes through ``bounded_get``
+# or ``bounded_request``, which follow none.
 NO_PROXY = {"http": None, "https": None, "all": None}
 
 # The most of one ComfyUI answer kept. A queue or a history carries whole
@@ -418,11 +419,13 @@ def cancel_runs(run_ids: list[str]) -> int:
                 calls.insert(0, ("/interrupt", {"prompt_id": prompt_id}))
             refused = False
             for path, body in calls:
-                resp = requests.post(
+                resp = bounded_request(
+                    "POST",
                     f"{base_url}{path}",
                     json=body,
                     timeout=10,
-                    allow_redirects=False,
+                    deadline_s=10,
+                    max_bytes=READ_MAX_BYTES,
                     proxies=NO_PROXY,
                 )
                 if resp.status_code >= 300:
@@ -875,28 +878,31 @@ def _upload_image_to_comfyui(
     if not mime_type:
         mime_type = "application/octet-stream"
     with open(file_path, "rb") as handle:
-        files = {
-            "image": (upload_name or os.path.basename(file_path), handle, mime_type),
-        }
-        data = {
+        picture = handle.read()
+    body, content_type = encode_multipart_formdata(
+        {
             "type": "input",
             "overwrite": "true",
+            "image": (upload_name or os.path.basename(file_path), picture, mime_type),
         }
-        try:
-            response = requests.post(
-                f"{base_url}/upload/image",
-                files=files,
-                data=data,
-                timeout=30,
-                allow_redirects=False,
-                proxies=NO_PROXY,
-            )
-        except requests.RequestException as exc:
-            logger.warning("ComfyUI upload request failed: %s", exc)
-            raise HTTPException(
-                status_code=502,
-                detail="ComfyUI upload request failed",
-            ) from exc
+    )
+    try:
+        response = bounded_request(
+            "POST",
+            f"{base_url}/upload/image",
+            data=body,
+            headers={"Content-Type": content_type},
+            timeout=30,
+            deadline_s=30,
+            max_bytes=READ_MAX_BYTES,
+            proxies=NO_PROXY,
+        )
+    except requests.RequestException as exc:
+        logger.warning("ComfyUI upload request failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="ComfyUI upload request failed",
+        ) from exc
     if response.status_code >= 300:
         detail = (response.text or "").strip()
         logger.warning(
@@ -961,11 +967,13 @@ def _submit_comfyui_prompt(
     if client_id:
         payload["client_id"] = client_id
     try:
-        response = requests.post(
+        response = bounded_request(
+            "POST",
             f"{base_url}/prompt",
             json=payload,
             timeout=30,
-            allow_redirects=False,
+            deadline_s=30,
+            max_bytes=READ_MAX_BYTES,
             proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
@@ -2760,10 +2768,12 @@ def _comfyui_abort(base_url: str) -> dict:
     global _queue_cleared
     result = {"interrupted": False, "queue_cleared": False}
     try:
-        resp = requests.post(
+        resp = bounded_request(
+            "POST",
             f"{base_url}/interrupt",
             timeout=10,
-            allow_redirects=False,
+            deadline_s=10,
+            max_bytes=READ_MAX_BYTES,
             proxies=NO_PROXY,
         )
         result["interrupted"] = resp.status_code < 300
@@ -2777,11 +2787,13 @@ def _comfyui_abort(base_url: str) -> dict:
         logger.warning("ComfyUI /interrupt request failed: %s", exc)
 
     try:
-        resp = requests.post(
+        resp = bounded_request(
+            "POST",
             f"{base_url}/queue",
             json={"clear": True},
             timeout=10,
-            allow_redirects=False,
+            deadline_s=10,
+            max_bytes=READ_MAX_BYTES,
             proxies=NO_PROXY,
         )
         result["queue_cleared"] = resp.status_code < 300
