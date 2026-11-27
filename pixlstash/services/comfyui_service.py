@@ -70,7 +70,12 @@ from pixlstash.services.comfyui_recipe_service import (
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import vram_history
 from pixlstash.stacking import normalize_stack_positions
-from pixlstash.utils.bounded_http import bounded_get, bounded_request
+from pixlstash.utils.bounded_http import (
+    ERROR_BODY_BYTES,
+    ResponseTooLarge,
+    bounded_get,
+    bounded_request,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -151,6 +156,9 @@ LISTEN_RETRY_S = 5.0
 LISTEN_MAX_FRAME = 16 * 1024 * 1024
 # How much of an output file is held in memory at once while it is fetched.
 FETCH_CHUNK_BYTES = 1024 * 1024
+# The largest output file fetched: the per-file cap an upload to the library
+# has, since the output is imported as one.
+FETCH_MAX_BYTES = 20 * 1024**3
 
 # The runs in flight, by prompt id, in the order they were queued: what
 # GET /workers/progress reports. From ``follow_run`` until
@@ -1743,7 +1751,8 @@ def _download_comfyui_image(
 
     Raises:
         HTTPException: 502 when ComfyUI cannot be reached, refuses the file,
-            or the connection drops mid-body.
+            the connection drops mid-body, or the file runs past
+            ``FETCH_MAX_BYTES``.
     """
     filename = entry.get("filename")
     subfolder = entry.get("subfolder") or ""
@@ -1765,7 +1774,11 @@ def _download_comfyui_image(
             proxies=NO_PROXY,
         ) as response:
             if response.status_code >= 300:
-                detail = (response.text or "").strip()
+                detail = (
+                    response.raw.read(ERROR_BODY_BYTES, decode_content=True)
+                    .decode("utf-8", "replace")
+                    .strip()
+                )
                 logger.warning(
                     "ComfyUI image fetch failed: status=%s detail=%s",
                     response.status_code,
@@ -1776,7 +1789,13 @@ def _download_comfyui_image(
                     detail=f"ComfyUI image fetch failed: {response.status_code} {detail}",
                 )
             with open(path, "xb") as handle:
+                written = 0
                 for chunk in response.iter_content(chunk_size=FETCH_CHUNK_BYTES):
+                    written += len(chunk)
+                    if written > FETCH_MAX_BYTES:
+                        raise ResponseTooLarge(
+                            f"{filename} ran past the {FETCH_MAX_BYTES} bytes allowed"
+                        )
                     handle.write(chunk)
     except requests.RequestException as exc:
         logger.warning(

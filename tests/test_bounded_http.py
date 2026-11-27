@@ -130,9 +130,9 @@ def _trickle(conn, data, gap=0.1, hold=6.0):
         time.sleep(gap)
 
 
-def _endless(conn, sent, total=256 << 20):
-    """A chunked 200 sent as fast as it goes, until *total* bytes."""
-    conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+def _endless(conn, sent, total=256 << 20, status=b"200 OK"):
+    """A chunked answer sent as fast as it goes, until *total* bytes."""
+    conn.sendall(b"HTTP/1.1 %s\r\nTransfer-Encoding: chunked\r\n\r\n" % status)
     chunk = b"a" * 65536
     while sum(sent) < total:
         conn.sendall(b"%x\r\n%s\r\n" % (len(chunk), chunk))
@@ -385,6 +385,36 @@ def test_a_picture_reaches_comfyui_as_the_form_it_reads(tmp_path):
         "image/png",
     )
     assert image.get_payload(decode=True) == b"test-picture"
+
+
+def test_an_output_fetch_past_its_cap_is_refused(monkeypatch, tmp_path):
+    """Wrong if a run's output is fetched for as long as ComfyUI sends it."""
+    monkeypatch.setattr(comfyui_service, "FETCH_MAX_BYTES", 64 * 1024)
+    sent = []
+    with _Peer(lambda conn, _: _endless(conn, sent, 64 << 20)) as peer, _within(5.0):
+        with pytest.raises(comfyui_service.HTTPException) as raised:
+            comfyui_service._download_comfyui_image(
+                peer.url, {"filename": "test-out.png"}, str(tmp_path)
+            )
+    assert raised.value.status_code == 502
+    assert isinstance(raised.value.__cause__, ResponseTooLarge)
+    assert sum(sent) < 16 << 20
+
+
+def test_an_output_fetch_refusal_keeps_only_the_start_of_its_body(tmp_path):
+    """Wrong if the reason for a refused fetch is read whole."""
+    sent = []
+
+    def refuse(conn, _):
+        _endless(conn, sent, 64 << 20, status=b"500 Internal Server Error")
+
+    with _Peer(refuse) as peer, _within(5.0):
+        with pytest.raises(comfyui_service.HTTPException) as raised:
+            comfyui_service._download_comfyui_image(
+                peer.url, {"filename": "test-out.png"}, str(tmp_path)
+            )
+    assert raised.value.status_code == 502
+    assert sum(sent) < 16 << 20
 
 
 def test_the_comfyui_probe_reads_a_dribbled_answer_as_no_answer():
