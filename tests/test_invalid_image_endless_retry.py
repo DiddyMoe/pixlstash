@@ -39,7 +39,8 @@ import pytest
 from PIL import Image as PILImage
 from sqlmodel import Session
 
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Picture, Quality, Tag
+from pixlstash.db_models.picture import LikenessParameter
 from pixlstash.event_types import EventType
 from pixlstash.services import scrapheap_service
 from pixlstash.tasks import TaskType
@@ -48,7 +49,9 @@ from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import image_embedding_task as embedding_module
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.likeness_task import LikenessTask
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.task_outcome import Outcome, Reason, RetryHold, outcomes_payload
@@ -390,6 +393,47 @@ def test_585_a_held_picture_does_not_defer_the_smart_score_refresh(tmp_path):
         )
 
         assert {"picture_ids": [scored], "fields": ["smart_score"]} in events
+
+
+def test_585_a_held_picture_does_not_hold_back_likeness_pairs(tmp_path):
+    """The quality stage is never handed a held picture and the parameter
+    finder waits for its quality score, so it never gets parameters. Counted
+    as pending, it kept the parameter row short of done and the pair finder,
+    which waits for every parameter, from running."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        path = _write_corrupt_jpeg(tmp_path / "held.jpg")
+        held = _seed_picture(vault, path)
+        assert vault.db.unprocessable_images.mark_unprocessable(held, path)
+        ready = _seed_picture(vault, str(tmp_path / "ready.jpg"))
+
+        def make_ready(session):
+            picture = session.get(Picture, ready)
+            picture.image_embedding = np.ones(8, dtype=np.float32).tobytes()
+            picture.likeness_parameters = np.zeros(
+                len(LikenessParameter), dtype=np.float32
+            ).tobytes()
+            picture.perceptual_hash = "0" * 16
+            picture.size_bin_index = 0
+            session.add(picture)
+            session.commit()
+
+        vault.db.run_task(make_ready)
+
+        def parameters_left():
+            progress = vault.get_worker_progress()
+            return progress[TaskType.LIKENESS_PARAMETERS.value]["remaining"]
+
+        assert parameters_left() == 0
+        assert isinstance(MissingLikenessFinder(vault.db).find_task(), LikenessTask)
+
+        # Once its quality is scored the parameter finder offers it despite
+        # the hold, so it is pending work again.
+        def score_quality(session):
+            session.add(Quality(picture_id=held, sharpness=-1.0))
+            session.commit()
+
+        vault.db.run_task(score_quality)
+        assert parameters_left() == 1
 
 
 def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):

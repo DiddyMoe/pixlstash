@@ -2630,7 +2630,7 @@ class Vault:
             elif worker_type == TaskType.LIKENESS_PARAMETERS:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_pending_likeness_parameters
+                        self._count_pending_likeness_parameters, suppressed_ids
                     )
                     or 0
                 )
@@ -3094,8 +3094,10 @@ class Vault:
         )
 
     @staticmethod
-    def _count_pending_likeness_parameters(session: Session) -> int:
-        return LikenessParameterUtils.count_pending_parameters(session)
+    def _count_pending_likeness_parameters(
+        session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> int:
+        return LikenessParameterUtils.count_pending_parameters(session, suppressed_ids)
 
     @staticmethod
     def _count_missing_text_score(

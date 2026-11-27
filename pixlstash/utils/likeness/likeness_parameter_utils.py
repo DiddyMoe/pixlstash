@@ -2,11 +2,11 @@
 
 import os
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
-from sqlalchemy import func, update as sa_update
+from sqlalchemy import func, or_, update as sa_update
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models.picture import (
@@ -19,6 +19,7 @@ from pixlstash.db_models.quality import Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sql_chunking import not_in_json
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -63,7 +64,9 @@ class LikenessParameterUtils:
         return LikenessParameterUtils._find_size_bin_batch(session, scan_limit)
 
     @staticmethod
-    def count_pending_parameters(session: Session) -> int:
+    def count_pending_parameters(
+        session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> int:
         """Return a count of pictures missing likeness parameters.
 
         With all parameters written atomically, ``size_bin_index IS NULL`` is
@@ -71,6 +74,9 @@ class LikenessParameterUtils:
         excluded because they can never receive a ``size_bin_index``. So are
         pictures in the Scrapheap, which the quality stage skips: one binned
         before its quality score never becomes work for :meth:`find_next_work`.
+        *suppressed_ids* without a quality score are not counted either: the
+        quality stage will not hand them out, so neither will
+        :meth:`find_next_work`.
         """
         result = session.exec(
             select(func.count())
@@ -79,15 +85,41 @@ class LikenessParameterUtils:
             .where(Picture.width.is_not(None))
             .where(Picture.height.is_not(None))
             .where(Picture.deleted.is_(False))
+            .where(
+                or_(
+                    not_in_json(Picture.id, suppressed_ids),
+                    LikenessParameterUtils._quality_done(),
+                )
+            )
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def has_pending_work(session: Session) -> bool:
+    def has_pending_work(
+        session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> bool:
         """Return True if there are pictures with pending likeness parameters."""
-        return LikenessParameterUtils.count_pending_parameters(session) > 0
+        return (
+            LikenessParameterUtils.count_pending_parameters(session, suppressed_ids) > 0
+        )
+
+    @staticmethod
+    def _quality_done():
+        """EXISTS: the picture's quality is scored.
+
+        The inverse of QualityTask.count_missing_quality's per-row predicate:
+        that counts pictures with no Quality row or a NULL sharpness, so
+        "quality done" is a Quality row whose sharpness is set (a failed
+        calculation writes -1.0 and is done too). ix_quality_picture_id serves
+        the EXISTS.
+        """
+        return (
+            select(Quality.id)
+            .where(Quality.picture_id == Picture.id, Quality.sharpness.is_not(None))
+            .exists()
+        )
 
     @staticmethod
     def _find_size_bin_batch(
@@ -100,23 +132,14 @@ class LikenessParameterUtils:
         batch of BATCH_SIZE pictures instead of one per unique resolution gives
         a 100-128x throughput improvement when pictures have diverse dimensions.
         """
-        # The inverse of QualityTask.count_missing_quality's per-row predicate:
-        # that counts pictures with no Quality row or a NULL sharpness, so
-        # "quality done" is a Quality row whose sharpness is set (a failed
-        # calculation writes -1.0 and is done too). ix_picture_size_bin_index
-        # drives the probe; ix_quality_picture_id serves the EXISTS.
-        quality_done = (
-            select(Quality.id)
-            .where(Quality.picture_id == Picture.id, Quality.sharpness.is_not(None))
-            .exists()
-        )
+        # ix_picture_size_bin_index drives the probe.
         rows = session.exec(
             select(Picture.id, Picture.width, Picture.height)
             .where(
                 Picture.size_bin_index.is_(None)
                 & Picture.width.is_not(None)
                 & Picture.height.is_not(None)
-                & quality_done
+                & LikenessParameterUtils._quality_done()
             )
             .order_by(Picture.id)
             .limit(max_ids)

@@ -31,7 +31,7 @@ class MissingLikenessFinder(BaseTaskFinder):
     def find_task(self):
         # Block pairs until *all* findable parameter work is done.
         has_pending = self._db.run_immediate_read_task(
-            LikenessParameterUtils.has_pending_work
+            LikenessParameterUtils.has_pending_work, self._suppressed_picture_ids()
         )
         if has_pending:
             return None
