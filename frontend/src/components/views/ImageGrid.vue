@@ -9265,16 +9265,25 @@ function restoreScrollAnchor(anchor) {
   // The rebuild dropped the picture (an expanded stack's member whose stack
   // collapsed with its leader): nothing is left to measure the change by.
   if (newIndex < 0) return;
+  let target;
   if (anchor.justified) {
     const newTop = gridItemTopOffset(newIndex);
     if (newTop === null) return;
-    const target = Math.max(0, newTop - anchor.offset);
+    target = Math.max(0, newTop - anchor.offset);
     // Sub-pixel churn is not worth a scroll write (and would fight momentum).
-    if (Math.abs(target - wrapper.scrollTop) > 1) wrapper.scrollTop = target;
-    return;
+    if (Math.abs(target - wrapper.scrollTop) <= 1) return;
+  } else {
+    const rows = Math.round((anchor.firstSlot - newIndex) / anchor.cols);
+    if (rows === 0) return;
+    target = wrapper.scrollTop - rows * anchor.pitch;
   }
-  const rows = Math.round((anchor.firstSlot - newIndex) / anchor.cols);
-  if (rows !== 0) wrapper.scrollTop -= rows * anchor.pitch;
+  // A running re-read that keeps the scroll puts the view back to the place
+  // it recorded (useGridFetch); the place moves with the hold, or the re-read's
+  // end would undo it.
+  if (pendingScrollTop.value !== null) {
+    pendingScrollTop.value.top += target - wrapper.scrollTop;
+  }
+  wrapper.scrollTop = target;
 }
 
 // Keys that scroll the grid outside a text field: the browser's own scroll

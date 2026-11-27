@@ -8,7 +8,7 @@
 //
 // Mounts the real ImageGrid, as ImageGridLoadingState.test.js does.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
@@ -96,6 +96,11 @@ beforeEach(() => {
   apiPost.mockReset();
   apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
   apiPost.mockResolvedValue({ data: {} });
+});
+
+// Not in beforeEach: a store action the grid calls while unmounting makes its
+// pinia the active one again, and the next test would share it.
+afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
 });
@@ -317,9 +322,10 @@ describe("a removal while the view streams in", () => {
   });
 });
 
-describe("a user scroll while a re-read is out is not undone by its end", () => {
+describe("a re-read's end does not undo a scroll made while it was out", () => {
   // A re-read that keeps the scroll puts the view back where it stood when
   // it began. The user's own scroll drops that place; other input does not.
+  // A removal's hold moves the place with the view.
   async function heldReread() {
     useSearchStore().searchQuery = "cat";
     const { vm, cols, scroll } = await scrolledGrid();
@@ -327,6 +333,7 @@ describe("a user scroll while a re-read is out is not undone by its end", () => 
       id: i + 1,
       format: "png",
     }));
+    const deleted = new Set();
     let release;
     const held = new Promise((resolve) => {
       release = resolve;
@@ -337,7 +344,10 @@ describe("a user scroll while a re-read is out is not undone by its end", () => 
       if (String(url).includes("/pictures/search")) {
         if (armed) {
           searchAsked = true;
-          return held.then(() => ({ data: rows }));
+          // The server's list as it stands when the answer is sent.
+          return held.then(() => ({
+            data: rows.filter((row) => !deleted.has(row.id)),
+          }));
         }
         return Promise.resolve({ data: rows });
       }
@@ -365,7 +375,7 @@ describe("a user scroll while a re-read is out is not undone by its end", () => 
       await reread;
       await settle();
     };
-    return { scroll, startTop, movedTop, land };
+    return { vm, cols, scroll, startTop, movedTop, deleted, land };
   }
 
   const scroller = () => wrapper.find(".grid-scroll-wrapper");
@@ -433,5 +443,21 @@ describe("a user scroll while a re-read is out is not undone by its end", () => 
     await land();
 
     expect(scroll.top).toBe(startTop);
+  });
+
+  it("keeps the cards on screen where a removal above the view held them", async () => {
+    const { vm, cols, scroll, startTop, deleted, land } = await heldReread();
+    const topId = VIEW_ROW * cols + 1;
+    const before = offsetOf(vm, scroll, topId);
+
+    // A row's worth of cells, spread over the rows above the view.
+    const gone = Array.from({ length: cols }, (_, i) => 3 + 2 * i);
+    gone.forEach((id) => deleted.add(id));
+    vm.removeImagesById(gone);
+    await settle();
+    await land();
+
+    expect(scroll.top).toBe(startTop - vm.rowHeight);
+    expect(offsetOf(vm, scroll, topId)).toBe(before);
   });
 });
