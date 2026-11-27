@@ -72,12 +72,13 @@ from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
 API = "/api/v1"
 
-# The sweeps whose tasks rewrite the rows these tests seed by hand.
+# The sweeps whose tasks rewrite the rows and sidecars these tests seed by hand.
 _CONFLICTING_FINDERS = (
     TaskType.TAGGER,
     TaskType.TAG_PREDICTION_BACKFILL,
     TaskType.SMART_SCORE,
     TaskType.TEXT_EMBEDDING,
+    TaskType.REFERENCE_FOLDER_SCAN,
 )
 
 
