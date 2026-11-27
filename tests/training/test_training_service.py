@@ -3366,9 +3366,10 @@ def _a_finished_run_left_running(hub, repo_dir, tmp_path):
 
     class _Backend:
         def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
-            return LocalAiToolkit.handle_for(
+            handle = LocalAiToolkit.handle_for(
                 work_dir, job_id, name, pid, training_folder=training_folder
             )
+            return dataclasses.replace(handle, save_root=str(run_dir))
 
         def is_alive(self, handle):
             return False
@@ -3380,7 +3381,7 @@ def _a_finished_run_left_running(hub, repo_dir, tmp_path):
                 step=4,
                 total_steps=4,
                 speed="",
-                final_checkpoint=str(final),
+                final_checkpoint=str(final) if final.exists() else None,
             )
 
     service = TrainingService(
@@ -3453,6 +3454,65 @@ def test_a_run_whose_import_stopped_after_its_first_file_is_not_completed(
 
     assert _job_status(hub, job["uuid"]).status == "error"
     assert len(importer.calls) == 1
+
+
+def test_a_run_whose_import_took_its_files_off_is_completed_from_the_shelf(
+    hub, repo_dir, tmp_path
+):
+    """With ``delete_after_import`` the import takes each file off the run
+    folder once it is on the shelf. When ``completed`` was then lost, the next
+    start-up finds no final in the folder, which is not a failed run."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+    for path in checkpoints:
+        path.unlink()
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def test_a_run_whose_import_took_only_its_final_off_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """The importer takes the final first, so a crash can leave the run's other
+    files in its folder, never imported: that run has not landed."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], checkpoints[0])
+    checkpoints[0].unlink()
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """Train longer gives the earlier stretch's models their steps. A new
+    stretch that ends with no final has not landed, though every file left in
+    its folder is on the shelf."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    final.unlink()
+    _shelve(hub, job["id"], stepped)
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET training_step = 2 WHERE training_run_id = ?",
+            (job["id"],),
+        )
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
 
 
 def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(

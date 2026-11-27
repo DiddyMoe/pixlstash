@@ -12770,7 +12770,9 @@ the run's insert. A run whose import landed but whose `completed` was lost is
 finished from the shelf on the next finalize instead of being imported again
 (`_landed_on_shelf`): it counts as landed only when every checkpoint in its
 folder has a model stamped with the run, since the importer registers one file
-at a time.
+at a time. Under the source folder's `delete_after_import` the importer also
+takes each file off the folder once it is registered, so a final the folder no
+longer holds counts as landed when the run's model with no step is shelved.
 
 `/training/jobs*` lists and addresses only the open library's runs; another
 library's run answers as one that does not exist. The worker claims and
