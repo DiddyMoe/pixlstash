@@ -309,17 +309,12 @@ def register_routes(router, server):
                 status_code=403,
                 detail="Export to folder is not available in Docker mode.",
             )
-        # Resolve before validating: checking the blocklist against the raw
-        # string first would let a symlink outside it (e.g. one that points at
-        # /etc) pass the check and only get caught, incidentally, by the
-        # writability test below - the same ordering bug the reference-folder
-        # picker avoids in validate_reference_folder_accessible().
-        if not os.path.isabs(destination):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-        resolved_destination = os.path.realpath(os.path.normpath(destination))
-        validation_error = validate_reference_folder_path(resolved_destination)
+        # Checked before it is resolved, since realpath raises on a NUL byte;
+        # the check resolves the path itself, so a symlink to /etc is refused.
+        validation_error = validate_reference_folder_path(destination)
         if validation_error:
             raise HTTPException(status_code=400, detail=validation_error)
+        resolved_destination = os.path.realpath(os.path.normpath(destination))
         if not os.path.isdir(resolved_destination):
             raise HTTPException(status_code=404, detail="Destination folder not found.")
         # Creating/replacing entries in a directory needs its execute (search)

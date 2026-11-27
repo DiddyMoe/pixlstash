@@ -353,6 +353,12 @@ def create_router(server) -> APIRouter:
         if not raw_scope:
             return root_real
         if os.path.isabs(raw_scope):
+            # realpath raises on a NUL byte, and no file name holds one.
+            if "\x00" in raw_scope:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Scope path must not contain a NUL character.",
+                )
             # An absolute scope must already sit inside the root. Reduce it to
             # the relative remainder so the user-controlled value flows through
             # resolve_path_within - the traversal sanitizer the rest of this
@@ -500,10 +506,11 @@ def create_router(server) -> APIRouter:
                 status_code=400,
                 detail="Reference folder relocation is not available in Docker mode.",
             )
-        new_root = os.path.realpath(os.path.normpath(destination_folder))
-        error = validate_reference_folder_path(new_root)
+        # Checked before it is resolved, since realpath raises on a NUL byte.
+        error = validate_reference_folder_path(destination_folder)
         if error:
             raise HTTPException(status_code=400, detail=error)
+        new_root = os.path.realpath(os.path.normpath(destination_folder))
         if new_root == old_root:
             raise HTTPException(
                 status_code=400,
@@ -788,6 +795,10 @@ def create_router(server) -> APIRouter:
         # Repointing a row is a destination check like the create route's, and
         # for the same reason it runs before the DB task rather than inside it.
         if "folder" in payload.model_fields_set and payload.folder is not None:
+            # Checked before it is resolved, since realpath raises on a NUL byte.
+            error = validate_reference_folder_path(os.path.normpath(payload.folder))
+            if error:
+                raise HTTPException(status_code=400, detail=error)
             candidate = os.path.realpath(os.path.normpath(payload.folder))
             # This row is not a conflict with itself: a PATCH may repoint it, or
             # carry the folder unchanged beside another field, and `update`
@@ -811,9 +822,6 @@ def create_router(server) -> APIRouter:
             old_folder = os.path.normpath(rf.folder)
             if "folder" in payload.model_fields_set and payload.folder is not None:
                 new_folder = os.path.normpath(payload.folder)
-                error = validate_reference_folder_path(new_folder)
-                if error:
-                    raise HTTPException(status_code=400, detail=error)
                 # Resolved for the same reason the create route resolves: this
                 # is where an existing folder is repointed, so a link accepted
                 # here would name one directory in the row and walk another.
@@ -1813,6 +1821,11 @@ def create_router(server) -> APIRouter:
         if subpath:
             # Resolve and validate that subpath is inside the reference folder.
             resolved_root = os.path.realpath(root)
+            # realpath raises on a NUL byte, and no file name holds one.
+            if "\x00" in subpath:
+                raise HTTPException(
+                    status_code=400, detail="Subpath must not contain a NUL character."
+                )
             resolved_sub = os.path.realpath(subpath)
             if not resolved_sub.startswith(resolved_root + os.sep):
                 raise HTTPException(

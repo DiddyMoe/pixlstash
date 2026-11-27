@@ -385,13 +385,11 @@ def create_router(server) -> APIRouter:
     def _safe_folder(path: str) -> str:
         """Resolve a caller-supplied folder, or refuse it the way the rest do.
 
-        **Resolved first, then validated.** ``validate_reference_folder_path``
-        compares against a literal blocklist, so checking the string the caller
-        sent would let ``/home/me/link-to-etc`` through and hand ``/etc`` to a
-        route that writes a database into the folder it names. The
-        sibling that gets this right is
-        ``validate_reference_folder_accessible``, which realpaths before it
-        checks; this follows it, not ``filesystem/browse``'s ordering.
+        **Validated before it is resolved.** ``realpath`` raises on a NUL byte,
+        and ``validate_reference_folder_path`` refuses one; it resolves the path
+        itself before comparing, so ``/home/me/link-to-etc`` is still refused
+        rather than handing ``/etc`` to a route that writes a database into the
+        folder it names.
 
         Resolution is the registry's own ``resolve_path`` - the same symlink
         resolution registrations are stored under - because the value is about
@@ -407,19 +405,14 @@ def create_router(server) -> APIRouter:
         if not candidate:
             raise HTTPException(status_code=400, detail="A folder path is required.")
 
-        # Refused here rather than left to the blocklist check below, which now
-        # runs on the resolved path and so can never see a relative one:
-        # `resolve_path` calls `abspath`, which would quietly resolve "Pictures"
-        # against the *server's* working directory - never what the caller meant.
-        # `~` is expanded first, since it is absolute once expanded.
+        # Validated before `resolve_path`, whose `abspath` would quietly resolve
+        # a relative "Pictures" against the *server's* working directory. `~` is
+        # expanded first, since it is absolute once expanded.
         expanded = os.path.expanduser(candidate)
-        if not os.path.isabs(expanded):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-        resolved = resolve_path(expanded)
-
-        error = validate_reference_folder_path(resolved)
+        error = validate_reference_folder_path(expanded)
         if error:
             raise HTTPException(status_code=400, detail=error)
+        resolved = resolve_path(expanded)
 
         roots = [
             os.path.realpath(root)

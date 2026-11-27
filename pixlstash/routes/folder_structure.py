@@ -237,15 +237,12 @@ def create_router(server) -> APIRouter:
                 status_code=403,
                 detail="The folder-structure read is not available in Docker mode.",
             )
-        if not os.path.isabs(path):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-
-        resolved = os.path.realpath(os.path.normpath(path))
-        # Re-run the blocklist on the resolved path: a symlink is exactly how a
-        # restricted directory reaches a route that only checked the raw string.
-        error = validate_reference_folder_path(resolved)
+        # Checked before it is resolved, since realpath raises on a NUL byte;
+        # the check resolves the path itself, so a symlink to /etc is refused.
+        error = validate_reference_folder_path(path)
         if error:
             raise HTTPException(status_code=400, detail=error)
+        resolved = os.path.realpath(os.path.normpath(path))
 
         roots = [
             r
@@ -920,6 +917,12 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=400,
                         detail="read_result is missing its root path.",
+                    )
+                # realpath raises on a NUL byte, and no file name holds one.
+                if "\x00" in supplied["root"]["path"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="read_result's root path must not contain a NUL character.",
                     )
                 return supplied
             with server.folder_structure_lock:

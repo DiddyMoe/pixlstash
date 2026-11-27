@@ -99,16 +99,20 @@ def validate_reference_folder_path(path: str) -> str | None:
     """
     if not os.path.isabs(path):
         return "Path must be absolute."
+    # realpath raises on a NUL byte, and no file name holds one.
+    if "\x00" in path:
+        return "Path must not contain a NUL character."
 
     # Resolved before it is compared, because the blocklist is literal. Checking
     # the string as given lets a symlink the caller owns through: `~/to-etc`
     # matches no entry, and the route behind this check then operates on `/etc`.
     # Callers pass every shape - some resolve first, most do not - so the
     # resolution belongs here rather than at each call site, which is how seven
-    # of them came to be missing it. `realpath` never raises: an unmounted or
-    # not-yet-created path resolves as far as it exists, which keeps the Docker
-    # pending-mount callers working. Compared by its plain spelling, because a
-    # `\\?\` prefix the caller wrote survives realpath and matches no entry.
+    # of them came to be missing it. Past the NUL check `realpath` does not
+    # raise: an unmounted or not-yet-created path resolves as far as it exists,
+    # which keeps the Docker pending-mount callers working. Compared by its
+    # plain spelling, because a `\\?\` prefix the caller wrote survives
+    # realpath and matches no entry.
     norm = os.path.normcase(plain_spelling(os.path.realpath(os.path.normpath(path))))
 
     for alias in _RESOLVED_ALIASES:

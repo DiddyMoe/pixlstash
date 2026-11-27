@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
@@ -258,6 +259,55 @@ def test_blocklist_still_accepts_an_ordinary_folder_and_a_benign_symlink(tmp_pat
     # A relative path is still refused before any resolution happens, so it can
     # never be quietly resolved against the server's working directory.
     assert validate_reference_folder_path("pictures") is not None
+
+
+def test_blocklist_refuses_a_path_with_a_nul_byte(tmp_path):
+    """``realpath`` raises on a NUL byte, which no file name holds; every route
+    behind this check would answer 500 instead of refusing the path."""
+    assert validate_reference_folder_path(str(tmp_path / "a\x00b")) is not None
+
+
+def test_every_route_taking_a_host_path_refuses_a_nul_byte(server, tmp_path):
+    """Each of these resolved the caller's path before anything refused the NUL
+    byte, so ``realpath`` raised and the request answered 500."""
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    folder_id = _add_reference_folder(server, str(ref))
+    bad = str(tmp_path / "a\x00b")
+    client = TestClient(server.api)
+    login = {"username": "testuser", "password": "testpassword"}
+    assert client.post("/login", json=login).status_code == 200
+
+    requests = [
+        ("get", "/filesystem/browse", {"params": {"path": bad}}),
+        ("post", "/filesystem/folders", {"json": {"path": bad}}),
+        ("post", "/folder-structure/read", {"json": {"path": bad}}),
+        (
+            "post",
+            "/folder-structure/commit",
+            {"json": {"read_result": {"root": {"path": bad}, "picture_count": 0}}},
+        ),
+        ("post", "/reference-folders", {"json": {"folder": bad}}),
+        ("get", "/reference-folders/detect-sidecars", {"params": {"path": bad}}),
+        ("patch", f"/reference-folders/{folder_id}", {"json": {"folder": bad}}),
+        (
+            "post",
+            f"/reference-folders/{folder_id}/relocate",
+            {"json": {"destination_folder": bad}},
+        ),
+        (
+            "post",
+            f"/reference-folders/{folder_id}/metadata/import",
+            {"json": {"scope_path": bad, "types": ["tags"]}},
+        ),
+        ("post", f"/reference-folders/{folder_id}/open", {"params": {"subpath": bad}}),
+        ("post", "/import-folders", {"json": {"folder": bad}}),
+        ("post", "/libraries", {"json": {"path": bad, "name": "x"}}),
+        ("get", "/libraries/inspect", {"params": {"path": bad}}),
+    ]
+    for method, path, kwargs in requests:
+        resp = getattr(client, method)(path, **kwargs)
+        assert resp.status_code == 400, f"{method.upper()} {path}: {resp.text}"
 
 
 class _CaseFoldingOsPath:

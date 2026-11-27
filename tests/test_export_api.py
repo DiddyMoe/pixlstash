@@ -514,6 +514,26 @@ def test_pictures_export_folder_rejects_missing_destination():
         gc.collect()
 
 
+def test_pictures_export_folder_rejects_a_destination_with_a_nul_byte():
+    """No file name holds a NUL byte: both folder routes refuse such a
+    destination as a bad request rather than failing on it."""
+    temp_dir, client, server = _setup()
+    try:
+        bad = os.path.join(temp_dir.name, "a\x00b")
+
+        resp = client.post("/pictures/export/folder", params={"destination": bad})
+        assert resp.status_code == 400, resp.text
+        resp = client.post(
+            "/pictures/export/folder/selection",
+            json={"picture_ids": [1], "destination": bad},
+        )
+        assert resp.status_code == 400, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pictures_export_folder_rejects_non_empty_destination():
     """A folder export writes plain files and silently overwrites a same-named
     one already there (unlike a ZIP, which tolerates duplicate members) - a
