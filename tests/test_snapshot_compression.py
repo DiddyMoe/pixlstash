@@ -1,15 +1,20 @@
 """Unit tests for the snapshot zstd compression helpers."""
 
 import os
+import time
 
 import pytest
 
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    RESTORE_SCRATCH_PREFIX,
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
+    SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     decompress_snapshot,
     is_compressed,
     materialize_snapshot,
+    sweep_snapshot_scratch,
 )
 
 
@@ -96,3 +101,28 @@ def test_a_finished_archive_is_published_without_a_temp_file(tmp_path):
     out = tmp_path / "out.sqlite"
     decompress_snapshot(str(archive), str(out))
     assert out.read_bytes() == src.read_bytes()
+
+
+def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path):
+    scratch = tmp_path / "snapshots" / ".tmp"
+    old_capture = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}a"
+    old_restore = scratch / f"{RESTORE_SCRATCH_PREFIX}b"
+    fresh = scratch / f"{RESTORE_SCRATCH_PREFIX}c"
+    stranger = scratch / "kept-by-hand"
+    elsewhere = tmp_path / "elsewhere"
+    for folder in (old_capture, old_restore, fresh, stranger, elsewhere):
+        folder.mkdir(parents=True)
+        (folder / "snapshot.sqlite").write_bytes(b"test-scratch")
+    link = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}link"
+    link.symlink_to(elsewhere, target_is_directory=True)
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    for folder in (old_capture, old_restore, stranger, elsewhere):
+        os.utime(folder, (past, past))
+
+    sweep_snapshot_scratch(str(tmp_path))
+
+    assert not old_capture.exists()
+    assert not old_restore.exists()
+    assert (fresh / "snapshot.sqlite").exists()
+    assert (stranger / "snapshot.sqlite").exists()
+    assert link.is_symlink() and (elsewhere / "snapshot.sqlite").exists()

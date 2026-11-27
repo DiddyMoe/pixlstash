@@ -34,6 +34,7 @@ from pixlstash.services.restore.schema_upgrade import snapshot_engine
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     snapshot_scratch_dir,
     write_file_atomically,
@@ -252,7 +253,7 @@ class SnapshotService:
         # smaller) so a restore does not trigger a full re-embedding /
         # re-detection pass. Only the .zst is retained.
         tmp_dir = tempfile.mkdtemp(
-            prefix="pixlstash_snapshot_", dir=snapshot_scratch_dir(vault_root)
+            prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
         )
         try:
             with self._inflight_cond:
