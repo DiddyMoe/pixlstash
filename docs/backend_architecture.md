@@ -5726,6 +5726,7 @@ when that is felt.
 <!-- AUTOGEN:end name="events" -->
 
 - Events are published from `Vault` whenever a task or domain operation completes; the broadcaster in `server.py` fans the filtered subset out to **owner-level** connected clients (see WebSocket authentication below).
+- An event goes to all those sockets at once, and each socket's send is abandoned after `_RESTORE_SOCKET_EXIT_SECONDS` (2 s). A socket takes one send at a time, so its events keep their order. A socket whose send times out is closed with 1012 (`Library switched`), so its tab reloads instead of keeping state that missed the event.
 
 ### Origin-aware event envelope
 

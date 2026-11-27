@@ -103,7 +103,7 @@ class WsBroadcasterMixin:
                     timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
                 )
             except Exception as exc:
-                logger.debug("WebSocket close during library switch failed: %s", exc)
+                logger.debug("WebSocket close with 1012 failed: %s", exc)
 
         await asyncio.gather(*(close(client) for client in clients))
 
@@ -434,6 +434,26 @@ class WsBroadcasterMixin:
         if change_kind:
             payload["change_kind"] = change_kind
         stale = []
+
+        async def send(client) -> None:
+            # One send at a time per socket, so a socket's events stay in order
+            # across broadcasts. A peer that stops reading is closed with the
+            # reason that makes the tab reload: it has missed this event, and a
+            # plain reconnect would not fetch it again.
+            async with client.setdefault("send_lock", asyncio.Lock()):
+                try:
+                    logger.debug("Sending websocket event: %s", payload)
+                    await asyncio.wait_for(
+                        client["ws"].send_json(payload),
+                        timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
+                    )
+                except TimeoutError:
+                    stale.append(client)
+                    await self._close_websocket_clients([client])
+                except Exception:
+                    stale.append(client)
+
+        sends = []
         for client in clients:
             ws = client.get("ws")
             if not ws:
@@ -449,11 +469,8 @@ class WsBroadcasterMixin:
             filters = client.get("filters") or {}
             if not self._should_send_ws_update(event_type, filters):
                 continue
-            try:
-                logger.debug("Sending websocket event: %s", payload)
-                await ws.send_json(payload)
-            except Exception:
-                stale.append(client)
+            sends.append(send(client))
+        await asyncio.gather(*sends)
         if stale:
             with self._ws_clients_lock:
                 for client in stale:

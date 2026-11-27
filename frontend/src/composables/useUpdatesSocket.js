@@ -39,8 +39,9 @@ const BACKEND_URL = API_BASE_URL;
 const GRID_WS_COALESCE_MS = 200;
 
 // The close reasons the server gives code 1012 (Service Restart): a library
-// switch and the full-restore barrier. uvicorn sends a bare 1012 on every
-// graceful shutdown, so a 1012 without one of these is a server going away.
+// switch (also given to a socket that stopped taking events) and the
+// full-restore barrier. uvicorn sends a bare 1012 on every graceful shutdown,
+// so a 1012 without one of these is a server going away.
 const LIBRARY_SWITCH_CLOSE_REASON = "Library switched";
 const FULL_RESTORE_CLOSE_REASON = "Database restore in progress";
 
@@ -48,8 +49,9 @@ const FULL_RESTORE_CLOSE_REASON = "Database restore in progress";
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library. Reload the document
- * instead of reconnecting the socket underneath stale client state.
+ * store value in this SPA belongs to the retired library, or the tab has missed
+ * an event a reconnect would not replay. Reload the document instead of
+ * reconnecting the socket underneath stale client state.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
   if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
@@ -690,10 +692,11 @@ export function useUpdatesSocket({
     ws.onclose = (event) => {
       if (updatesSocket === ws) updatesSocket = null;
       // Close code 1012 is overloaded, and only the reason separates its
-      // senders: a library switch, the restore barrier, and uvicorn shutting
-      // down, which gives none. A server stop takes the ordinary reconnect
-      // path below. The admission refusal during a restore closes before the
-      // handshake is accepted, so the browser sees 1006, not 1012.
+      // senders: a library switch (or a socket that stopped taking events),
+      // the restore barrier, and uvicorn shutting down, which gives none. A
+      // server stop takes the ordinary reconnect path below. The admission
+      // refusal during a restore closes before the handshake is accepted, so
+      // the browser sees 1006, not 1012.
       const isLibrarySwitch =
         event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON;
       if (!isLibrarySwitch) {
