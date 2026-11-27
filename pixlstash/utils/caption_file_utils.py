@@ -162,13 +162,17 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
 
     Returns ``(kind, excerpt)`` with *kind* ``"tags"`` or ``"description"``
     and *excerpt* the first line or so, whitespace collapsed. ``None`` when
-    the file is not a caption at all: unreadable, binary (a NUL byte in the
-    head), JSON or markup (a generator's metadata, an XMP sidecar), or empty
-    without a name that says what it is. An unambiguous name (``_tags.txt``,
-    ``.caption`` ...) decides before the content does, an empty file
-    included; a bare ``.txt`` is decided by `_looks_like_tags`.
+    the file is not a caption at all: not a regular file, unreadable, binary
+    (a NUL byte in the head), JSON or markup (a generator's metadata, an XMP
+    sidecar), or empty without a name that says what it is. An unambiguous
+    name (``_tags.txt``, ``.caption`` ...) decides before the content does, an
+    empty file included; a bare ``.txt`` is decided by `_looks_like_tags`.
     """
     name = os.path.basename(path)
+    # Regular files only: opening a named pipe to read waits for a writer.
+    if not os.path.isfile(path):
+        logger.warning("Not reading caption file %s: it is not a regular file", path)
+        return None
     try:
         with open(path, "rb") as fh:
             head = fh.read(_SNIFF_BYTES)
