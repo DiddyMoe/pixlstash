@@ -464,6 +464,7 @@ describe("ImageImporter commit", () => {
     expect(cancelStaging).toHaveBeenCalledTimes(1);
     expect(fetchStagingStatus).not.toHaveBeenCalled();
     expect(importer.emitted("import-error")).toEqual([[{ message }]]);
+    expect(window.sessionStorage.getItem("pixlstash:importRuns")).toBeNull();
   });
 
   it("stops asking about an unanswered commit once the tasks store stops polling", async () => {
@@ -580,6 +581,53 @@ describe("ImageImporter commit", () => {
       status: "completed",
       message: "Imported 2 images",
     });
+  });
+
+  /** Start an import, then reload the tab while its commit is unanswered. */
+  async function reloadDuringCommit() {
+    commitStaging.mockReturnValue(new Promise(() => {}));
+    const importer = mountImporter();
+    importer.vm.startImport(pictures(2));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(commitStaging).toHaveBeenCalledTimes(1);
+    // The new page keeps only the tab's sessionStorage.
+    importer.unmount();
+    wrapper = null;
+    setActivePinia(createPinia());
+    return useTasksStore();
+  }
+
+  it("follows an import whose commit was unanswered when the tab reloaded", async () => {
+    const store = await reloadDuringCommit();
+    fetchStagingStatus
+      .mockResolvedValueOnce(serverStatus({ stage: "committing", phase: null }))
+      .mockResolvedValueOnce(serverStatus({ processed: 1 }))
+      .mockResolvedValue(COMPLETED);
+
+    store.startPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onlyRun(store).status).toBe("running");
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(onlyRun(store)).toMatchObject({
+      status: "completed",
+      message: "Imported 2 images",
+    });
+    expect(window.sessionStorage.getItem("pixlstash:importRuns")).toBeNull();
+  });
+
+  it("lets a reloaded import go when its commit never started", async () => {
+    const store = await reloadDuringCommit();
+    fetchStagingStatus.mockResolvedValue(
+      serverStatus({ stage: "staging", phase: null }),
+    );
+
+    store.startPolling();
+    await vi.advanceTimersByTimeAsync(60000);
+
+    expect(fetchStagingStatus).toHaveBeenCalledTimes(1);
+    expect(store.importRuns).toEqual({});
+    expect(window.sessionStorage.getItem("pixlstash:importRuns")).toBeNull();
   });
 });
 

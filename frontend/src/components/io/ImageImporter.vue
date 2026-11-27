@@ -311,13 +311,15 @@ async function commitImport(stagingId, maxAttempts, signal) {
 
 /**
  * The tasks store stopped polling (sign-out, teardown) before the commit was
- * known to have started: nothing follows this import, so its row and tiles go.
+ * known to have started: nothing follows this import, so its row, tiles and
+ * saved run go.
  */
 function endUnfollowedImport(stagingId) {
   disarmGuard();
   importActive.value = false;
   currentStagingId = null;
   currentImportController.value = null;
+  tasksStore.forgetImportRun(stagingId);
   if (importRunId) {
     tasksStore.unregisterImportAbort(importRunId);
     tasksStore.clearImportRun(importRunId);
@@ -738,6 +740,14 @@ async function startImport(files, options = {}) {
     });
 
     const stagingId = currentStagingId;
+    // Saved before the commit is sent, so a reload while it is unanswered
+    // follows the import from the session's status.
+    tasksStore.rememberImportRun({
+      runId: importRunId,
+      stagingId,
+      backendUrl: props.backendUrl,
+      total: importTotal.value,
+    });
     // The store's signal, not this importer's: a view switch unmounts the
     // importer and the commit is still settled and handed to the store, but
     // signing out stops it.
@@ -750,6 +760,7 @@ async function startImport(files, options = {}) {
     if (!commit.committed) {
       // Refused before anything started (400 empty / face worker down, 404,
       // 507 disk): the server put the session back to staging. Discard it.
+      tasksStore.forgetImportRun(stagingId);
       await failBeforeCommit(
         refusalMessage(commit.error, "Import commit failed."),
       );

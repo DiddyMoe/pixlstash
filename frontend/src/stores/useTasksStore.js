@@ -79,8 +79,10 @@ export function summariseImport({ imported, duplicate, scrapheaped }) {
   return "Nothing to import";
 }
 
+// `staging` is a commit that never started (refused, or not yet sent). Only a
+// run picked back up after a reload during its commit can see it.
 function isImportOver(status) {
-  return ["completed", "failed", "cancelled"].includes(status.stage);
+  return ["staging", "completed", "failed", "cancelled"].includes(status.stage);
 }
 
 /** Changes whenever the server import moves on. */
@@ -154,6 +156,7 @@ function writePersistedImportRuns(runs) {
   }
 }
 
+/** Save a run for startPolling() to follow after a reload of the tab. */
 function rememberImportRun(run) {
   const others = readPersistedImportRuns().filter(
     (entry) => entry?.stagingId !== run.stagingId,
@@ -744,7 +747,8 @@ export const useTasksStore = defineStore("tasks", () => {
       );
       return { state: "failed", status };
     }
-    // Cancelled on the server: nothing to report, the row and tiles leave.
+    // Cancelled on the server, or a commit that never started: nothing was
+    // imported, the row and tiles leave.
     unregisterImportAbort(runId);
     clearImportRun(runId);
     arrivals.dismiss(runId);
@@ -1407,6 +1411,8 @@ export const useTasksStore = defineStore("tasks", () => {
     abortImportRun,
     finishImportRun,
     followImportRun,
+    rememberImportRun,
+    forgetImportRun,
     importWorkSignal,
     // derived
     activeEntries,
