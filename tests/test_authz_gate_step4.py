@@ -40,6 +40,7 @@ from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from tests.authz_guard import (  # noqa: F401
     assert_real_route,
@@ -1020,3 +1021,28 @@ def test_id_past_float_range_is_not_a_500(env, path, body):
         headers={"Content-Type": "application/json"},
     )
     assert r.status_code == 400, r.text
+
+
+def test_a_face_box_past_the_picture_is_refused(env):
+    """A box is in the picture as shown, so it must lie within those pixels.
+
+    The file is 40x30 and carries a quarter turn (EXIF 6), so it shows as 30x40.
+    """
+
+    def turn(session):
+        pic = session.get(Picture, env["pic_a"])
+        pic.width, pic.height, pic.orientation = 40, 30, 6
+        session.add(pic)
+        session.commit()
+
+    env["server"].vault.db.run_task(turn)
+    url = f"{API}/pictures/{env['pic_a']}/face"
+    owner = _no_raise_client(env, owner=True)
+
+    for bbox in ([0, 0, 1e300, 10], [0, 0, 40, 30]):
+        r = owner.post(url, json={"bbox": bbox})
+        assert r.status_code == 422, (bbox, r.text)
+
+    r = owner.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+    assert r.json()["bbox"] == [0, 0, 30, 40]
