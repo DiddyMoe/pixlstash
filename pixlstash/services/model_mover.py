@@ -113,7 +113,7 @@ from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
 from pixlstash.utils.links import is_link_or_missing
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -709,8 +709,9 @@ def carry_samples(
     unlinked - so ``delete_after_import`` can never outrun the copy.
 
     Args:
-        source_path: The model file at its old location. Its samples directory
-            is derived from it and may not exist, which is the common case.
+        source_path: The model file at its old location, resolved as the plan
+            stored it. Its samples directory is derived from it and may not
+            exist, which is the common case.
         destination_path: The model file at its new location, already contained
             against the destination folder. The samples directory is derived
             from it and must not exist.
@@ -728,6 +729,21 @@ def carry_samples(
     source_dir = samples_relpath(source_path)
     if not os.path.isdir(source_dir):
         return None
+    folder = os.path.dirname(source_path)
+    if real_path(folder) != folder:
+        # Checked again after the model's copy, which can take minutes: a
+        # folder on the path swapped for a link meanwhile would carry the
+        # samples behind that link instead.
+        logger.warning(
+            "Not carrying the samples of %s: %s leads elsewhere since the move "
+            "was planned.",
+            os.path.basename(source_path),
+            folder,
+        )
+        return (
+            f"Samples were not carried: {folder} leads elsewhere since the move "
+            "was planned."
+        )
     destination_dir = samples_relpath(destination_path)
     if os.path.lexists(destination_dir):
         # Refused rather than merged or replaced, for the reason the importer
@@ -1302,6 +1318,13 @@ class ModelMover:
                 move.source_folder_id, move.source_relpath, STATUS_FAILED, str(exc)
             )
         try:
+            # The plan stored the source resolved: a folder on its path swapped
+            # for a link since then would bring that link's target instead.
+            if real_path(move.source_path) != move.source_path:
+                raise OSError(
+                    f"{move.source_path} leads elsewhere since the move was "
+                    "planned, so it was not moved."
+                )
             # ``flatten=False`` moves a tree, so the destination subdirectory
             # may not exist yet. A flattened move never makes one: a subfolder
             # removed since the plan fails the file (the write finds no
