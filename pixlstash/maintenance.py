@@ -144,6 +144,7 @@ class MaintenanceMixin:
             pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
             for pic in pictures:
                 session.delete(pic)
+                self.vault.db.unprocessable_images.discard(pic.id)
                 deleted_count += 1
             session.commit()
             return deleted_count

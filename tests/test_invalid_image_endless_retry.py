@@ -40,6 +40,7 @@ from PIL import Image as PILImage
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture
+from pixlstash.services import scrapheap_service
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import image_embedding_task as embedding_module
@@ -520,6 +521,46 @@ def test_a_picture_on_an_unmounted_drive_is_held_until_the_drive_is_back(tmp_pat
         shutil.move(tmp_path / "unplugged", drive)
         assert not registry.is_suppressed(pic_id)
         assert pic_id in _fetch_work_ids(
+            vault, suppressed_ids=registry.active_suppressed_ids()
+        )
+
+
+def test_a_picture_deleted_forever_leaves_no_hold_on_its_reused_id(tmp_path):
+    """``Picture.id`` has no AUTOINCREMENT, so the next import takes the id back.
+
+    A hold left behind by the destroyed picture would keep that new picture
+    out of every finder until the old drive came back.
+    """
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = drive / "pic.png"
+    PILImage.new("RGB", (8, 8), "red").save(path)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+        registry = vault.db.unprocessable_images
+        registry.ACTIVE_CACHE_TTL_S = 0.0
+        shutil.move(drive, tmp_path / "unplugged")
+        assert registry.mark_unreachable(pic_id, str(path))
+
+        def bin_picture(session: Session) -> None:
+            picture = session.get(Picture, pic_id)
+            picture.deleted = True
+            picture.deleted_at = datetime.now(timezone.utc)
+            session.add(picture)
+            session.commit()
+
+        vault.db.run_task(bin_picture)
+        outcome = scrapheap_service.purge_scrapheap_pictures(
+            vault, [pic_id], include_protected=True
+        )
+        assert outcome.purged_ids == [pic_id]
+
+        new_path = tmp_path / "new.png"
+        PILImage.new("RGB", (8, 8), "blue").save(new_path)
+        reused_id = _seed_picture(vault, str(new_path))
+        assert reused_id == pic_id
+        assert reused_id in _fetch_work_ids(
             vault, suppressed_ids=registry.active_suppressed_ids()
         )
 

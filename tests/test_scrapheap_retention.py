@@ -2120,6 +2120,35 @@ def test_startup_cleanup_keeps_a_picture_on_an_unmounted_drive(server, tmp_path)
     assert _get_picture(server, pic_id) is not None
 
 
+def test_startup_cleanup_leaves_no_hold_for_the_next_picture(server, tmp_path):
+    """``Picture.id`` has no AUTOINCREMENT, so the next import takes a removed id back.
+
+    The task runner starts before the cleanup, so a removed picture can carry a
+    hold. An unplugged drive's hold lives while its folder is missing: a drive
+    that came back without the file and then went away again would keep that
+    new picture out of every finder.
+    """
+    drive = tmp_path / "drive"
+    pic_id, path = _make_reference_picture(
+        server, str(drive), "pic.png", allow_delete=True
+    )
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+    registry = server.vault.db.unprocessable_images
+    assert registry.mark_unreachable(pic_id, path)
+    shutil.move(str(tmp_path / "unplugged"), str(drive))
+    os.remove(path)
+
+    server._cleanup_missing_pictures()
+    assert _get_picture(server, pic_id) is None
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+
+    next_id, _ = _make_reference_picture(
+        server, str(tmp_path / "present"), "next.png", allow_delete=True
+    )
+    assert next_id == pic_id
+    assert not registry.is_suppressed(next_id)
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 

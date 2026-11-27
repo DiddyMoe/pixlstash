@@ -881,6 +881,8 @@ class ReferenceFolderScanTask(BaseTask):
                 removed_ids = self._db.run_task(
                     delete_removed, removals, priority=DBPriority.LOW
                 )
+                for picture_id in removed_ids:
+                    self._db.unprocessable_images.discard(picture_id)
                 logger.info(
                     "Reference folder %s: removed %d stale picture records.",
                     self._folder_path,

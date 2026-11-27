@@ -1722,6 +1722,7 @@ def create_router(server) -> APIRouter:
                 select(Picture).where(Picture.reference_folder_id == folder_id)
             ).all()
             file_paths = [p.file_path for p in pictures if p.file_path]
+            picture_ids = [p.id for p in pictures]
             for pic in pictures:
                 session.delete(pic)
             session.delete(rf)
@@ -1731,11 +1732,13 @@ def create_router(server) -> APIRouter:
                 folder_path,
                 len(pictures),
             )
-            return folder_path, file_paths
+            return folder_path, file_paths, picture_ids
 
-        folder_path, file_paths = server.vault.db.run_task(
+        folder_path, file_paths, picture_ids = server.vault.db.run_task(
             remove, priority=DBPriority.IMMEDIATE
         )
+        for picture_id in picture_ids:
+            server.vault.db.unprocessable_images.discard(picture_id)
         logger.info("Reference folder removed: %s", folder_path)
         server.vault.unwatch_reference_folder(folder_id)
 

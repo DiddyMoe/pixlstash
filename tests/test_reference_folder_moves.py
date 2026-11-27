@@ -12,6 +12,7 @@ work onto another picture's file.
 """
 
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -401,6 +402,33 @@ def test_deleted_file_is_still_removed(server, tmp_path):
         "kept.png",
         "unrelated.png",
     ]
+
+
+def test_a_removed_picture_leaves_no_unreachable_hold(server, tmp_path):
+    """A subfolder deleted for good reads as an unplugged drive to the hold.
+
+    Left behind, the hold lasts as long as the subfolder stays gone, and holds
+    the next picture imported into the freed id with it.
+    """
+    folder_dir = str(tmp_path / "refs-subfolder")
+    folder_id = _make_folder(server, folder_dir)
+    subfolder = os.path.join(folder_dir, "shoot")
+    _make_image(os.path.join(subfolder, "gone.png"), (10, 20, 30))
+    # A folder left with no files at all reads as unmounted and keeps its rows.
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [picture] = [p for p in _pictures(server, folder_dir) if "shoot" in p.file_path]
+
+    shutil.rmtree(subfolder)
+    registry = server.vault.db.unprocessable_images
+    registry.mark_unreachable(picture.id, picture.file_path)
+    assert registry.is_suppressed(picture.id)
+    _run_scan(server, folder_id, folder_dir)
+
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [
+        os.path.join(folder_dir, "kept.png")
+    ]
+    assert not registry.is_suppressed(picture.id)
 
 
 def test_a_removal_overtaken_by_a_repoint_keeps_the_picture(server, tmp_path):
@@ -1436,3 +1464,32 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
     assert os.path.exists(doomed_file), "the owner's file must stay on disk"
 
     assert server.vault.db.run_task(lambda s: s.get(Picture, kept_id)) is not None
+
+
+def test_removing_a_folder_drops_the_holds_on_its_pictures(server, tmp_path):
+    """The files stay on disk, so a hold on a removed picture never lifts.
+
+    A later import that takes the id back would be held with it.
+    """
+    folder_dir = str(tmp_path / "refs-held")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(os.path.join(folder_dir, "cut-off.png"), (10, 20, 30), 64)
+    _run_scan(server, folder_id, folder_dir)
+    [picture] = _pictures(server, folder_dir)
+    with open(path, "rb") as handle:
+        payload = handle.read()
+    with open(path, "wb") as handle:
+        handle.write(payload[: len(payload) // 2])
+    registry = server.vault.db.unprocessable_images
+    registry.mark_unprocessable(picture.id, path)
+    assert registry.is_suppressed(picture.id)
+
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+    removed = client.delete(f"/api/v1/reference-folders/{folder_id}")
+    assert removed.status_code == 200, removed.text
+
+    assert not registry.is_suppressed(picture.id)

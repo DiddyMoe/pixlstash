@@ -1881,6 +1881,10 @@ def purge_scrapheap_pictures(
             continue
         removal_targets.append(target)
     purged_ids = [pid for pid in plan.picture_ids if pid not in skipped_restored]
+    # The next import can take a purged id back (no AUTOINCREMENT), and a hold
+    # keyed by it would hold that new picture.
+    for picture_id in purged_ids:
+        vault.db.unprocessable_images.discard(picture_id)
     # The hub reach (§B4). It runs HERE — after the rows are gone and before the
     # files are removed — because a retained ghost copies the thumbnail off disk,
     # and because a `deleted_file_log` entry in the vault says nothing about a
