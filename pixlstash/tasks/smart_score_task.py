@@ -356,25 +356,34 @@ class SmartScoreTask(BaseTask):
         return to_write
 
     @classmethod
-    def count_remaining(cls, session: Session) -> int:
-        """Count pictures that have an embedding but no stored smart score."""
+    def count_remaining(
+        cls, session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> int:
+        """Count pictures that have an embedding but no stored smart score.
+
+        *suppressed_ids* are not counted, since the finder will not hand them out.
+        """
         result = session.exec(
             select(func.count())
             .select_from(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
+            .where(not_in_json(Picture.id, suppressed_ids))
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @classmethod
-    def count_progress(cls, session: Session) -> tuple[int, int]:
+    def count_progress(
+        cls, session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> tuple[int, int]:
         """Return ``(scorable, remaining)`` for the Tasks panel, in one pass.
 
-        *scorable* is every picture the scorer can work on (it has an embedding
-        and is not deleted), and *remaining* the share of those still without a
+        *scorable* is every picture the scorer can work on (it has an embedding,
+        is not deleted and is not in *suppressed_ids*, which the finder will not
+        hand out), and *remaining* the share of those still without a
         score, the same population :meth:`count_remaining` counts. Against the
         whole library's picture count the row could only ever read "N / N".
         """
@@ -386,6 +395,7 @@ class SmartScoreTask(BaseTask):
             .select_from(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.deleted.is_(False))
+            .where(not_in_json(Picture.id, suppressed_ids))
         ).one()
         return int(scorable or 0), int(remaining or 0)
 

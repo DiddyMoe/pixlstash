@@ -39,8 +39,10 @@ import pytest
 from PIL import Image as PILImage
 from sqlmodel import Session
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Picture, Tag
+from pixlstash.event_types import EventType
 from pixlstash.services import scrapheap_service
+from pixlstash.tasks import TaskType
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import image_embedding_task as embedding_module
@@ -296,6 +298,98 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         finder.on_task_complete(task, None)
         assert finder.find_task() is None
         assert vault.db.run_task(vault._count_missing_thumbnails) == 0
+
+
+def _hold_pictures_pending_everywhere(vault, tmp_path) -> list[int]:
+    """Two held pictures that every stage below still has work for.
+
+    The second has a text score, so it waits for OCR where the first waits
+    for its text score.
+    """
+    held = []
+    for name, text_score in (("unscored", None), ("unread", 1.0)):
+        path = _write_corrupt_jpeg(tmp_path / f"{name}.jpg")
+        pic_id = _seed_picture(vault, path)
+
+        def pend(session, pic_id=pic_id, text_score=text_score):
+            picture = session.get(Picture, pic_id)
+            picture.description = "A picture."
+            picture.image_embedding = b"\0" * 16
+            picture.text_score = text_score
+            session.add(Tag(picture_id=pic_id, tag="cat"))
+            session.add(picture)
+            session.commit()
+
+        vault.db.run_task(pend)
+        assert vault.db.unprocessable_images.mark_unprocessable(pic_id, path)
+        held.append(pic_id)
+    return held
+
+
+def test_585_a_held_picture_is_not_left_in_any_stage_count(tmp_path):
+    """No finder hands out a held picture, so no Tasks row counts it as left.
+
+    Counted, it held every one of these rows one short of done for as long as
+    the hold lasted.
+    """
+    stages = [
+        TaskType.ORIENTATION,
+        TaskType.TAG_PREDICTION_BACKFILL,
+        TaskType.FACE_EXTRACTION,
+        TaskType.TEXT_EMBEDDING,
+        TaskType.COMFYUI_EXTRACTION,
+        TaskType.TEXT_SCORE,
+        TaskType.OCR,
+        TaskType.SMART_SCORE,
+    ]
+
+    def remaining(vault):
+        progress = vault.get_worker_progress()
+        return {stage.value: progress[stage.value]["remaining"] for stage in stages}
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        held = _hold_pictures_pending_everywhere(vault, tmp_path)
+        assert remaining(vault) == {stage.value: 0 for stage in stages}
+
+        for pic_id in held:
+            vault.db.unprocessable_images.discard(pic_id)
+        assert all(remaining(vault).values())
+
+
+def test_585_a_held_picture_does_not_defer_the_smart_score_refresh(tmp_path):
+    """The refresh after a rescore waits for the scorer to drain, which a held
+    picture it will never be handed must not prevent."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _hold_pictures_pending_everywhere(vault, tmp_path)
+        scored = _seed_picture(vault, str(tmp_path / "scored.jpg"))
+
+        def score(session):
+            picture = session.get(Picture, scored)
+            picture.image_embedding = b"\0" * 16
+            picture.smart_score = 0.5
+            session.add(picture)
+            session.commit()
+
+        vault.db.run_task(score)
+        events = []
+        vault.add_event_listener(
+            lambda event_type, data: (
+                events.append(data)
+                if event_type is EventType.CHANGED_PICTURES
+                else None
+            )
+        )
+        vault._on_task_completed(
+            SimpleNamespace(
+                type="SmartScoreTask",
+                status=TaskStatus.COMPLETED,
+                result={"changed_count": 1, "persisted_ids": [scored]},
+                params={"picture_ids": [scored]},
+            ),
+            None,
+        )
+
+        assert {"picture_ids": [scored], "fields": ["smart_score"]} in events
 
 
 def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):

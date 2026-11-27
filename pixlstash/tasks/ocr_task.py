@@ -200,13 +200,19 @@ class OcrTask(BaseTask):
         ).all()
 
     @staticmethod
-    def count_progress(session: Session) -> tuple[int, int]:
-        """Return ``(qualifying, unread)``: pictures worth reading, and those not yet read."""
+    def count_progress(
+        session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> tuple[int, int]:
+        """Return ``(qualifying, unread)``: pictures worth reading, and those not yet read.
+
+        *suppressed_ids* are not counted, since the finder will not hand them out.
+        """
         qualifying, read = session.exec(
             select(func.count(), func.count(Picture.ocr_text))
             .select_from(Picture)
             .where(Picture.text_score >= OCR_MIN_TEXT_SCORE)
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
+            .where(not_in_json(Picture.id, suppressed_ids))
         ).one()
         return int(qualifying or 0), int((qualifying or 0) - (read or 0))

@@ -116,14 +116,20 @@ class TextScoreTask(BaseTask):
         ).all()
 
     @staticmethod
-    def count_missing_text_score(session: Session) -> int:
-        """Return the number of pictures still missing text_score."""
+    def count_missing_text_score(
+        session: Session, suppressed_ids: Collection[int] = frozenset()
+    ) -> int:
+        """Return the number of pictures still missing text_score.
+
+        *suppressed_ids* are not counted, since the finder will not hand them out.
+        """
         result = session.exec(
             select(func.count())
             .select_from(Picture)
             .where(Picture.text_score.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
+            .where(not_in_json(Picture.id, suppressed_ids))
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
