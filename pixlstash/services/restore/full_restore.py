@@ -40,7 +40,9 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
+from pixlstash.tasks.missing_file_purge_task import file_is_present
 from pixlstash.utils.path_utils import resolve_path_within
 
 from ._models import (
@@ -987,7 +989,10 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if not os.path.isfile(resolved):
+                            if not (
+                                file_is_present(resolved)
+                                or file_location_is_unreachable(resolved)
+                            ):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(
