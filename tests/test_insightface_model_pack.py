@@ -1010,6 +1010,50 @@ def test_refresh_no_detection_preserves_manual_face(tmp_path):
     assert faces[0].bbox == [200, 200, 240, 240]
 
 
+def test_detections_skip_a_picture_given_a_face_by_hand_since_its_batch_was_read(
+    tmp_path,
+):
+    """A face drawn while the batch was being detected stays, and the batch lands.
+
+    The detections would take the drawn face's slot, and a collision rolls
+    back every picture's faces in the write.
+    """
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        drawn = Picture(file_path="drawn.jpg")
+        other = Picture(file_path="other.jpg")
+        session.add_all([drawn, other])
+        session.commit()
+        drawn_id, other_id = drawn.id, other.id
+        _add_manual_face(session, drawn_id, [10, 10, 40, 40], face_index=0)
+        session.commit()
+
+    task = FaceExtractionTask(
+        database=_FakeDB(engine, str(tmp_path)),
+        engine=_make_engine("auraface"),
+        pictures=[],
+    )
+    task._flush_to_db(
+        [
+            Face(
+                picture_id=drawn_id, frame_index=0, face_index=0, bbox=[12, 12, 38, 38]
+            ),
+            Face(picture_id=other_id, frame_index=0, face_index=0, bbox=[5, 5, 25, 25]),
+        ],
+        [],
+    )
+
+    with Session(engine) as session:
+        bboxes = {
+            pic_id: [
+                face.bbox
+                for face in session.exec(select(Face).where(Face.picture_id == pic_id))
+            ]
+            for pic_id in (drawn_id, other_id)
+        }
+    assert bboxes == {drawn_id: [[10, 10, 40, 40]], other_id: [[5, 5, 25, 25]]}
+
+
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #

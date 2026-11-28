@@ -21468,9 +21468,9 @@ def test_a_person_waiting_on_faces_outlasts_a_face_write_that_failed(
 def test_a_person_waiting_on_faces_outlasts_a_face_batch_that_rolled_back(
     runnable, person_lora
 ):
-    """One picture of the batch already has the face it brings, so the batch
-    breaks the unique key and is rolled back whole: the waiting picture got no
-    face either. Its person keeps waiting, nothing is announced, and whoever
+    """Two detections of the batch take one face slot of another picture, so
+    the batch breaks the unique key and is rolled back whole: the waiting
+    picture got no face either. Its person keeps waiting, nothing is announced, and whoever
     waits on its faces is not told they are in."""
     server, picture_id = runnable.server, runnable.picture_id
     vault = server.vault
@@ -21483,7 +21483,6 @@ def test_a_person_waiting_on_faces_outlasts_a_face_batch_that_rolled_back(
         picture = Picture(file_path="test-faced.png", deleted=False)
         session.add(picture)
         session.commit()
-        session.add(Face(picture_id=picture.id, face_index=0, bbox=[0, 0, 40, 40]))
         waiting = session.get(Picture, picture_id)
         waiting.pending_character_id = person_lora
         session.add(waiting)
@@ -21530,6 +21529,7 @@ def test_a_person_waiting_on_faces_outlasts_a_face_batch_that_rolled_back(
         task = _finished_face_extraction(vault, faced[0], picture_id)
         write = task._flush_to_db(
             [
+                Face(picture_id=faced[0], face_index=0, bbox=[0, 0, 40, 40]),
                 Face(picture_id=faced[0], face_index=0, bbox=[0, 0, 90, 90]),
                 Face(picture_id=picture_id, face_index=0, bbox=[0, 0, 90, 90]),
             ],

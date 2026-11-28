@@ -1117,8 +1117,19 @@ class FaceExtractionTask(BaseTask):
             return None
 
         def bulk_write(session, faces, crops):
+            # A picture is detected only while it has no face row, but a face
+            # drawn by hand since the batch was read holds a slot these
+            # detections would also take.
+            has_faces = set(
+                session.exec(
+                    select(Face.picture_id).where(
+                        Face.picture_id.in_({face.picture_id for face in faces})
+                    )
+                ).all()
+            )
             for face in faces:
-                session.add(face)
+                if face.picture_id not in has_faces:
+                    session.add(face)
             try:
                 session.commit()
             except IntegrityError:
