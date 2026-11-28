@@ -22,7 +22,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_roots import library_folders
-from pixlstash.utils.path_utils import path_is_within, real_path
+from pixlstash.utils.path_utils import checked_opener, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -182,11 +182,8 @@ class CheckedFileResponse(FileResponse):
 
     The route checks a path, takes its :func:`regular_file_stat` and passes it
     as ``stat_result``. The file is opened later, while the response is sent,
-    and whatever stands at the path by then is what would go out: a link put
-    there after the check leads anywhere. The opened handle is compared with
-    the check, and a mismatch ends the response before any byte of the file.
-    The open does not block, so a named pipe put there opens without waiting
-    for a writer and is refused the same way.
+    through :func:`~pixlstash.utils.path_utils.checked_opener`, so a file
+    swapped since the check ends the response before any byte of it.
     ``_open_file`` is Starlette's private opener, used on every send path
     uvicorn takes; the tests that swap the file at the open fail if it is not.
     """
@@ -194,18 +191,9 @@ class CheckedFileResponse(FileResponse):
     @asynccontextmanager
     async def _open_file(self) -> AsyncIterator:
         file = await anyio.open_file(
-            self.path,
-            mode="rb",
-            # Windows has no O_NONBLOCK, and no named pipe at a file path.
-            opener=lambda path, flags: os.open(
-                path, flags | getattr(os, "O_NONBLOCK", 0)
-            ),
+            self.path, mode="rb", opener=checked_opener(self.stat_result)
         )
         try:
-            if not os.path.samestat(os.fstat(file.wrapped.fileno()), self.stat_result):
-                raise OSError(
-                    f"{self.path} changed after it was checked, so it was not sent."
-                )
             yield file
         finally:
             # As Starlette's opener: the close must finish even when the

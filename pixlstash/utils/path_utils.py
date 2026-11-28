@@ -3,6 +3,7 @@
 import ntpath
 import os
 import re
+from collections.abc import Callable
 
 # Whether this platform's paths compare without case, by the rule
 # ``os.path.normcase`` follows: Windows folds case, POSIX keeps it.
@@ -187,3 +188,30 @@ def path_is_within(path: str, base: str) -> bool:
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
         return False
+
+
+def checked_opener(checked: os.stat_result) -> Callable[[str, int], int]:
+    """An ``opener`` for :func:`open` that opens only the file *checked* describes.
+
+    A caller checks a path, takes its stat and reads the file later; whatever
+    stands at the path by then is what would be read, and a link put there
+    after the check leads anywhere. The opened handle is compared with the
+    check, and a mismatch raises ``OSError`` before any byte is read. The open
+    does not block, so a named pipe put there opens without waiting for a
+    writer and is refused the same way.
+    """
+
+    def opener(path: str, flags: int) -> int:
+        # Windows has no O_NONBLOCK, and no named pipe at a file path.
+        fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not os.path.samestat(os.fstat(fd), checked):
+                raise OSError(
+                    f"{path} changed after it was checked, so it was not sent."
+                )
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    return opener
