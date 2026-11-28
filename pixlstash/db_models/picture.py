@@ -1452,6 +1452,8 @@ class Picture(SQLModel, table=True):
         metadata_fields: list[str] | None = None,
         stack_leaders_only: bool = False,
         stack_scope_ids: Optional[set[int]] = None,
+        readable_set_ids: Optional[set[int]] = None,
+        readable_character_ids: Optional[set[int]] = None,
         min_score: Optional[int] = None,
         max_score: Optional[int] = None,
         unscored: bool = False,
@@ -1491,6 +1493,9 @@ class Picture(SQLModel, table=True):
             assignment_project_id=project_id,
             assignment_unassigned_project=only_unassigned_project,
             unassigned_by=unassigned_by,
+            scope_ids=stack_scope_ids,
+            readable_set_ids=readable_set_ids,
+            readable_character_ids=readable_character_ids,
         )
         query = query.where(
             *unassigned_conditions,
@@ -1831,6 +1836,9 @@ class Picture(SQLModel, table=True):
         assignment_project_id: Optional[int] = None,
         assignment_unassigned_project: bool = False,
         unassigned_by: Optional[str] = None,
+        scope_ids: Optional[set[int]] = None,
+        readable_set_ids: Optional[set[int]] = None,
+        readable_character_ids: Optional[set[int]] = None,
     ) -> list:
         """Build SQL predicates for pictures that should count as unassigned.
 
@@ -1846,6 +1854,11 @@ class Picture(SQLModel, table=True):
         against characters/sets in that same project scope. Since issue #125 a
         character or set may belong to several projects, so the scope predicates
         read the membership join tables rather than the primary-project FK.
+
+        Under a share link (all three None for the owner) assignment is what the
+        link can read: ``scope_ids`` are its pictures, the only stack members
+        read, and only faces of ``readable_character_ids`` and memberships of
+        ``readable_set_ids`` count.
         """
         if assignment_unassigned_project:
             project_scope = character_in_no_project()
@@ -1865,6 +1878,10 @@ class Picture(SQLModel, table=True):
             assigned_face_query = assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
+        if readable_character_ids is not None:
+            assigned_face_query = assigned_face_query.where(
+                in_json(Face.character_id, readable_character_ids)
+            )
 
         assigned_set_query = select(PictureSetMember.picture_id).where(
             PictureSetMember.picture_id == cls.id
@@ -1874,6 +1891,10 @@ class Picture(SQLModel, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
+        if readable_set_ids is not None:
+            assigned_set_query = assigned_set_query.where(
+                in_json(PictureSetMember.set_id, readable_set_ids)
+            )
 
         check_faces = unassigned_by != "set"
         check_sets = unassigned_by != "character"
@@ -1900,6 +1921,10 @@ class Picture(SQLModel, table=True):
             stack_assigned_face_query = stack_assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
+        if readable_character_ids is not None:
+            stack_assigned_face_query = stack_assigned_face_query.where(
+                in_json(Face.character_id, readable_character_ids)
+            )
 
         stack_assigned_set_query = (
             select(PictureSetMember.picture_id)
@@ -1917,6 +1942,17 @@ class Picture(SQLModel, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
+        if readable_set_ids is not None:
+            stack_assigned_set_query = stack_assigned_set_query.where(
+                in_json(PictureSetMember.set_id, readable_set_ids)
+            )
+        if scope_ids is not None:
+            stack_assigned_face_query = stack_assigned_face_query.where(
+                in_json(stack_picture.id, scope_ids)
+            )
+            stack_assigned_set_query = stack_assigned_set_query.where(
+                in_json(stack_picture.id, scope_ids)
+            )
 
         if check_faces:
             conditions.append(~exists(stack_assigned_face_query))

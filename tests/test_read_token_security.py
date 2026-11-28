@@ -2637,6 +2637,163 @@ class TestResourceScopedReadTokenIsolation:
                 f"owner {state}: {r.text}"
             )
 
+    def test_a_link_s_unassigned_view_reads_only_what_the_link_can_read(self, env):
+        """Under a link a stack sibling, person or set outside it does not make
+        a picture assigned, on every reader of the No character / No set view.
+
+        pic_b leads a stack with pic_a, written in the DB (the API would pull
+        pic_b into Set A). pic_b shows Q, a person in the project; pic_a shows
+        R, who is in no project. The project holds pic_a. To the owner both
+        pictures are assigned either way.
+        """
+        low, high = sorted((env.pic_a, env.pic_b))
+
+        def _seed(session: Session):
+            stack = PictureStack()
+            q, r = Character(name="Q"), Character(name="R")
+            session.add_all([stack, q, r])
+            session.flush()
+            for position, pid in enumerate((env.pic_b, env.pic_a)):
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pid)
+                    .values(stack_id=stack.id, stack_position=position)
+                )
+            session.add_all(
+                [
+                    CharacterProjectMember(character_id=q.id, project_id=env.project),
+                    Face(picture_id=env.pic_b, character_id=q.id),
+                    Face(picture_id=env.pic_a, character_id=r.id),
+                    PictureProjectMember(picture_id=env.pic_a, project_id=env.project),
+                ]
+            )
+            session.commit()
+            return int(q.id), int(r.id)
+
+        def _unstack_and_liken(session: Session):
+            session.exec(update(Picture).values(stack_id=None, stack_position=None))
+            session.add_all(
+                [
+                    PictureProjectMember(picture_id=env.pic_b, project_id=env.project),
+                    PictureLikeness(
+                        picture_id_a=low,
+                        picture_id_b=high,
+                        likeness=0.95,
+                        metric="test",
+                    ),
+                ]
+            )
+            session.commit()
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.character_id.in_(people)))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureLikeness).where(
+                    PictureLikeness.picture_id_a == low,
+                    PictureLikeness.picture_id_b == high,
+                )
+            )
+            session.commit()
+
+        def echo_candidates(*_args, candidate_ids=None, **_kwargs):
+            return [
+                {"id": pid, "character_likeness": 0.0} for pid in candidate_ids or []
+            ]
+
+        people = env.server.vault.db.run_task(_seed)
+        try:
+            readers = {
+                "owner": (env.owner_client, None),
+                "project link": (
+                    TestClient(env.server.api),
+                    mint_read_token(
+                        env.owner_client,
+                        "project token",
+                        resource_type="project",
+                        resource_id=env.project,
+                    ),
+                ),
+                "pic_b link": (
+                    TestClient(env.server.api),
+                    mint_read_token(
+                        env.owner_client,
+                        "picture B token",
+                        resource_type="picture",
+                        resource_id=env.pic_b,
+                    ),
+                ),
+            }
+            r = env.owner_client.post(
+                f"{API}/pictures/{env.pic_a}/tags", json={"tag": "zebra"}
+            )
+            assert r.status_code == 200, r.text
+            r = env.owner_client.post(
+                f"{API}/pictures/{env.pic_b}/tags", json={"tag": "zebra"}
+            )
+            assert r.status_code == 200, r.text
+            search = {"query": "zebra", "threshold": 0.01}
+            likeness = {
+                "sort": "CHARACTER_LIKENESS",
+                "reference_character_id": str(people[1]),
+            }
+            # The project link reads Q but not pic_b, where Q is, nor R; a
+            # picture link reads no set.
+            for name, by, expected in (
+                ("owner", "character", set()),
+                ("owner", "set", set()),
+                ("project link", "character", {env.pic_a}),
+                ("pic_b link", "set", {env.pic_b}),
+            ):
+                client, token = readers[name]
+                hdr = {"Authorization": f"Bearer {token}"} if token else None
+                unassigned = {"character_id": "UNASSIGNED", "unassigned_by": by}
+                for path, params in (
+                    ("/pictures", {"fields": "grid"}),
+                    ("/pictures", likeness),
+                    ("/pictures/search", search),
+                ):
+                    with patch.object(
+                        listing_module,
+                        "find_pictures_by_character_likeness_sql",
+                        echo_candidates,
+                    ):
+                        r = client.get(
+                            f"{API}{path}",
+                            params={**params, **unassigned},
+                            headers=hdr,
+                        )
+                    assert r.status_code == 200, r.text
+                    ids = {row["id"] for row in r.json()}
+                    assert ids == expected, f"{name} by {by} {path} {params}: {ids}"
+                r = client.get(f"{API}/pictures/count", params=unassigned, headers=hdr)
+                assert r.status_code == 200, r.text
+                assert r.json()["count"] == len(expected), f"{name} by {by}: {r.text}"
+
+            # The likeness groups skip a group of one stack, so they are read
+            # unstacked, with both pictures in the project, which has no set.
+            env.server.vault.db.run_task(_unstack_and_liken)
+            for name, expected in (
+                ("owner", set()),
+                ("project link", {env.pic_a, env.pic_b}),
+            ):
+                client, token = readers[name]
+                hdr = {"Authorization": f"Bearer {token}"} if token else None
+                r = client.get(
+                    f"{API}/pictures/likeness-groups",
+                    params={"character_id": "UNASSIGNED", "unassigned_by": "set"},
+                    headers=hdr,
+                )
+                assert r.status_code == 200, r.text
+                ids = {row["id"] for row in r.json()}
+                assert ids == expected, f"{name} likeness groups: {ids}"
+        finally:
+            env.server.vault.db.run_task(_unseed)
+
     def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
         """Outside its grant a token gets one refusal, whether the picture is
         unstacked, stacked or missing, so the answer does not say which ids in

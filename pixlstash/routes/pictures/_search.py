@@ -20,6 +20,7 @@ from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     fetch_set_candidate_ids,
@@ -174,6 +175,7 @@ def search_results(
             logger.error("Invalid sort mechanism for search: %s", ve)
             raise HTTPException(status_code=400, detail=str(ve))
 
+    scope_allowed = fetch_scope_allowed_picture_ids(server, request)
     if set_filter_ids:
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_set_candidate_ids,
@@ -184,6 +186,8 @@ def search_results(
         )
     elif character_id is not None:
         if character_id == "UNASSIGNED":
+            readable_set_ids = fetch_scope_allowed_set_ids(server, request)
+            readable_character_ids = fetch_scope_allowed_character_ids(server, request)
 
             def fetch_unassigned_ids(session):
                 assignment_project_id = None
@@ -203,6 +207,9 @@ def search_results(
                     assignment_project_id=assignment_project_id,
                     assignment_unassigned_project=assignment_unassigned_project,
                     unassigned_by=unassigned_by,
+                    scope_ids=scope_allowed,
+                    readable_set_ids=readable_set_ids,
+                    readable_character_ids=readable_character_ids,
                 )
                 query_stmt = select(Picture.id).where(
                     *unassigned_conditions,
@@ -416,7 +423,6 @@ def search_results(
     # allowed by the token's resource scope.  This prevents a scoped
     # token (e.g. picture_set, project, character) from seeing pictures
     # outside its authorised scope by passing arbitrary filter params.
-    scope_allowed = fetch_scope_allowed_picture_ids(server, request)
     if scope_allowed is not None:
         candidate_ids = (
             scope_allowed if candidate_ids is None else candidate_ids & scope_allowed

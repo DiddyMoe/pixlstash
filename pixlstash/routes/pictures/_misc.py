@@ -55,6 +55,7 @@ from pixlstash.utils.service.picture_stats import (
 )
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     fetch_set_candidate_ids,
@@ -566,6 +567,7 @@ def register_routes(router, server):
             set_ids_values=set_ids,
         )
         normalized_set_mode = normalize_set_mode(set_mode)
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         if set_filter_ids:
             candidate_ids = server.vault.db.run_immediate_read_task(
@@ -577,6 +579,10 @@ def register_routes(router, server):
             )
         elif character_id is not None:
             if character_id == "UNASSIGNED":
+                readable_set_ids = fetch_scope_allowed_set_ids(server, request)
+                readable_character_ids = fetch_scope_allowed_character_ids(
+                    server, request
+                )
 
                 def fetch_unassigned_ids(session):
                     query = select(Picture.id)
@@ -597,6 +603,9 @@ def register_routes(router, server):
                         assignment_project_id=assignment_project_id,
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
+                        scope_ids=scope_allowed,
+                        readable_set_ids=readable_set_ids,
+                        readable_character_ids=readable_character_ids,
                     )
                     query = query.where(
                         *unassigned_conditions,
@@ -745,7 +754,6 @@ def register_routes(router, server):
 
         # Enforce token scope: scoped tokens must not see pictures outside
         # their authorised resource (picture_set, character, project).
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
             candidate_ids = candidate_ids & scope_allowed
 

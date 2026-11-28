@@ -38,6 +38,7 @@ from pixlstash.scoring import (
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     fetch_set_candidate_ids,
@@ -950,8 +951,16 @@ def select_pictures_for_listing(
             else:
                 query_params["id"] = [str(i) for i in shared_id_set]
 
+    # The sets (and, for UNASSIGNED, people) a link can read; None for the owner.
     readable_set_ids = (
-        fetch_scope_allowed_set_ids(server, request) if set_filter_ids else None
+        fetch_scope_allowed_set_ids(server, request)
+        if set_filter_ids or character_id == "UNASSIGNED"
+        else None
+    )
+    readable_character_ids = (
+        fetch_scope_allowed_character_ids(server, request)
+        if character_id == "UNASSIGNED"
+        else None
     )
 
     def _set_candidate_ids_for_session(session: Session):
@@ -1052,6 +1061,9 @@ def select_pictures_for_listing(
                 assignment_project_id=assignment_project_id,
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
+                scope_ids=scope_allowed_ids,
+                readable_set_ids=readable_set_ids,
+                readable_character_ids=readable_character_ids,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1284,6 +1296,8 @@ def select_pictures_for_listing(
                 "picture_ids",
                 count_only=True,
                 stack_scope_ids=scope_allowed_ids,
+                readable_set_ids=readable_set_ids,
+                readable_character_ids=readable_character_ids,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
                 unassigned_by=unassigned_by,
@@ -1337,6 +1351,8 @@ def select_pictures_for_listing(
             metadata_fields=metadata_fields,
             stack_leaders_only=stack_leaders_only,
             stack_scope_ids=scope_allowed_ids,
+            readable_set_ids=readable_set_ids,
+            readable_character_ids=readable_character_ids,
             min_score=min_score,
             max_score=max_score,
             unscored=unscored,
