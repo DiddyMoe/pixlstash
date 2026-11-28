@@ -1534,6 +1534,31 @@ class TestResourceScopedReadTokenIsolation:
             assert r.status_code == 200, r.text
             return {row["id"] for row in r.json()}
 
+        def _also_in_b(session: Session, add: bool):
+            if add:
+                session.add(PictureSetMember(set_id=env.set_b, picture_id=env.pic_a))
+            else:
+                session.exec(
+                    delete(PictureSetMember).where(
+                        PictureSetMember.set_id == env.set_b,
+                        PictureSetMember.picture_id == env.pic_a,
+                    )
+                )
+            session.commit()
+
+        def _file_b(session: Session):
+            session.add(
+                PictureSetProjectMember(set_id=env.set_b, project_id=env.project)
+            )
+            session.commit()
+
+        def counted(params, headers):
+            r = TestClient(env.server.api).get(
+                f"{API}/pictures/count", params=params, headers=headers
+            )
+            assert r.status_code == 200, r.text
+            return r.json()["count"]
+
         missing = max(env.set_a, env.set_b) + 1000
         views = {
             "list": ("/pictures", {}, {env.pic_a}),
@@ -1597,7 +1622,32 @@ class TestResourceScopedReadTokenIsolation:
             assert seen("/pictures", based, hdr) == set(), (
                 "the project token's set B minus set A"
             )
+
+            # A set the token cannot read may take away all of a difference's
+            # base or of xor's other operand, so both answer empty, never wider
+            # than the owner's. Once set B is filed under the project too, both
+            # answer as the owner's.
+            env.server.vault.db.run_task(_also_in_b, True)
+            owner_answers = {"difference": set(), "xor": {env.pic_b}}
+            for mode, owner_answer in owner_answers.items():
+                params = {"set_ids": [env.set_a, env.set_b], "set_mode": mode}
+                assert seen("/pictures", params) == owner_answer, f"owner's {mode}"
+                for named in (env.set_b, missing):
+                    params = {"set_ids": [env.set_a, named], "set_mode": mode}
+                    assert seen("/pictures", params, hdr) == set(), (
+                        f"the project token's set A {mode} {named}"
+                    )
+                    assert counted(params, hdr) == 0, f"count of A {mode} {named}"
+            env.server.vault.db.run_task(_file_b)
+            for params in (
+                {"set_ids": [env.set_b, env.set_a], "set_mode": "difference"},
+                {"set_ids": [env.set_a, env.set_b], "set_mode": "xor"},
+            ):
+                assert seen("/pictures", params, hdr) == {env.pic_b}, (
+                    f"the project token's {params} with set B filed under it"
+                )
         finally:
+            env.server.vault.db.run_task(_also_in_b, False)
             env.server.vault.db.run_task(_seed, False)
 
     def test_the_tag_filter_does_not_tell_a_token_which_tags_the_owner_hides(self, env):

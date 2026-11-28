@@ -182,14 +182,27 @@ def fetch_set_candidate_ids(
         deleted_only: When ``True`` consider only soft-deleted pictures.
         readable_set_ids: The sets whose members may be read, as
             :func:`fetch_scope_allowed_set_ids` returns them, or ``None`` for
-            all. Any other set counts as empty, as a missing set does, so
-            naming it tells nothing about what it holds.
+            all. Any other set, like a missing one, adds nothing to a union
+            and leaves nothing in an intersection. As a difference's
+            subtrahend or an xor operand it could take away any of the
+            answer, so there the answer is empty: never wider than the
+            owner's, and the same whatever that set holds.
 
     Returns:
         Set of picture ids that satisfy the filter.
     """
     if not set_ids:
         return set()
+
+    if readable_set_ids is not None:
+        if set_mode == "difference":
+            taking_away = set_ids[1:]
+        elif set_mode == "xor":
+            taking_away = set_ids
+        else:
+            taking_away = []
+        if any(sid not in readable_set_ids for sid in taking_away):
+            return set()
 
     read_ids = (
         set_ids
