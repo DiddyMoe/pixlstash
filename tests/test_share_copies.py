@@ -884,7 +884,10 @@ def _export(library, scale_factor, **extra):
         "scale_factor": scale_factor,
         **extra,
     }
-    pics = [SimpleNamespace(description="a caption", **p) for p in library["pictures"]]
+    pics = [
+        SimpleNamespace(description="a caption", format=None, **p)
+        for p in library["pictures"]
+    ]
     server = SimpleNamespace(vault=SimpleNamespace(image_root=library["image_root"]))
     ExportUtils._write_export_pictures(
         Sink(), server, "t", {"t": {"processed": 0}}, pics, params, {}, {}, {}

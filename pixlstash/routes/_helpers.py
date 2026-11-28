@@ -22,6 +22,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_roots import library_folders
+from pixlstash.utils.media_files import holds_format
 from pixlstash.utils.path_utils import checked_opener, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
@@ -135,7 +136,9 @@ def regular_file_stat(path: str) -> os.stat_result | None:
     return info if stat.S_ISREG(info.st_mode) else None
 
 
-def picture_file_to_send(server, stored_path: str) -> tuple[str, os.stat_result] | None:
+def picture_file_to_send(
+    server, stored_path: str, stored_format: str | None
+) -> tuple[str, os.stat_result] | None:
     """The file a picture's stored path leads to, as ``(resolved, checked)``.
 
     *checked* is *resolved*'s :func:`regular_file_stat`. Send *resolved* with
@@ -149,7 +152,10 @@ def picture_file_to_send(server, stored_path: str) -> tuple[str, os.stat_result]
     config folder beside ``hub.db``. A reference folder's files belong to
     whoever can write there, and any of them can become a link after the scan.
     A picture whose own folder is inside one of those is the owner's doing and
-    is not refused.
+    is not refused. ``None`` too when a reference picture's first bytes are
+    not a picture of *stored_format* (its ``format``; with none stored, its
+    extension's): a hard link, or a link to a file outside every refused
+    folder, can lead to any file.
 
     Raises:
         LibraryRootsUnavailable: The library folders could not be listed.
@@ -175,7 +181,22 @@ def picture_file_to_send(server, stored_path: str) -> tuple[str, os.stat_result]
             logger.warning("Refusing to send %s: %s", path, refusal)
             return None
     checked = regular_file_stat(resolved)
-    return None if checked is None else (resolved, checked)
+    if checked is None:
+        return None
+    if os.path.isabs(stored_path):
+        expected = stored_format or os.path.splitext(stored_path)[1].lstrip(".")
+        try:
+            with open(resolved, "rb", opener=checked_opener(checked)) as source:
+                head = source.read(16)
+        except OSError as exc:
+            logger.warning("Refusing to send %s: %s", path, exc)
+            return None
+        if not holds_format(head, expected):
+            logger.warning(
+                "Refusing to send %s: it does not hold a %s picture", path, expected
+            )
+            return None
+    return resolved, checked
 
 
 class CheckedFileResponse(FileResponse):

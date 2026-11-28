@@ -8,10 +8,12 @@ folder the scanner is about to index.
 
 import os
 
+from PIL import Image
+
 from pixlstash.hub.registry import LIBRARY_MADE_ENTRIES
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION
-from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
+from pixlstash.utils.image_processing.video_utils import _EBML_MAGIC, VIDEO_EXTENSIONS
 from pixlstash.utils.links import is_link_or_missing
 
 logger = get_logger(__name__)
@@ -132,6 +134,34 @@ def is_supported_media_file(name_or_path: str) -> bool:
     if is_pixlstash_thumbnail(name_or_path):
         return False
     return os.path.splitext(name_or_path)[1].lower() in SUPPORTED_MEDIA_EXTS
+
+
+# The box an MP4 or MOV file opens with. QuickTime writers may lead with a
+# `wide`, `free`, `skip` or `pnot` box before the `moov` or `mdat`.
+_FIRST_MOVIE_BOXES = frozenset(
+    {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"}
+)
+
+
+def holds_format(head: bytes, stored_format: str) -> bool:
+    """Whether *head*, a file's first 16 bytes, opens a picture of *stored_format*.
+
+    *stored_format* is a picture's ``format`` as the import stored it: the name
+    Pillow gave an image (``JPEG``, ``MPO``, ``HEIF``), or a video's extension.
+    An image is held to the check ``Image.open`` itself starts with.
+    """
+    kind = stored_format.lower()
+    if kind in ("mp4", "mov"):
+        return head[4:8] in _FIRST_MOVIE_BOXES
+    if kind in ("mkv", "webm"):
+        return head.startswith(_EBML_MAGIC)
+    if kind == "avi":
+        return head[:4] == b"RIFF" and head[8:12] == b"AVI "
+    # registered_extensions() loads every plugin, so OPEN holds them all.
+    name = Image.registered_extensions().get(f".{kind}", kind.upper())
+    # Pillow names a multi-picture JPEG "MPO" and opens it as a JPEG.
+    _factory, accept = Image.OPEN.get("JPEG" if name == "MPO" else name, (None, None))
+    return bool(accept and accept(head))
 
 
 def _walkable(dirpath: str, root: str, dirnames: list[str]) -> list[str]:

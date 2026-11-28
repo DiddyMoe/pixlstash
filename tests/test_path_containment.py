@@ -29,6 +29,8 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -1084,8 +1086,8 @@ def _swap_after_check(monkeypatch, module, swaps: dict) -> None:
     reference folder racing the read."""
     check = module.picture_file_to_send
 
-    def checked_then_swapped(srv, stored_path):
-        sendable = check(srv, stored_path)
+    def checked_then_swapped(srv, stored_path, stored_format):
+        sendable = check(srv, stored_path, stored_format)
         target = swaps.pop(stored_path, None)
         if target is not None:
             os.unlink(stored_path)
@@ -1186,3 +1188,104 @@ def test_a_picture_re_encoded_to_be_served_is_read_from_the_file_that_passed_the
         assert shared(ids["kept"]).status_code == 200
     finally:
         os.remove(private)
+
+
+def test_a_reference_picture_that_does_not_hold_its_format_is_not_sent(
+    server, tmp_path
+):
+    """A reference folder's ``.png`` that is no PNG: a link to a key outside
+    every refused folder, or a hard link to ``vault.db``, which the folder
+    check cannot tell from the folder's own file. Refused for the owner, a
+    READ token and a share link, and left out of the export; a genuine PNG
+    beside them is sent.
+    """
+    folder = tmp_path / "refs"
+    _write_png(str(folder / "plain.png"))
+    key = tmp_path / "ssl" / "key.pem"
+    key.parent.mkdir()
+    key.write_bytes(b"-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n")
+    try:
+        os.symlink(key, folder / "key.png")
+        os.link(os.path.join(server.vault.image_root, "vault.db"), folder / "vault.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks or hard links are not available here")
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = {
+        name: _add_picture(server, str(folder / f"{name}.png"), folder_id, "PNG")
+        for name in ("plain", "key", "vault")
+    }
+
+    owner = _owner(server)
+    reader = bearer_client(server, mint_read_token(owner, "read", watermark=False))
+    anonymous = TestClient(server.api)
+    served = {}
+    for name, pid in ids.items():
+        share = mint_read_token(
+            owner, "share", resource_type="picture", resource_id=pid, watermark=False
+        )
+        served[name] = (
+            owner.get(f"{API_PREFIX}/pictures/{pid}.png").status_code,
+            reader.get(f"{API_PREFIX}/pictures/{pid}.png").status_code,
+            anonymous.get(f"http://testserver/share/{share}.png").status_code,
+        )
+
+    assert served == {"plain": (200, 200, 200), "key": (404,) * 3, "vault": (404,) * 3}
+    assert _exported_members(owner, keep_generation_data="true") == [
+        (folder / "plain.png").read_bytes()
+    ]
+
+
+def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_path):
+    """A genuine file of each format a picture is imported as, stored as the
+    import stores it: an image under the name Pillow gives it, a reference
+    video with no format, so that its extension is what it is held to. Every
+    one is exported as it is."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    folder_id = _add_reference_folder(server, str(folder))
+    frame = Image.new("RGB", (16, 16), (200, 30, 30))
+    stored = []
+    for fmt, name, extra in [
+        ("PNG", "picture.png", {}),
+        ("JPEG", "picture.jpg", {}),
+        ("MPO", "pair.jpg", {"save_all": True, "append_images": [frame]}),
+        ("GIF", "picture.gif", {}),
+        ("WEBP", "picture.webp", {}),
+        ("BMP", "picture.bmp", {}),
+        ("TIFF", "picture.tif", {}),
+        ("HEIF", "picture.heic", {}),
+        ("AVIF", "picture.avif", {}),
+    ]:
+        frame.save(folder / name, format=fmt, **extra)
+        with Image.open(folder / name) as image:
+            stored.append(image.format)
+        _add_picture(server, str(folder / name), folder_id, stored[-1])
+    for name, codec in [
+        ("clip.mp4", "mp4v"),
+        ("clip.mov", "mp4v"),
+        ("clip.avi", "MJPG"),
+        ("clip.mkv", "MJPG"),
+        ("clip.webm", "VP80"),
+    ]:
+        writer = cv2.VideoWriter(
+            str(folder / name), cv2.VideoWriter_fourcc(*codec), 5, (16, 16)
+        )
+        for _ in range(3):
+            writer.write(np.zeros((16, 16, 3), np.uint8))
+        writer.release()
+        _add_picture(server, str(folder / name), folder_id)
+    assert sorted(stored) == [
+        "AVIF",
+        "BMP",
+        "GIF",
+        "HEIF",
+        "JPEG",
+        "MPO",
+        "PNG",
+        "TIFF",
+        "WEBP",
+    ]
+
+    members = _exported_members(_owner(server), keep_generation_data="true")
+
+    assert members == sorted(path.read_bytes() for path in folder.iterdir())

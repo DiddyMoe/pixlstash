@@ -669,8 +669,8 @@ def read_oldest_kept_by_pixel_sha(vault, pixel_shas: list[str]) -> dict[str, int
 
 def kept_picture_files(
     session: Session, picture_ids: list[int]
-) -> dict[int, tuple[str, Optional[str]]]:
-    """``{picture_id: (file_path, pixel_sha)}`` for the ones that are kept.
+) -> dict[int, tuple[str, Optional[str], Optional[str]]]:
+    """``{picture_id: (file_path, pixel_sha, format)}`` for the ones that are kept.
 
     What a run needs to hand a picture to ComfyUI, and what a pin is written
     from. A binned or unknown id is absent, so the caller can refuse it by
@@ -679,9 +679,9 @@ def kept_picture_files(
     if not picture_ids:
         return {}
     return {
-        picture_id: (file_path, pixel_sha)
-        for picture_id, file_path, pixel_sha in session.exec(
-            select(Picture.id, Picture.file_path, Picture.pixel_sha)
+        picture_id: (file_path, pixel_sha, fmt)
+        for picture_id, file_path, pixel_sha, fmt in session.exec(
+            select(Picture.id, Picture.file_path, Picture.pixel_sha, Picture.format)
             .where(
                 Picture.id.in_(
                     scope_id_subquery(
@@ -696,7 +696,7 @@ def kept_picture_files(
 
 def read_kept_picture_files(
     vault, picture_ids: list[int]
-) -> dict[int, tuple[str, Optional[str]]]:
+) -> dict[int, tuple[str, Optional[str], Optional[str]]]:
     """Each kept picture's file and content, in its own read task."""
     return vault.db.run_immediate_read_task(kept_picture_files, picture_ids)
 

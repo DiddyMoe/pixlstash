@@ -71,7 +71,7 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        sendable = picture_file_to_send(server, pic.file_path)
+        sendable = picture_file_to_send(server, pic.file_path, pic.format)
         if sendable is None:
             logger.error(
                 f"File path missing or does not exist for picture id={pic.id}, file_path={pic.file_path}"

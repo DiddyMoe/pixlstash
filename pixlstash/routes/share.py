@@ -75,7 +75,7 @@ def create_router(server) -> APIRouter:
         if fmt_lower != ext:
             return _not_found
 
-        sendable = picture_file_to_send(server, pic.file_path)
+        sendable = picture_file_to_send(server, pic.file_path, pic.format)
         if sendable is None:
             return _not_found
         file_path, file_stat = sendable

@@ -1015,7 +1015,7 @@ class ExportUtils:
 
         for idx, pic in enumerate(pics, start=1):
             sendable = (
-                picture_file_to_send(server, pic.file_path)
+                picture_file_to_send(server, pic.file_path, pic.format)
                 if getattr(pic, "file_path", None)
                 else None
             )
@@ -1231,7 +1231,7 @@ class ExportUtils:
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            sendable = picture_file_to_send(server, pic.file_path)
+            sendable = picture_file_to_send(server, pic.file_path, pic.format)
             if sendable is not None and (
                 clips or not VideoUtils.is_video_file(sendable[0])
             ):

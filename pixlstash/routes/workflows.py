@@ -5926,7 +5926,7 @@ def create_router(server) -> APIRouter:
         for entry in payload.inputs:
             pixel_sha = entry.pixel_sha
             if entry.mode == "fixed" and entry.picture_id is not None:
-                pixel_sha = (kept.get(entry.picture_id) or (None, None))[1]
+                pixel_sha = (kept.get(entry.picture_id) or (None, None, None))[1]
                 if not pixel_sha:
                     raise HTTPException(
                         status_code=400,
@@ -7115,7 +7115,7 @@ def create_router(server) -> APIRouter:
         files = read_kept_picture_files(server.vault, sorted(set(originals.values())))
         on_disk = {
             found_id
-            for found_id, (file_path, _sha) in files.items()
+            for found_id, (file_path, _sha, _format) in files.items()
             if os.path.isfile(
                 ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
                 or ""
@@ -7213,8 +7213,8 @@ def create_router(server) -> APIRouter:
                         "library, so it cannot fill a picture input."
                     ),
                 )
-            file_path, pixel_sha = kept[picture_id]
-            sendable = picture_file_to_send(server, file_path)
+            file_path, pixel_sha, stored_format = kept[picture_id]
+            sendable = picture_file_to_send(server, file_path, stored_format)
             if sendable is None:
                 logger.warning(
                     "Picture %s cannot fill a picture input: its file %r "

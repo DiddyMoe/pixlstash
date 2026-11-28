@@ -12487,7 +12487,7 @@ def _label_of(graph: dict, node_id: str) -> str:
 def _add_picture(server, tmp_path, name: str, pixel_sha: str | None = None) -> int:
     """A kept picture with a file on disk and, by default, its own content."""
     path = tmp_path / name
-    path.write_bytes(b"\x89PNG not really " + name.encode())
+    path.write_bytes(b"\x89PNG\r\n\x1a\n not really " + name.encode())
     pixel_sha = pixel_sha or _h(f"pixels-{name}")
 
     def write(session):
@@ -13377,7 +13377,7 @@ def test_a_picture_linked_into_pixlstash_data_cannot_fill_an_input(i2i):
     refused = _add_picture(i2i.server, i2i.tmp_path, "hub.png")
     linked = _add_picture(i2i.server, i2i.tmp_path, "linked.png")
     elsewhere = i2i.tmp_path / "elsewhere.png"
-    elsewhere.write_bytes(b"\x89PNG elsewhere")
+    elsewhere.write_bytes(b"\x89PNG\r\n\x1a\n elsewhere")
     for name, target in (("hub.png", hub_db), ("linked.png", elsewhere)):
         os.unlink(i2i.tmp_path / name)
         try:
@@ -13518,8 +13518,8 @@ def test_a_picture_swapped_after_its_check_is_not_uploaded(i2i, selection):
     kept = _real_picture(i2i.server, i2i.tmp_path, "kept.png")
     check = workflows_routes.picture_file_to_send
 
-    def checked_then_swapped(server, stored_path):
-        sendable = check(server, stored_path)
+    def checked_then_swapped(server, stored_path, stored_format):
+        sendable = check(server, stored_path, stored_format)
         if stored_path == str(i2i.tmp_path / "swapped.png"):
             os.unlink(stored_path)
             os.symlink(private, stored_path)
@@ -13554,6 +13554,27 @@ def test_a_picture_swapped_after_its_check_is_not_uploaded(i2i, selection):
         assert len(sent) == 1
     finally:
         os.remove(private)
+
+
+def test_a_picture_whose_file_is_not_a_picture_is_not_uploaded(i2i):
+    """A reference picture whose file is a link to a key beside it, in no
+    refused folder: nothing goes to ComfyUI. A real picture still goes up."""
+    key = i2i.tmp_path / "key.pem"
+    key.write_bytes(b"-----BEGIN PRIVATE KEY-----\n")
+    linked = _add_picture(i2i.server, i2i.tmp_path, "key.png")
+    os.unlink(i2i.tmp_path / "key.png")
+    os.symlink(key, i2i.tmp_path / "key.png")
+    real = _real_picture(i2i.server, i2i.tmp_path, "real.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"picture_ids": [linked], "target": RUN_WF}
+    )
+    assert r.status_code == 404, r.text
+    assert i2i.uploads == [] and i2i.submitted == []
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"picture_ids": [real], "target": RUN_WF}
+    )
+    assert r.status_code == 200, r.text
+    assert len(i2i.uploads) == 1
 
 
 def test_a_selection_is_refused_where_nothing_reads_the_mask(i2i):
