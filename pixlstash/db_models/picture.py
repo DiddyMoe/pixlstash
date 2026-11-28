@@ -1849,8 +1849,9 @@ class Picture(SQLModel, table=True):
         or ``"set"`` (in no set, faces ignored). ``None`` keeps both.
 
         When enforce_stack_assignment is enabled, any stack with at least one
-        assigned member (character face or set membership) is treated as assigned,
-        so all pictures in that stack are excluded from unassigned queries.
+        live assigned member (character face or set membership) is treated as
+        assigned, so all pictures in that stack are excluded from unassigned
+        queries.
 
         When assignment project scope is provided, assignment is evaluated only
         against characters/sets in that same project scope. Since issue #125 a
@@ -1909,6 +1910,8 @@ class Picture(SQLModel, table=True):
         if not enforce_stack_assignment:
             return conditions
 
+        # ``IS NOT 1``, not ``IS 0``: an indexable ``deleted`` term can tie with
+        # ``ix_picture_stack_id`` for these correlated lookups and win.
         stack_picture = aliased(cls)
         stack_assigned_face_query = (
             select(Face.id)
@@ -1916,6 +1919,7 @@ class Picture(SQLModel, table=True):
             .where(
                 stack_picture.stack_id.is_not(None),
                 stack_picture.stack_id == cls.stack_id,
+                stack_picture.deleted.is_not(True),
                 Face.character_id.is_not(None),
             )
         )
@@ -1937,6 +1941,7 @@ class Picture(SQLModel, table=True):
             .where(
                 stack_picture.stack_id.is_not(None),
                 stack_picture.stack_id == cls.stack_id,
+                stack_picture.deleted.is_not(True),
             )
         )
         if set_scope is not None:
