@@ -61,6 +61,8 @@ class PictureStatsParams:
     penalised_tag_set: set[str] | None
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
+    # The token's whole scope (None for the owner), for ``stack_state``.
+    stack_scope_ids: set[int] | None = None
     favourite_only: bool = False
     imported_since: datetime | None = None
     tag_state: str | None = None
@@ -140,6 +142,7 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
         tags_confidence_below_filter=params.confidence_below or None,
         face_filter=params.face_filter,
         stack_state=params.stack_state,
+        stack_scope_ids=params.stack_scope_ids,
         tag_state=params.tag_state,
         unprocessable_ids=params.unprocessable_ids,
         apply_deleted_filter=False,

@@ -502,6 +502,7 @@ def search_results(
             tags_filter=tags_filter or None,
             tags_rejected_filter=tags_rejected_filter or None,
             stack_state=stack_state,
+            stack_scope_ids=scope_allowed,
         )
 
         log_semantic_results("base", results)
@@ -542,6 +543,7 @@ def search_results(
             tags_filter=tags_filter or None,
             tags_rejected_filter=tags_rejected_filter or None,
             stack_state=stack_state,
+            stack_scope_ids=scope_allowed,
         )
         sorted_results = [(pic, score_map.get(pic.id, 0.0)) for pic in sorted_pics]
         log_semantic_results(f"sorted_{sort_mech.key.name}", sorted_results)

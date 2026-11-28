@@ -1350,5 +1350,6 @@ def register_routes(router, server):
             penalised_tag_set=penalised_tag_set,
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
+            stack_scope_ids=scope_allowed,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)

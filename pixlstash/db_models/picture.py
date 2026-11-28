@@ -787,6 +787,7 @@ class Picture(SQLModel, table=True):
         tags_filter: Optional[List[str]] = None,
         tags_rejected_filter: Optional[List[str]] = None,
         stack_state: Optional[str] = None,
+        stack_scope_ids: Optional[set[int]] = None,
     ) -> List["Picture"]:
         """
         Hybrid semantic search: combines fuzzy tag search (levenshtein SQL function) and embedding similarity (cosine_similarity SQL function).
@@ -964,6 +965,7 @@ class Picture(SQLModel, table=True):
             tags_filter=tags_filter,
             tags_rejected_filter=tags_rejected_filter,
             stack_state=stack_state,
+            stack_scope_ids=stack_scope_ids,
             only_deleted=only_deleted,
             include_deleted=include_deleted,
             include_unimported=include_unimported,
@@ -1203,6 +1205,7 @@ class Picture(SQLModel, table=True):
             tags_confidence_below_filter=tags_confidence_below_filter,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope_ids=stack_scope_ids,
             impossible_sources=impossible_sources,
             tag_state=tag_state,
             unprocessable_ids=unprocessable_ids,
@@ -1539,6 +1542,7 @@ class Picture(SQLModel, table=True):
             tags_confidence_below_filter=tags_confidence_below_filter,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope_ids=stack_scope_ids,
             impossible_sources=impossible_sources,
             tag_state=tag_state,
             unprocessable_ids=unprocessable_ids,

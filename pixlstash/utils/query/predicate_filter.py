@@ -474,6 +474,9 @@ class PredicateFilter(BaseModel):
     # it is the one value that leaves the ``picture`` table.  An unrecognised value
     # compiles to no predicate (same as ``face_filter``).
     stack_state: Optional[str] = None
+    # A share link's pictures (None for the owner): ``stacked`` / ``unstacked``
+    # count only these as a stack's members, as the link's badge does.
+    stack_scope_ids: Optional[frozenset[int]] = None
     # "Impossible tags" grid filters - live, computed from the picture's own tags/faces
     # (no precomputed queue). Recognised kinds: ``"no_face"`` (no detected face yet a
     # face-requiring tag) and ``"no_humans"`` (no face, tagged "no humans"/"scenery", yet
@@ -769,7 +772,7 @@ class PredicateFilter(BaseModel):
             # `db_models.picture` sits between this module and that one.
             from pixlstash.services.stack_membership import in_a_live_stack
 
-            live_stack = in_a_live_stack()
+            live_stack = in_a_live_stack(self.stack_scope_ids)
             preds.append(live_stack if self.stack_state == "stacked" else ~live_stack)
         elif self.stack_state == "unresolved":
             # A picture the duplicate detector grouped with others and nobody has

@@ -2555,6 +2555,88 @@ class TestResourceScopedReadTokenIsolation:
             rows = {row["id"]: row for row in r.json()}
             assert rows[env.pic_a]["stack_count"] == count, f"{who}: {rows}"
 
+    def test_a_link_s_stack_filter_counts_only_the_link_s_pictures(self, env):
+        """Under a link the Stacks filter counts the members the link can read,
+        as its badge does: ``pic_a``'s only other live member is outside the
+        link, so there ``pic_a`` is unstacked, on every reader of the filter.
+        """
+        pic_token = mint_read_token(
+            env.owner_client,
+            "single picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        r = env.owner_client.post(
+            f"{API}/stacks", json={"picture_ids": [env.pic_a, env.pic_b]}
+        )
+        assert r.status_code in {200, 201}, r.text
+        r = env.owner_client.post(
+            f"{API}/pictures/{env.pic_a}/tags", json={"tag": "zebra"}
+        )
+        assert r.status_code == 200, r.text
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref_char_id = r.json()["character"]["id"]
+
+        def echo_candidates(*_args, candidate_ids=None, **_kwargs):
+            return [
+                {"id": pid, "character_likeness": 0.0} for pid in candidate_ids or []
+            ]
+
+        link = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {pic_token}"}
+        search = {"query": "zebra", "threshold": 0.01}
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": str(ref_char_id),
+        }
+        # pic_a is in Set A, so it is unassigned by person only.
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+        for state, expected in (("stacked", set()), ("unstacked", {env.pic_a})):
+            for path, params in (
+                ("/pictures", {"fields": "grid"}),
+                ("/pictures", {"fields": "grid", **unassigned}),
+                ("/pictures", likeness),
+                ("/pictures/search", search),
+                ("/pictures/search", {**search, "sort": "DATE"}),
+            ):
+                with patch.object(
+                    listing_module,
+                    "find_pictures_by_character_likeness_sql",
+                    echo_candidates,
+                ):
+                    r = link.get(
+                        f"{API}{path}",
+                        params={**params, "stack_state": state},
+                        headers=hdr,
+                    )
+                assert r.status_code == 200, r.text
+                ids = {row["id"] for row in r.json()}
+                assert ids == expected, f"{state} {path} {params}: {ids}"
+            for branch in ({}, unassigned):
+                r = link.get(
+                    f"{API}/pictures/count",
+                    params={**branch, "stack_state": state},
+                    headers=hdr,
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["count"] == len(expected), f"{state} {branch}: {r.text}"
+            clear_stats_cache()
+            r = link.get(
+                f"{API}/pictures/stats", params={"stack_state": state}, headers=hdr
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["total"] == len(expected), f"{state} stats: {r.text}"
+        # The owner reads both members, so to the owner pic_a is stacked.
+        for state, expected in (("stacked", True), ("unstacked", False)):
+            r = env.owner_client.get(
+                f"{API}/pictures", params={"fields": "grid", "stack_state": state}
+            )
+            assert r.status_code == 200, r.text
+            assert (env.pic_a in {row["id"] for row in r.json()}) is expected, (
+                f"owner {state}: {r.text}"
+            )
+
     def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
         """Outside its grant a token gets one refusal, whether the picture is
         unstacked, stacked or missing, so the answer does not say which ids in
