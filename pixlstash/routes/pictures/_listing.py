@@ -1300,6 +1300,7 @@ def select_pictures_for_listing(
                 Picture.find_unassigned,
                 "picture_ids",
                 count_only=True,
+                stack_leaders_only=stack_leaders_only,
                 stack_scope_ids=scope_allowed_ids,
                 readable_set_ids=readable_set_ids,
                 readable_character_ids=readable_character_ids,
