@@ -719,7 +719,7 @@ def test_set_reads_widen_to_stacks_by_stack_id_and_leave_the_scrapheap_out(
         kept = sorted(ids[name] for name in ("one_a", "one_b", "two_a", "loose"))
         stacked_url = f"/picture_sets/{sets['Stacked']}"
         engine = server.vault.db._engine
-        marker = "FROM picture \nWHERE picture.stack_id IN (?"
+        marker = "FROM picture \nWHERE picture.stack_id IN ("
 
         with key_list_plan(engine, marker, "ix_picture_stack_id") as plans:
             resp = client.get(f"{stacked_url}?info=true")

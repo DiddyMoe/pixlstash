@@ -29,6 +29,7 @@ from pixlstash.services.face_clusters import reference_cluster_faces
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import in_json
 from pixlstash.pixl_logging import get_logger
 
@@ -397,7 +398,7 @@ def find_pictures_by_character_likeness(
         if candidate_ids is not None:
             if not candidate_ids:
                 return []
-            query = query.where(Face.picture_id.in_(candidate_ids))
+            query = query.where(in_json(Face.picture_id, candidate_ids))
         return session.exec(query).all()
 
     candidate_faces = server.vault.db.run_task(
@@ -453,7 +454,7 @@ def find_pictures_by_character_likeness(
             )
             rows = session.exec(
                 select(Picture.id)
-                .where(Picture.id.in_(picture_ids))
+                .where(in_json(Picture.id, picture_ids))
                 .where(~assigned_faces)
                 .where(~in_set)
                 .where(Picture.deleted.is_(False))
@@ -467,11 +468,14 @@ def find_pictures_by_character_likeness(
     if not selected_ids:
         return []
 
-    candidate_pics = server.vault.db.run_task(
-        Picture.find,
-        id=selected_ids,
-        select_fields=Picture.metadata_fields(),
-    )
+    def fetch_selected(session: Session):
+        return Picture.find(
+            session,
+            id=scope_id_subquery(session, selected_ids, name="_pixlstash_likeness_ids"),
+            select_fields=Picture.metadata_fields(),
+        )
+
+    candidate_pics = server.vault.db.run_task(fetch_selected)
     timing_after_fetch = time.perf_counter()
 
     logger.debug(
