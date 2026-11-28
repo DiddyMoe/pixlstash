@@ -996,7 +996,8 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                with open(path_str, "rb", opener=regular_file_opener) as handle:
+                    image = Image.open(handle).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

@@ -51,6 +51,8 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
 )
+from pixlstash.tagger_plugins.florence2 import Florence2Service
+from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
@@ -1609,3 +1611,37 @@ def test_a_picture_date_or_likeness_hash_is_not_read_from_a_named_pipe(
 
     hashed = [pid for pid in ids if "perceptual_hash" in updates.get(pid, {})]
     assert (hashed, freed, freed_video) == ([ids[0]], [], [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_picture_is_not_described_or_read_from_a_named_pipe(tmp_path):
+    """Florence-2 captions, detects objects in and reads the text of a picture
+    by its path, and JoyCaption describes one, in the background: a named pipe
+    put in for a picture is not opened by any of them, and the picture beside
+    it is still described."""
+    real = str(tmp_path / "real.png")
+    _write_png(real)
+    pipe = str(tmp_path / "piped.png")
+    florence = Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: f"{image.size}"
+    joycaption = JoyCaptionPlugin()
+    joycaption._service = SimpleNamespace(
+        generate_caption=lambda image, *_a: f"{image.size}"
+    )
+
+    with named_pipe(pipe) as freed:
+        captions = [florence.generate_caption(path) for path in (pipe, real)]
+        batches = [
+            florence.generate_captions_batch([pipe]),
+            florence.detect_objects([pipe]),
+            florence.read_text([pipe]),
+        ]
+        described = joycaption.generate_descriptions([pipe, real], {})
+
+    assert (captions, batches, described, freed) == (
+        [None, "(8, 8)"],
+        [{}, {}, {}],
+        {pipe: None, real: "(8, 8)"},
+        [],
+    )

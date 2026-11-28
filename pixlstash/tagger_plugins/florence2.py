@@ -18,6 +18,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
 from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -375,7 +376,8 @@ class Florence2Service:
                         logger.debug("Florence-2 caption (frame %d): %s", idx, caption)
                         break
             else:
-                image = Image.open(image_path).convert("RGB")
+                with open(image_path, "rb", opener=regular_file_opener) as handle:
+                    image = Image.open(handle).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
@@ -431,7 +433,8 @@ class Florence2Service:
                     )
                     return {}
                 try:
-                    image = Image.open(image_path).convert("RGB")
+                    with open(image_path, "rb", opener=regular_file_opener) as handle:
+                        image = Image.open(handle).convert("RGB")
                     image = _resize_to_max_dim(image, max_dim=640)
                     valid_items.append((image_path, image))
                 except Exception as image_error:
@@ -642,10 +645,13 @@ class Florence2Service:
                 valid_items = []
                 for image_path in image_paths:
                     try:
-                        image = Image.open(image_path)
-                        if exif_transpose:
-                            image = ImageUtils.apply_exif_orientation(image)
-                        image = image.convert("RGB")
+                        with open(
+                            image_path, "rb", opener=regular_file_opener
+                        ) as handle:
+                            image = Image.open(handle)
+                            if exif_transpose:
+                                image = ImageUtils.apply_exif_orientation(image)
+                            image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, image.size, fed))
                     except Exception as image_error:
