@@ -1054,6 +1054,50 @@ def test_detections_skip_a_picture_given_a_face_by_hand_since_its_batch_was_read
     assert bboxes == {drawn_id: [[10, 10, 40, 40]], other_id: [[5, 5, 25, 25]]}
 
 
+def test_detections_skip_a_picture_deleted_for_good_since_its_batch_was_read(
+    tmp_path,
+):
+    """A picture purged from the Scrapheap mid-batch takes no face, and the batch lands.
+
+    Its face would break the picture foreign key, and the failure rolls back
+    every picture's faces in the write.
+    """
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        purged = Picture(file_path="purged.jpg", deleted=True)
+        other = Picture(file_path="other.jpg")
+        session.add_all([purged, other])
+        session.commit()
+        purged_id, other_id = purged.id, other.id
+        session.delete(purged)
+        session.commit()
+
+    task = FaceExtractionTask(
+        database=_FakeDB(engine, str(tmp_path)),
+        engine=_make_engine("auraface"),
+        pictures=[],
+    )
+    task._flush_to_db(
+        [
+            Face(
+                picture_id=purged_id, frame_index=0, face_index=0, bbox=[12, 12, 38, 38]
+            ),
+            Face(picture_id=other_id, frame_index=0, face_index=0, bbox=[5, 5, 25, 25]),
+        ],
+        [],
+    )
+
+    with Session(engine) as session:
+        bboxes = {
+            pic_id: [
+                face.bbox
+                for face in session.exec(select(Face).where(Face.picture_id == pic_id))
+            ]
+            for pic_id in (purged_id, other_id)
+        }
+    assert bboxes == {purged_id: [], other_id: [[5, 5, 25, 25]]}
+
+
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #
