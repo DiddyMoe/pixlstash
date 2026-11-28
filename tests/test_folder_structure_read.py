@@ -398,6 +398,20 @@ def test_caption_patterns_are_grouped_by_suffix_and_sniffed_for_kind():
     assert rows["_caption.txt"]["sample"].startswith("A woman")
 
 
+def test_a_caption_linked_into_a_system_directory_is_not_sampled():
+    """A caption file is anyone's who can write the folder: one made a link to
+    a system file is not read for its excerpt, and a genuine caption still is."""
+    if not os.path.isfile("/etc/passwd"):
+        pytest.skip("no /etc/passwd on this platform")
+    with _tree({"": ["a.jpg", "b.jpg"]}) as root:
+        os.symlink("/etc/passwd", os.path.join(root, "a.txt"))
+        _write(root, "b_tags.txt", "cat, dog")
+        result = FolderStructureRead(root).run()
+
+    samples = {row["suffix"]: row["sample"] for row in result["captions"]}
+    assert samples == {"_tags.txt": "cat, dog"}
+
+
 def test_metadata_beside_a_picture_is_not_offered_as_a_caption():
     """A generator's JSON and an XMP sidecar are never captions, and a `.txt`
     holding JSON is metadata too: none of them may be pre-filled as tags."""

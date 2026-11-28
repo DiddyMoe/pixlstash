@@ -24,6 +24,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
+from pixlstash.utils.reference_folder_validator import (
+    validate_reference_folder_path,
+)
 
 logger = get_logger(__name__)
 
@@ -162,16 +165,21 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
 
     Returns ``(kind, excerpt)`` with *kind* ``"tags"`` or ``"description"``
     and *excerpt* the first line or so, whitespace collapsed. ``None`` when
-    the file is not a caption at all: not a regular file, unreadable, binary
-    (a NUL byte in the head), JSON or markup (a generator's metadata, an XMP
-    sidecar), or empty without a name that says what it is. An unambiguous
-    name (``_tags.txt``, ``.caption`` ...) decides before the content does, an
-    empty file included; a bare ``.txt`` is decided by `_looks_like_tags`.
+    the file is not a caption at all: not a regular file, a link into a
+    restricted system directory, unreadable, binary (a NUL byte in the head),
+    JSON or markup (a generator's metadata, an XMP sidecar), or empty without
+    a name that says what it is. An unambiguous name (``_tags.txt``,
+    ``.caption`` ...) decides before the content does, an empty file
+    included; a bare ``.txt`` is decided by `_looks_like_tags`.
     """
     name = os.path.basename(path)
     # Regular files only: opening a named pipe to read waits for a writer.
     if not os.path.isfile(path):
         logger.warning("Not reading caption file %s: it is not a regular file", path)
+        return None
+    refusal = validate_reference_folder_path(path)
+    if refusal:
+        logger.warning("Not reading caption file %s: %s", path, refusal)
         return None
     try:
         with open(path, "rb") as fh:
@@ -352,9 +360,14 @@ def read_caption_text(
     """The raw text of a caption file, or ``None`` when it could not be read.
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
-    caption from a read that failed. *opener* is `open`'s, for a caller that
-    must check the file it opens.
+    caption from a read that failed. ``None`` too, unread, when *path* leads
+    into a restricted system directory. *opener* is `open`'s, for a caller
+    that must check the file it opens.
     """
+    refusal = validate_reference_folder_path(path)
+    if refusal:
+        logger.warning("Not reading sidecar %s: %s", path, refusal)
+        return None
     try:
         with open(
             path, "r", encoding="utf-8-sig", errors="replace", opener=opener

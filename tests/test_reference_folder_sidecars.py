@@ -625,6 +625,37 @@ def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     assert pic.description_file.endswith("_description.txt")
 
 
+def test_scan_does_not_read_a_sidecar_linked_into_a_system_directory(server, tmp_path):
+    """A sidecar made a link to a system file is not read into a picture's
+    tags or description; a genuine sidecar beside it still is."""
+    if not os.path.isfile("/etc/passwd"):
+        pytest.skip("no /etc/passwd on this platform")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(
+        server,
+        folder_dir,
+        tags_suffix="_tags.txt",
+        description_suffix="_description.txt",
+    )
+    img = _make_image(folder_dir, "cat.png")
+    stem = os.path.splitext(img)[0]
+    _write(stem + "_tags.txt", "cat, whiskers")
+    os.symlink("/etc/passwd", stem + "_description.txt")
+
+    result = _run_scan(server, folder_id, folder_dir)
+    assert result["new_count"] == 1
+
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(Picture.reference_folder_id == folder_id)
+        ).first()
+    )
+    pic = _picture(server, pic_id)
+    assert (pic.description, pic.description_file) == (None, None)
+    assert _picture_tags(server, pic_id) == ["cat", "whiskers"]
+    assert pic.tags_file == stem + "_tags.txt"
+
+
 def test_scan_exports_missing_sidecars_when_sync_enabled(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
