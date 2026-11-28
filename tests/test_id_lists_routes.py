@@ -22,6 +22,7 @@ from pixlstash.db_models import (
     Face,
     Picture,
     PictureSet,
+    PictureProjectMember,
     PictureSetMember,
     Project,
     Tag,
@@ -169,6 +170,53 @@ def test_a_set_filter_past_the_ceiling_reads_every_set(env):
     assert sorted(pic["id"] for pic in r.json()) == pool_ids[:3]
 
 
+def test_a_listing_scoped_past_the_ceiling_reads_the_scope_whole(env):
+    """A set, or an ``id`` list, of OVER pictures narrows each listing branch.
+
+    The count and the page each read the scope, so each is asked; the page's
+    offset puts its rows past the ceiling while its length stays under it.
+    """
+    server, owner, pool_ids, set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+    scopes = {
+        "set": {"set_id": set_id},
+        "no person": {
+            "id": pool_ids,
+            "character_id": "UNASSIGNED",
+            "unassigned_by": "character",
+        },
+        "scrapheap": {"id": pool_ids, "only_deleted": "true"},
+    }
+    page = {"offset": OVER - 5, "limit": 10, "fields": "grid"}
+    with _sqlite_variable_ceiling(server):
+        answers = {
+            name: (
+                client.get(f"{API_PREFIX}/pictures/count", params=params),
+                client.get(f"{API_PREFIX}/pictures", params={**params, **page}),
+            )
+            for name, params in scopes.items()
+        }
+    statuses = {
+        name: (c.status_code, p.status_code) for name, (c, p) in answers.items()
+    }
+    assert statuses == dict.fromkeys(scopes, (200, 200))
+    listed = {
+        name: (
+            c.json()["count"],
+            len(p.json()),
+            {pic["id"] for pic in p.json()} <= set(pool_ids),
+        )
+        for name, (c, p) in answers.items()
+    }
+    assert listed == {
+        "set": (OVER, 5, True),
+        "no person": (OVER, 5, True),
+        "scrapheap": (0, 0, True),
+    }
+
+
 def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):
     """``GET /pictures/search?character_ids=..`` finds the last person's picture."""
     server, owner, pool_ids, _set_id, person_id = env
@@ -207,6 +255,57 @@ def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):
         )
     assert r.status_code == 200, r.text
     assert candidates == [[pool_ids[-1]]]
+
+
+def test_a_person_past_the_ceiling_is_narrowed_to_a_project_whole(env):
+    """A person on OVER pictures, half of them in a project, splits by project."""
+    server, owner, pool_ids, _set_id, _person_id = env
+    half = OVER // 2
+
+    def seed(session):
+        person = Character(name="idlist-everywhere")
+        project = Project(name="idlist-half")
+        session.add_all([person, project])
+        session.flush()
+        for pid in pool_ids:
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=3,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                )
+            )
+        for pid in pool_ids[:half]:
+            session.add(PictureProjectMember(project_id=project.id, picture_id=pid))
+        session.commit()
+        return int(person.id), int(project.id)
+
+    person_id, project_id = server.vault.db.run_task(seed)
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+    queries = [
+        (param, project)
+        for param in ("character_id", "character_ids")
+        for project in ("UNASSIGNED", project_id)
+    ]
+    with _sqlite_variable_ceiling(server):
+        answers = {
+            (param, project): client.get(
+                f"{API_PREFIX}/pictures",
+                params={param: person_id, "project_id": project, "fields": "grid"},
+            )
+            for param, project in queries
+        }
+    assert {key: r.status_code for key, r in answers.items()} == dict.fromkeys(
+        queries, 200
+    )
+    by_project = {"UNASSIGNED": pool_ids[half:], project_id: pool_ids[:half]}
+    assert {
+        key: sorted(pic["id"] for pic in r.json()) for key, r in answers.items()
+    } == {key: by_project[key[1]] for key in queries}
 
 
 def test_a_project_list_past_the_ceiling_is_checked_whole(env):

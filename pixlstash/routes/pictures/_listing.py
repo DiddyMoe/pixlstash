@@ -44,6 +44,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
     ONLY_MADE_BY,
@@ -78,6 +79,22 @@ def _picture_id(value) -> int | None:
         return parse_sqlite_int(value)
     except ValueError:
         return None
+
+
+def _find_in_id_scope(session, find, scope_key, **kwargs):
+    """Call *find* with the picture-id list under *scope_key* read from a temp table.
+
+    A set, person, project or share scope can list more pictures than SQLite
+    binds in one statement.
+    """
+    ids = kwargs.get(scope_key)
+    if isinstance(ids, list):
+        kwargs[scope_key] = scope_id_subquery(
+            session,
+            [pid for pid in map(_picture_id, ids) if pid is not None],
+            name="_pixlstash_listing_ids",
+        )
+    return find(session, **kwargs)
 
 
 class GridPicture(BaseModel):
@@ -1258,7 +1275,9 @@ def select_pictures_for_listing(
                 )
         if count_only:
             return server.vault.db.run_immediate_read_task(
+                _find_in_id_scope,
                 Picture.find_unassigned,
+                "picture_ids",
                 count_only=True,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
@@ -1303,7 +1322,9 @@ def select_pictures_for_listing(
                 ),
             )
         pics = server.vault.db.run_immediate_read_task(
+            _find_in_id_scope,
             Picture.find_unassigned,
+            "picture_ids",
             sort_mech=sort_mech,
             offset=offset,
             limit=effective_limit,
@@ -1353,7 +1374,9 @@ def select_pictures_for_listing(
     elif only_deleted:
         if count_only:
             return server.vault.db.run_immediate_read_task(
+                _find_in_id_scope,
                 Picture.find,
+                "id",
                 count_only=True,
                 only_deleted=True,
                 include_unimported=True,
@@ -1374,7 +1397,9 @@ def select_pictures_for_listing(
                 **query_params,
             )
         pics = server.vault.db.run_immediate_read_task(
+            _find_in_id_scope,
             Picture.find,
+            "id",
             sort_mech=sort_mech,
             offset=offset,
             limit=effective_limit,
@@ -1449,7 +1474,11 @@ def select_pictures_for_listing(
                     def _get_project_unassigned_ids(session, ids):
                         rows = session.exec(
                             select(Picture.id).where(
-                                Picture.id.in_(ids),
+                                Picture.id.in_(
+                                    scope_id_subquery(
+                                        session, ids, name="_pixlstash_listing_ids"
+                                    )
+                                ),
                                 project_unassigned_clause(Picture),
                             )
                         ).all()
@@ -1468,7 +1497,13 @@ def select_pictures_for_listing(
                         def _get_project_member_ids(session, ids, pid):
                             rows = session.exec(
                                 select(PictureProjectMember.picture_id).where(
-                                    PictureProjectMember.picture_id.in_(ids),
+                                    PictureProjectMember.picture_id.in_(
+                                        scope_id_subquery(
+                                            session,
+                                            ids,
+                                            name="_pixlstash_listing_ids",
+                                        )
+                                    ),
                                     PictureProjectMember.project_id == pid,
                                 )
                             ).all()
@@ -1545,7 +1580,11 @@ def select_pictures_for_listing(
                     def _get_project_unassigned_ids_multi(session, ids):
                         rows = session.exec(
                             select(Picture.id).where(
-                                Picture.id.in_(ids),
+                                Picture.id.in_(
+                                    scope_id_subquery(
+                                        session, ids, name="_pixlstash_listing_ids"
+                                    )
+                                ),
                                 project_unassigned_clause(Picture),
                             )
                         ).all()
@@ -1564,7 +1603,13 @@ def select_pictures_for_listing(
                         def _get_project_member_ids_multi(session, ids, pid):
                             rows = session.exec(
                                 select(PictureProjectMember.picture_id).where(
-                                    PictureProjectMember.picture_id.in_(ids),
+                                    PictureProjectMember.picture_id.in_(
+                                        scope_id_subquery(
+                                            session,
+                                            ids,
+                                            name="_pixlstash_listing_ids",
+                                        )
+                                    ),
                                     PictureProjectMember.project_id == pid,
                                 )
                             ).all()
@@ -1640,7 +1685,9 @@ def select_pictures_for_listing(
 
         if count_only:
             return server.vault.db.run_immediate_read_task(
+                _find_in_id_scope,
                 Picture.find,
+                "id",
                 count_only=True,
                 stack_leaders_only=stack_leaders_only,
                 format=format,
@@ -1659,7 +1706,9 @@ def select_pictures_for_listing(
                 **query_params,
             )
         pics = server.vault.db.run_immediate_read_task(
+            _find_in_id_scope,
             Picture.find,
+            "id",
             sort_mech=sort_mech,
             offset=offset,
             limit=effective_limit,

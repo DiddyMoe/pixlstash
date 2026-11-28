@@ -1235,8 +1235,10 @@ class Picture(SQLModel, table=True):
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
             leader_scope: list = []
-            if id_scope:
-                # An id filter (a picture set, a share token's scope, a split).
+            # An id filter (a picture set, a share token's scope, a split).
+            if isinstance(raw_id_scope, Select):
+                leader_scope.append(cls.id.in_(raw_id_scope))
+            elif id_scope:
                 leader_scope.append(cls.id.in_(id_scope))
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
