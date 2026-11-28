@@ -1578,6 +1578,96 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_seed, False)
 
+    def test_the_tag_filter_does_not_tell_a_token_which_tags_the_owner_hides(self, env):
+        """``apply_tag_filter`` under a token answers as if it were off.
+
+        pic_a carries a tag the owner hides, and GET /users/me/config refuses
+        every token, so whether the filter drops pic_a would read the owner's
+        hidden tags back one tag at a time. Both pictures are the person's and
+        in the project; the owner's own filter still drops pic_a.
+        """
+        hidden = "owner-hidden"
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            for pid in (env.pic_a, env.pic_b):
+                session.add(Face(picture_id=pid, character_id=person.id))
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+            return int(person.id)
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.character_id == person_id))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def answer(path, params, headers=None):
+            client = env.owner_client if headers is None else TestClient(env.server.api)
+            r = client.get(f"{API}{path}", params=params, headers=headers)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            if "image_count" in body:
+                return body["image_count"]
+            if isinstance(body, dict):
+                body = body["pictures"]
+            return {row["id"] for row in body}
+
+        person_id = env.server.vault.db.run_task(_seed)
+        config = f"{API}/users/me/config"
+        try:
+            r = env.owner_client.post(
+                f"{API}/pictures/{env.pic_a}/tags", json={"tag": hidden}
+            )
+            assert r.status_code == 200, r.text
+            r = env.owner_client.patch(config, json={"hidden_tags": [hidden]})
+            assert r.status_code == 200, r.text
+            tokens = {
+                "set": env.token_a,
+                "person": mint_read_token(
+                    env.owner_client,
+                    "person token",
+                    resource_type="character",
+                    resource_id=person_id,
+                ),
+                "project": mint_read_token(
+                    env.owner_client,
+                    "project token",
+                    resource_type="project",
+                    resource_id=env.project,
+                ),
+            }
+            views = {
+                "list": ("set", "/pictures", {env.pic_a}),
+                "set view": ("set", f"/picture_sets/{env.set_a}", {env.pic_a}),
+                "person summary": ("person", f"/characters/{person_id}/summary", 2),
+                "project summary": ("project", f"/projects/{env.project}/summary", 2),
+            }
+            on = {"apply_tag_filter": "true"}
+            for view, (who, path, expected) in views.items():
+                assert answer(path, on) != answer(path, {}), (
+                    f"the owner's {view} does not drop pic_a under the tag "
+                    "filter, so the token check below would prove nothing"
+                )
+                hdr = {"Authorization": f"Bearer {tokens[who]}"}
+                assert answer(path, {}, hdr) == expected, (
+                    f"the {who} token's {view} without the filter"
+                )
+                assert answer(path, on, hdr) == expected, (
+                    f"the tag filter under the {who} token's {view} drops pic_a, "
+                    f"so the token learns the owner hides {hidden!r}"
+                )
+        finally:
+            env.owner_client.patch(config, json={"hidden_tags": []})
+            env.server.vault.db.run_task(_unseed)
+
     def test_the_scrapheap_listing_stays_inside_the_token(self, env):
         """A share token's Scrapheap listing holds only its own binned pictures,
         on every listing surface, the deprecated alias and the likeness sort.

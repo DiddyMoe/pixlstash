@@ -118,6 +118,10 @@ def _face_cluster_ids(
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
     if request.query_params.get("apply_tag_filter", "").lower() != "true":
         return []
+    # The owner's hidden tags are withheld from every token (GET
+    # /users/me/config refuses one), so a token's view never applies them.
+    if getattr(request.state, "token_scope", None) is not None:
+        return []
     try:
         user = server.auth.get_user_for_request(request)
     except HTTPException:

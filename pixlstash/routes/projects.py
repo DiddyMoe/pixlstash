@@ -724,7 +724,12 @@ def create_router(server) -> APIRouter:
                 ) from exc
 
         hidden_tags = []
-        if request.query_params.get("apply_tag_filter", "").lower() == "true":
+        # The owner's hidden tags are withheld from every token (GET
+        # /users/me/config refuses one), so a token's view never applies them.
+        if (
+            scope is None
+            and request.query_params.get("apply_tag_filter", "").lower() == "true"
+        ):
             try:
                 user = server.auth.get_user_for_request(request)
             except HTTPException:
