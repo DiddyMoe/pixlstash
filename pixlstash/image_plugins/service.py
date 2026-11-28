@@ -260,7 +260,8 @@ def _import_output_images(
     """Import encoded outputs; return ``(new_ids, duplicate_ids, ordered_output_ids)``.
 
     An output matching a picture in the Scrapheap restores it, as an import of
-    the same bytes does, and counts as a duplicate.
+    the same bytes does, and counts as a duplicate. Outputs alike in one call
+    are one new picture, which each of them names in ``ordered_output_ids``.
 
     *on_output_failed* is called ``(index, exc)`` for an output that cannot be
     published; that output is left out, of ``ordered_output_ids`` too, and the
@@ -320,12 +321,15 @@ def _import_output_images(
             session.refresh(pic)
         return new_pictures
 
-    new_pictures = []
+    new_picture_map: dict[import_dedup_service.ContentFingerprint, Picture] = {}
     failed: set[int] = set()
     with import_dedup_service.PublishedPictures(
         server.vault.image_root, "Plugin output import"
     ) as published:
-        for orig_idx, (img_bytes, ext), (sha, _size, _full) in new_entries:
+        for orig_idx, (img_bytes, ext), fingerprint in new_entries:
+            if fingerprint in new_picture_map:
+                continue
+            sha, _size, _full = fingerprint
             out_dir = output_dirs[orig_idx] if output_dirs else None
             ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
             source_stem = source_file_names[orig_idx] if source_file_names else None
@@ -356,7 +360,8 @@ def _import_output_images(
                 on_output_failed(orig_idx, exc)
                 continue
             published.add(picture)
-            new_pictures.append(picture)
+            new_picture_map[fingerprint] = picture
+        new_pictures = list(new_picture_map.values())
         if new_pictures:
             new_pictures = server.vault.db.run_task(persist, published)
 
@@ -383,11 +388,11 @@ def _import_output_images(
         if (match := existing_map.get(fingerprint)) is not None
     ]
 
-    published_entries = [entry for entry in new_entries if entry[0] not in failed]
-    new_map: dict[import_dedup_service.ContentFingerprint, int] = {}
-    for (_orig_idx, _entry, fingerprint), pic in zip(published_entries, new_pictures):
-        if pic.id is not None:
-            new_map[fingerprint] = pic.id
+    new_map = {
+        fingerprint: pic.id
+        for fingerprint, pic in new_picture_map.items()
+        if pic.id is not None
+    }
 
     ordered_output_ids: list[int] = []
     for index, fingerprint in enumerate(fingerprints):

@@ -541,6 +541,63 @@ def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
             assert output_ids == [new_ids[0], first_ids[0]]
 
 
+def test_identical_outputs_of_one_run_add_one_picture():
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    same = _make_png_bytes((20, 120, 220))
+
+    class SameForEvery(ImagePlugin):
+        name = "test-same-for-every"
+        display_name = "test-same-for-every"
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            return [(same, ".png")] * len(images)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_sources(session: Session) -> list[int]:
+                pics = [
+                    ImageUtils.create_picture_from_bytes(
+                        image_root_path=server.vault.image_root,
+                        image_bytes=_make_png_bytes(color),
+                    )
+                    for color in ((1, 2, 3), (4, 5, 6))
+                ]
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            source_ids = server.vault.db.run_task(add_sources)
+
+            result = apply_plugin_to_pictures(
+                server, SameForEvery(), source_ids, {}, stack=False
+            )
+
+            (created,) = result["created_picture_ids"]
+            # One id per output still, and the new picture was not in the
+            # library before the run, so it is no duplicate.
+            assert result["output_picture_ids"] == [created, created]
+            assert result["duplicate_picture_ids"] == []
+            rows = server.vault.db.run_task(
+                lambda session: session.exec(select(Picture.id)).all()
+            )
+            assert sorted(rows) == sorted([*source_ids, created])
+
+
 def test_a_plugin_run_imports_its_good_outputs_past_one_that_cannot_be():
     from pixlstash.db_models import Picture
     from pixlstash.image_plugins.base import ImagePlugin
