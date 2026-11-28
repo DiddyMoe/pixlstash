@@ -36,7 +36,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Face, Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap, registry
@@ -61,7 +61,7 @@ from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_path,
 )
-from tests.utils import API_PREFIX, bearer_client, mint_read_token
+from tests.utils import API_PREFIX, bearer_client, mint_read_token, named_pipe
 
 
 @pytest.fixture(scope="module")
@@ -1357,3 +1357,54 @@ def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_
     members = _exported_members(_owner(server), keep_generation_data="true")
 
     assert members == sorted(path.read_bytes() for path in folder.iterdir())
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_thumbnail_is_not_built_from_a_named_pipe_put_in_for_a_reference_picture(
+    server, tmp_path
+):
+    """Opening a named pipe to read waits for a writer, so whoever can write
+    the reference folder would hold a thumbnail worker for as long as they
+    liked, from any view of the picture. The build refuses it unread; the
+    picture it replaced had its thumbnail built."""
+    folder = tmp_path / "refs"
+    path = folder / "pic.png"
+    _write_png(str(path))
+    pid = _add_picture(server, str(path), _add_reference_folder(server, str(folder)))
+    owner = _owner(server)
+    url = f"{API_PREFIX}/pictures/thumbnails/{pid}.webp"
+    assert owner.get(url).status_code == 200
+
+    path.unlink()
+    with named_pipe(str(path)) as freed:
+        # Newer than the thumbnail, so the thumbnail is stale and is rebuilt.
+        later = time.time() + 30
+        os.utime(path, (later, later))
+        reader = bearer_client(server, mint_read_token(owner, "read", watermark=False))
+        status = reader.get(url).status_code
+
+    assert (status, freed) == (404, [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_person_thumbnail_is_not_cropped_from_a_named_pipe(server, tmp_path):
+    """The same wait, on the route that crops a person's thumbnail from the
+    picture holding their face."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    path = folder / "face.png"
+    pid = _add_picture(server, str(path), _add_reference_folder(server, str(folder)))
+    owner = _owner(server)
+    person = owner.post(f"{API_PREFIX}/characters", json={"name": "Pipe"})
+    char_id = person.json()["character"]["id"]
+
+    def add_face(session):
+        session.add(Face(picture_id=pid, character_id=char_id, bbox=[0, 0, 8, 8]))
+        session.commit()
+
+    server.vault.db.run_task(add_face)
+
+    with named_pipe(str(path)) as freed:
+        status = owner.get(f"{API_PREFIX}/characters/{char_id}/thumbnail").status_code
+
+    assert (status, freed) == (404, [])

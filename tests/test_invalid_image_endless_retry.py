@@ -59,6 +59,7 @@ from pixlstash.utils.image_processing import media_load
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -629,6 +630,38 @@ def test_a_thumbnail_source_without_read_permission_is_held_until_it_reads(tmp_p
         task = MissingThumbnailFinder(vault.db).find_task()
         assert task is not None and task.params["picture_ids"] == [pic_id]
         assert task._run_task() == {"changed_count": 1}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["pic.png", "anim.gif", "clip.mp4"])
+def test_a_named_pipe_holds_up_no_thumbnail_build_and_is_held(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and anyone who can
+    write a reference folder can put one at a picture's name. The build, the
+    decode that would mark it and the read probe each refuse it unread; it
+    fails every sweep the same way, so it is held."""
+    path = str(tmp_path / name)
+
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        _thumbnail_attempt(vault, pic_id, path)
+        held = MissingThumbnailFinder(vault.db).find_task() is None
+
+    assert (freed, held) == ([], True)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_holds_up_no_quality_task(tmp_path):
+    """The quality task waits for its preload with no time limit, so a pipe
+    read there would hold a task runner worker until a writer came."""
+    path = str(tmp_path / "pic.png")
+
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic = _MetadatalessPic(_seed_picture(vault, path), path)
+        task = QualityTask(database=vault.db, pictures=[pic])
+        task.on_queued()
+        task._run_task()
+
+    assert freed == []
 
 
 def test_a_picture_on_an_unmounted_drive_is_held_until_the_drive_is_back(tmp_path):

@@ -89,7 +89,7 @@ from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     visible_project_ids,
 )
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import regular_file_opener, resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
@@ -1655,18 +1655,19 @@ def create_router(server) -> APIRouter:
                     status_code=404, detail="Failed to crop face thumbnail"
                 )
             try:
-                if VideoUtils.is_video_file(picture_path):
-                    frame_bgr = VideoUtils.read_first_video_frame_bgr(picture_path)
-                    if frame_bgr is None:
-                        raise ValueError("Could not read first frame from video")
-                    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    image = Image.fromarray(frame_rgb)
-                else:
-                    raw = Image.open(picture_path)
-                    raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    image = raw.convert(
-                        "RGB"
-                    ).copy()  # detach from any HEIF CtxImage context
+                with open(picture_path, "rb", opener=regular_file_opener) as handle:
+                    if VideoUtils.is_video_file(picture_path):
+                        frame_bgr = VideoUtils.read_first_video_frame_bgr(handle)
+                        if frame_bgr is None:
+                            raise ValueError("Could not read first frame from video")
+                        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        image = Image.fromarray(frame_rgb)
+                    else:
+                        raw = Image.open(handle)
+                        raw.load()  # force HEIF/lazy decoders to materialise before conversion
+                        image = raw.convert(
+                            "RGB"
+                        ).copy()  # detach from any HEIF CtxImage context
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

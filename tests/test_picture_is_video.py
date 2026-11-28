@@ -216,7 +216,7 @@ def _install_recording_capture(
     log = {"opens": 0, "releases": 0, "reads": 0, "seeks": []}
 
     class _RecordingCapture:
-        def __init__(self, _path):
+        def __init__(self, _source, *_args):
             log["opens"] += 1
             self._pos = 0
 
@@ -252,60 +252,88 @@ def _install_recording_capture(
     return log
 
 
+def _read_first_bgr(path):
+    with open(path, "rb") as handle:
+        return VideoUtils.read_first_video_frame_bgr(handle)
+
+
 _FRAME_READERS = {
     "representative": lambda path: VideoUtils.extract_representative_video_frames(
         path, count=3
     ),
     "indices": lambda path: VideoUtils.extract_video_frames(path, [0, 1]),
-    "first_bgr": VideoUtils.read_first_video_frame_bgr,
+    "first_bgr": _read_first_bgr,
 }
+
+
+@pytest.fixture
+def clip(tmp_path):
+    """A file for the capture double to stand in for; its bytes are not read."""
+    path = tmp_path / "test-clip.mp4"
+    path.write_bytes(b"not read")
+    return str(path)
 
 
 class TestVideoFrameSampler:
     """The video frame helpers every stage samples a clip through."""
 
-    def test_an_unknown_frame_count_still_reads_frame_zero(self, monkeypatch):
+    def test_an_unknown_frame_count_still_reads_frame_zero(self, monkeypatch, clip):
         """A backend reporting 0 frames gets one sequential read, not none."""
         log = _install_recording_capture(monkeypatch, frame_count=0)
 
-        frames = VideoUtils.extract_representative_video_frames(
-            "/home/me/clips/test-clip.webm", count=3
-        )
+        frames = VideoUtils.extract_representative_video_frames(clip, count=3)
 
         assert [f.getpixel((0, 0)) for f in frames] == [(0, 0, 0)]
         assert log == {"opens": 1, "releases": 1, "reads": 1, "seeks": []}
 
-    def test_a_known_frame_count_reads_evenly_spaced_frames(self, monkeypatch):
+    def test_a_known_frame_count_reads_evenly_spaced_frames(self, monkeypatch, clip):
         log = _install_recording_capture(monkeypatch, frame_count=10)
 
-        frames = VideoUtils.extract_representative_video_frames(
-            "/home/me/clips/test-clip.mp4", count=3
-        )
+        frames = VideoUtils.extract_representative_video_frames(clip, count=3)
 
         assert [f.getpixel((0, 0))[0] for f in frames] == [0, 4, 9]
         assert log["seeks"] == [0, 4, 9]
         assert (log["opens"], log["releases"]) == (1, 1)
 
     @pytest.mark.parametrize("reader", sorted(_FRAME_READERS))
-    def test_a_failing_read_still_releases_the_capture(self, monkeypatch, reader):
+    def test_a_failing_read_still_releases_the_capture(self, monkeypatch, reader, clip):
         log = _install_recording_capture(monkeypatch, frame_count=10, read_raises=True)
 
         with pytest.raises(cv2.error):
-            _FRAME_READERS[reader]("/home/me/clips/test-clip.mp4")
+            _FRAME_READERS[reader](clip)
 
         assert (log["opens"], log["releases"]) == (1, 1)
 
     @pytest.mark.parametrize("reader", sorted(_FRAME_READERS))
-    def test_a_capture_that_did_not_open_is_released_unread(self, monkeypatch, reader):
+    def test_a_capture_that_did_not_open_is_released_unread(
+        self, monkeypatch, reader, clip
+    ):
         log = _install_recording_capture(monkeypatch, frame_count=10, opened=False)
 
-        result = _FRAME_READERS[reader]("/home/me/clips/test-clip.mp4")
+        result = _FRAME_READERS[reader](clip)
 
         if reader == "first_bgr":
             assert result is None
         else:
             assert result == []
         assert log == {"opens": 1, "releases": 1, "reads": 0, "seeks": []}
+
+    def test_a_real_clip_is_read_from_the_file_each_loader_opened(self, tmp_path):
+        path = str(tmp_path / "clip.mp4")
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 5, (32, 24))
+        for shade in (0, 128, 255):
+            writer.write(np.full((24, 32, 3), shade, np.uint8))
+        writer.release()
+
+        assert ImageUtils.load_image_or_video(path).shape == (24, 32, 3)
+        assert ImageUtils.load_image_reduced(path, 16).shape == (12, 16, 3)
+        assert ImageUtils.load_metadata(path) == (24, 32, 3)
+        frames = VideoUtils.extract_representative_video_frames(path, count=3)
+        assert [round(frame.getpixel((16, 12))[0] / 128) for frame in frames] == [
+            0,
+            1,
+            2,
+        ]
 
 
 # ---------------------------------------------------------------------------

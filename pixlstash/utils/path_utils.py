@@ -1,8 +1,10 @@
 """Path safety utilities for server-side file I/O."""
 
+import errno
 import ntpath
 import os
 import re
+import stat
 from collections.abc import Callable
 
 # Whether this platform's paths compare without case, by the rule
@@ -188,6 +190,24 @@ def path_is_within(path: str, base: str) -> bool:
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
         return False
+
+
+def regular_file_opener(path: str, flags: int) -> int:
+    """An ``opener`` for :func:`open` that opens only a regular file.
+
+    The open does not block, so a named pipe opens without waiting for a
+    writer and is refused, as a device or a directory is, with an ``OSError``
+    before any byte is read.
+    """
+    # Windows has no O_NONBLOCK, and no named pipe at a file path.
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def checked_opener(checked: os.stat_result) -> Callable[[str, int], int]:

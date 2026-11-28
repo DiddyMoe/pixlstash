@@ -5,12 +5,13 @@ import json
 import os
 import struct
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import BinaryIO, List, Optional
 
 import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import regular_file_opener
 
 logger = get_logger(__name__)
 
@@ -266,7 +267,10 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
-            with Image.open(file_path) as img:
+            with (
+                open(file_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
                 return bool(getattr(img, "is_animated", False))
@@ -369,9 +373,15 @@ class VideoUtils:
             return None
 
     @staticmethod
-    def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
-        """Read the first frame of a video file and return it as a BGR numpy array."""
-        cap = cv2.VideoCapture(file_path)
+    def _capture(handle: BinaryIO):
+        """A ``cv2.VideoCapture`` reading the open binary file *handle*."""
+        # A stream needs the backend named: CAP_ANY refuses one.
+        return cv2.VideoCapture(handle, cv2.CAP_FFMPEG, [])
+
+    @staticmethod
+    def read_first_video_frame_bgr(handle: BinaryIO) -> Optional[np.ndarray]:
+        """Read the first frame of a video from an open binary file, as BGR."""
+        cap = VideoUtils._capture(handle)
         try:
             if not cap.isOpened():
                 return None
@@ -445,8 +455,9 @@ class VideoUtils:
         """
         Extract ``count`` evenly spaced frames from a video (e.g. start, middle, end).
 
-        The file is opened once. When the backend reports no frame count, the
-        first frame is read sequentially instead.
+        The file is opened once, and only when it is a regular file. When the
+        backend reports no frame count, the first frame is read sequentially
+        instead.
 
         Args:
             file_path: Path to video file.
@@ -455,18 +466,24 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects; empty when the file cannot be opened.
         """
-        cap = cv2.VideoCapture(file_path)
         try:
-            if not cap.isOpened():
-                return []
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if total_frames <= 0:
-                return VideoUtils._read_first_frame(cap)
-            if count == 1:
-                indices = [0]
-            else:
-                step = (total_frames - 1) / (count - 1)
-                indices = sorted(set(int(i * step) for i in range(count)))
-            return VideoUtils._read_indices(cap, indices)
-        finally:
-            cap.release()
+            handle = open(file_path, "rb", opener=regular_file_opener)
+        except OSError as exc:
+            logger.debug("Could not open video %s: %s", file_path, exc)
+            return []
+        with handle:
+            cap = VideoUtils._capture(handle)
+            try:
+                if not cap.isOpened():
+                    return []
+                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if total_frames <= 0:
+                    return VideoUtils._read_first_frame(cap)
+                if count == 1:
+                    indices = [0]
+                else:
+                    step = (total_frames - 1) / (count - 1)
+                    indices = sorted(set(int(i * step) for i in range(count)))
+                return VideoUtils._read_indices(cap, indices)
+            finally:
+                cap.release()

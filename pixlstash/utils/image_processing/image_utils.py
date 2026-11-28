@@ -32,6 +32,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import regular_file_opener
 
 logger = get_logger(__name__)
 
@@ -525,7 +526,8 @@ class ImageUtils:
         if not file_path or not os.path.exists(file_path):
             return None
         if VideoUtils.is_video_file(file_path):
-            return VideoUtils.read_first_video_frame_bgr(file_path)
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
+                return VideoUtils.read_first_video_frame_bgr(handle)
 
         img = cv2.imread(file_path)
         if img is not None:
@@ -704,46 +706,55 @@ class ImageUtils:
         """
         Efficiently return ``(height, width, channels)`` for an image or video without
         loading full pixel data. An image's size is its stored size, before any EXIF turn.
+        The file is opened once, and only when it is a regular file.
         """
+        frame = None
         try:
-            with Image.open(file_path) as img:
-                w, h = ImageUtils.stored_size(img)
-                mode = img.mode
-                if mode == "RGB":
-                    c = 3
-                elif mode == "L":
-                    c = 1
-                else:
-                    c = len(img.getbands())
-                return (h, w, c)
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
+                try:
+                    with Image.open(handle) as img:
+                        w, h = ImageUtils.stored_size(img)
+                        mode = img.mode
+                        if mode == "RGB":
+                            c = 3
+                        elif mode == "L":
+                            c = 1
+                        else:
+                            c = len(img.getbands())
+                        return (h, w, c)
+                except Exception as exc:
+                    logger.debug(
+                        "PIL failed to read metadata for %s: %s", file_path, exc
+                    )
+                handle.seek(0)
+                frame = VideoUtils.read_first_video_frame_bgr(handle)
         except Exception as exc:
-            logger.debug("PIL failed to read metadata for %s: %s", file_path, exc)
-        try:
-            cap = cv2.VideoCapture(file_path)
-            ret, frame = cap.read()
-            cap.release()
-            if ret and frame is not None:
-                h, w = frame.shape[:2]
-                c = frame.shape[2] if len(frame.shape) > 2 else 1
-                return (h, w, c)
-        except Exception as exc:
-            logger.debug("cv2 failed to read metadata for %s: %s", file_path, exc)
+            logger.debug("Could not read metadata for %s: %s", file_path, exc)
+        if frame is not None:
+            h, w = frame.shape[:2]
+            c = frame.shape[2] if len(frame.shape) > 2 else 1
+            return (h, w, c)
         logger.error(f"Failed to read metadata for {file_path}")
         return None
 
     @staticmethod
     def load_image_or_video(file_path):
-        """Load an image or video (first frame) and return an RGB numpy array."""
+        """Load an image or video (first frame) and return an RGB numpy array.
+
+        The file is opened once, and only when it is a regular file.
+        """
         try:
-            try:
-                with Image.open(file_path) as img:
-                    img = ImageUtils.apply_exif_orientation(img)
-                    return np.array(img.convert("RGB"))
-            except Exception as exc:
-                logger.debug(
-                    "PIL failed to load image %s; trying video: %s", file_path, exc
-                )
-            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
+                try:
+                    with Image.open(handle) as img:
+                        img = ImageUtils.apply_exif_orientation(img)
+                        return np.array(img.convert("RGB"))
+                except Exception as exc:
+                    logger.debug(
+                        "PIL failed to load image %s; trying video: %s", file_path, exc
+                    )
+                handle.seek(0)
+                frame = VideoUtils.read_first_video_frame_bgr(handle)
             if frame is not None:
                 return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             raise ValueError("Could not read image or first frame from video.")
@@ -762,27 +773,30 @@ class ImageUtils:
         WebP, and other formats ``draft()`` is a no-op and a normal decode +
         cv2 resize is performed instead.
 
-        The returned array has its longest side <= ``max_side``.
+        The returned array has its longest side <= ``max_side``. The file is
+        opened once, and only when it is a regular file.
         """
         try:
             arr = None
-            try:
-                with Image.open(file_path) as img:
-                    # Must be called before load()/convert(); no-op for non-JPEG.
-                    img.draft("RGB", (max_side, max_side))
-                    img = ImageUtils.apply_exif_orientation(img)
-                    arr = np.array(img.convert("RGB"))
-            except Exception as exc:
-                logger.debug(
-                    "PIL failed to load image %s for reduced load; trying video: %s",
-                    file_path,
-                    exc,
-                )
-            if arr is None:
-                frame = VideoUtils.read_first_video_frame_bgr(file_path)
-                if frame is None:
-                    return None
-                arr = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
+                try:
+                    with Image.open(handle) as img:
+                        # Must be called before load()/convert(); no-op for non-JPEG.
+                        img.draft("RGB", (max_side, max_side))
+                        img = ImageUtils.apply_exif_orientation(img)
+                        arr = np.array(img.convert("RGB"))
+                except Exception as exc:
+                    logger.debug(
+                        "PIL failed to load image %s for reduced load; trying video: %s",
+                        file_path,
+                        exc,
+                    )
+                if arr is None:
+                    handle.seek(0)
+                    frame = VideoUtils.read_first_video_frame_bgr(handle)
+                    if frame is None:
+                        return None
+                    arr = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h, w = arr.shape[:2]
             if max(h, w) > max_side:
                 scale = max_side / float(max(h, w))
@@ -1511,10 +1525,14 @@ class ImageUtils:
         For HEIF, PNG, WebP the image is decoded at full resolution and then
         resized with ``cv2.INTER_AREA``.
 
-        Returns ``(None, 1.0)`` on failure.
+        Returns ``(None, 1.0)`` on failure. The file is read only when it is a
+        regular file.
         """
         try:
-            with Image.open(file_path) as img:
+            with (
+                open(file_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 # The full-size long edge, from the header (no pixel decode). A
                 # turn keeps the long edge, so this holds whether ``img.size``
                 # reads as stored or, for a TIFF, already turned.

@@ -24,6 +24,7 @@ from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from tests.utils import named_pipe
 
 
 logger = get_logger(__name__)
@@ -315,6 +316,19 @@ def test_video_preload_picks_the_frames_the_batch_loop_seeked():
                     name,
                     index,
                 )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_holds_up_no_face_preload(tmp_path):
+    """A still swapped for a named pipe is refused by the loader, not waited on."""
+    with named_pipe(str(tmp_path / "pic.jpg")) as freed:
+        task = FaceExtractionTask(
+            SimpleNamespace(image_root=str(tmp_path)),
+            None,
+            [SimpleNamespace(id=1, file_path="pic.jpg")],
+        )
+        task._preload_images()
+    assert freed == []
 
 
 def test_video_face_rows_identical_with_and_without_preload():

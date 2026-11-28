@@ -34,6 +34,7 @@ import cv2
 from PIL import Image
 
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import regular_file_opener
 
 
 class LoadFailure(str, Enum):
@@ -94,10 +95,10 @@ def file_read_error(file_path: str) -> OSError | None:
     The last check before calling a file undecodable, for decoders that do not
     say why they failed: ``extract_representative_video_frames`` returns ``[]``
     whenever ``cv2.VideoCapture`` cannot open the file, which includes running
-    out of file descriptors.
+    out of file descriptors. Anything but a regular file is an error.
     """
     try:
-        with open(file_path, "rb") as handle:
+        with open(file_path, "rb", opener=regular_file_opener) as handle:
             handle.read(1)
     except OSError as exc:
         return exc
@@ -144,7 +145,10 @@ def load_pil_classified(file_path: str, *, multiframe_count: int) -> LoadResult:
                 )
             ]
         else:
-            with Image.open(file_path) as img:
+            with (
+                open(file_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 frames = [img.convert("RGB")]
     except Exception as exc:
         return _classify(file_path, exc)
