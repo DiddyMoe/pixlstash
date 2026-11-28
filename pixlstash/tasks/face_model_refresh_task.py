@@ -46,6 +46,7 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.face import Face
+from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
@@ -422,6 +423,16 @@ class FaceModelRefreshTask(BaseTask):
         # stale-pack finder would re-select the same rows and re-run full GPU
         # detection on them. Blocking on .result() keeps the claim alive until
         # the commit lands.
+        def refresh_as_read(session, picture_id, read_path, new_faces):
+            # Since the batch was read the picture may have been purged and an
+            # import given its id to another file: None leaves that one alone.
+            picture = session.get(Picture, picture_id)
+            if picture is None or picture.file_path != read_path:
+                return None
+            return self._refresh_picture_faces(
+                session, picture_id, new_faces, model_pack, self._redetect
+            )
+
         pending: list[tuple[int, object]] = []
         for pic in self._pictures:
             if pic.id is None:
@@ -433,11 +444,10 @@ class FaceModelRefreshTask(BaseTask):
                 continue
             new_faces = new_faces_by_picture[pic.id]
             future = self._db.submit_task(
-                self._refresh_picture_faces,
+                refresh_as_read,
                 pic.id,
+                pic.file_path,
                 new_faces,
-                model_pack,
-                self._redetect,
                 priority=DBPriority.HIGH,
             )
             pending.append((pic.id, future))
@@ -451,7 +461,7 @@ class FaceModelRefreshTask(BaseTask):
         new_faces = 0
         for picture_id, future in pending:
             try:
-                new_faces += future.result() or 0
+                added = future.result()
             except Exception as exc:
                 logger.error(
                     "FaceModelRefreshTask: in-place refresh did not commit for "
@@ -462,6 +472,9 @@ class FaceModelRefreshTask(BaseTask):
                     exc_info=True,
                 )
                 continue
+            if added is None:
+                continue
+            new_faces += added
             changed_ids.append(picture_id)
 
         # `new_faces` counts faces that match no stored one: zero is the cue

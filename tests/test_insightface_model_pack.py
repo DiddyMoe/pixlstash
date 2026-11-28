@@ -1158,6 +1158,78 @@ def test_detections_skip_a_purged_picture_s_id_taken_by_an_import(tmp_path):
     assert widths == {purged_id: None, other_id: 7}
 
 
+def test_refresh_leaves_a_purged_picture_s_id_taken_by_an_import_alone(
+    tmp_path, monkeypatch
+):
+    """The picture a refresh batch read is purged while it detects and an
+    import takes its id: the newcomer's named face is not removed as no
+    longer detected, and the rest of the batch is refreshed."""
+    engine = _make_sqlite(tmp_path)
+    kept_id = _seed_stale_picture(engine, "kept.jpg")
+    purged_id = _seed_stale_picture(engine, "purged.jpg")
+    with Session(engine) as session:
+        alice = Character(name="Alice")
+        session.add(alice)
+        session.commit()
+        alice_id = alice.id
+
+    def detect_while_purged(pictures):
+        with Session(engine) as session:
+            for face in session.exec(select(Face).where(Face.picture_id == purged_id)):
+                session.delete(face)
+            session.delete(session.get(Picture, purged_id))
+            session.commit()
+            newcomer = Picture(file_path="newcomer.jpg")
+            session.add(newcomer)
+            session.commit()
+            assert newcomer.id == purged_id
+            session.add(
+                Face(
+                    picture_id=purged_id,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[3, 3, 30, 30],
+                    features=_unit(1),
+                    model_pack="auraface",
+                    character_id=alice_id,
+                )
+            )
+            session.commit()
+        return {
+            kept_id: [_detected(kept_id, [10, 10, 30, 30], _unit(2))],
+            purged_id: [],
+        }
+
+    db = _AsyncFakeDB(engine, str(tmp_path), commit_delay_s=0.0)
+    task = FaceModelRefreshTask(
+        database=db,
+        engine=_make_engine("auraface"),
+        pictures=[
+            types.SimpleNamespace(id=kept_id, file_path="kept.jpg"),
+            types.SimpleNamespace(id=purged_id, file_path="purged.jpg"),
+        ],
+    )
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+    monkeypatch.setattr(task, "_detect_batch", detect_while_purged)
+    try:
+        result = task._run_task()
+    finally:
+        db.shutdown()
+
+    faces = {
+        pic_id: [
+            (face.face_index, face.bbox, face.character_id, face.model_pack)
+            for face in _faces(engine, pic_id)
+        ]
+        for pic_id in (kept_id, purged_id)
+    }
+    assert faces == {
+        kept_id: [(0, [10, 10, 30, 30], None, "auraface")],
+        purged_id: [(0, [3, 3, 30, 30], alice_id, "auraface")],
+    }
+    assert result["picture_ids"] == [kept_id]
+
+
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #
