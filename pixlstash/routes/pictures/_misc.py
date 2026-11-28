@@ -849,6 +849,10 @@ def register_routes(router, server):
             for pic_id, stack_id in stack_member_rows:
                 if not stack_id:
                     continue
+                # A person's pictures need not hold the whole stack, so a
+                # token's group takes in only the siblings it may see.
+                if scope_allowed is not None and pic_id not in scope_allowed:
+                    continue
                 stack_members_map.setdefault(stack_id, set()).add(pic_id)
 
             group_index = 0

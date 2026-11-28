@@ -31,6 +31,8 @@ from tests.utils import (
     wait_for_faces,
     poll_until_zero,
     API_PREFIX,
+    bearer_client,
+    mint_read_token,
 )
 from tests.test_server import random_images
 
@@ -1369,7 +1371,8 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
 def test_likeness_groups_widen_to_stacks_by_stack_id(key_list_plan, monkeypatch):
     """A likeness group takes in its pictures' stack siblings of the same
     lifecycle (kept ones in the grid, scrapheaped ones in the Scrapheap), read
-    by stack id rather than by walking every picture of that lifecycle.
+    by stack id rather than by walking every picture of that lifecycle. Under
+    a share link it takes in only the siblings the link may see.
 
     Background workers are off: the likeness pipeline rewrites hand-placed
     pairs, and the stack-cohesion task runs the same stack-id read.
@@ -1444,8 +1447,8 @@ def test_likeness_groups_widen_to_stacks_by_stack_id(key_list_plan, monkeypatch)
                 _pictures_misc_module, "fetch_smart_score_data", spy_fetch
             )
 
-            def groups(**params):
-                resp = client.get(
+            def groups(via=client, **params):
+                resp = via.get(
                     f"{API_PREFIX}/pictures/likeness-groups",
                     params={"threshold": 0.9, **params},
                 )
@@ -1476,6 +1479,25 @@ def test_likeness_groups_widen_to_stacks_by_stack_id(key_list_plan, monkeypatch)
                 {pid for group in kept for pid in group},
                 {pid for group in scrapheaped for pid in group},
             ]
+
+            # A person's share link takes in a stack sibling only when the
+            # person is in it too: "one_b" carries no face of the person.
+            resp = client.post(f"{API_PREFIX}/characters", json={"name": "Loose One"})
+            assert resp.status_code == 200, resp.text
+            person = resp.json()["character"]["id"]
+
+            def add_faces(session):
+                for key in ("loose", "one", "loose_b", "two"):
+                    session.add(Face(picture_id=ids[key], character_id=person))
+                session.commit()
+
+            server.vault.db.run_task(add_faces)
+            token = mint_read_token(
+                client, "person share", resource_type="character", resource_id=person
+            )
+            assert groups(via=bearer_client(server, token)) == named(
+                ("loose", "one"), ("loose_b", "two")
+            )
 
 
 def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
