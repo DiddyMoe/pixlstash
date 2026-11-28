@@ -35,6 +35,7 @@ from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.missing_file_purge_task import file_is_present
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
+from pixlstash.utils.sql_chunking import in_json
 
 from ._models import (
     ResourcePreview,
@@ -305,7 +306,7 @@ class PreviewMixin:
         def _get_live_hashes(session: Session) -> dict[int, str | None]:
             rows = session.execute(
                 select(Picture.id, Picture.metadata_hash).where(
-                    Picture.id.in_(picture_ids)
+                    in_json(Picture.id, picture_ids)
                 )
             ).all()
             hashes: dict[int, str | None] = {pid: h for pid, h in rows}
@@ -387,7 +388,7 @@ class PreviewMixin:
                     with Session(_snap_engine) as snap_session:
                         snap_rows = snap_session.execute(
                             select(Picture.id, Picture.metadata_hash).where(
-                                Picture.id.in_(picture_ids)
+                                in_json(Picture.id, picture_ids)
                             )
                         ).all()
                         missing_in_snapshot: list[int] = []
