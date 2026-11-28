@@ -1086,6 +1086,7 @@ class Picture(SQLModel, table=True):
         only_deleted: bool = False,
         include_unimported: bool = True,
         stack_leaders_only: bool = False,
+        stack_scope_ids: Optional[set[int]] = None,
         comfyui_models_filter: Optional[List[str]] = None,
         comfyui_loras_filter: Optional[List[str]] = None,
         workflow_structural_hashes: Optional[List[str]] = None,
@@ -1116,6 +1117,8 @@ class Picture(SQLModel, table=True):
 
         When count_only=True, returns the integer count of matching pictures
         instead of the picture objects.  Sort, offset, and limit are ignored.
+        ``stack_scope_ids`` is a share link's pictures (None for the owner):
+        a filter that reads a stack's other members reads only these.
         """
         # Imported lazily: predicate_filter imports Picture, so a module-level
         # import here would be circular.
@@ -1271,7 +1274,10 @@ class Picture(SQLModel, table=True):
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
         for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            stack_scope_ids,
         ):
             query = query.where(clause)
 
@@ -1442,6 +1448,7 @@ class Picture(SQLModel, table=True):
         format: list[str] | None = None,
         metadata_fields: list[str] | None = None,
         stack_leaders_only: bool = False,
+        stack_scope_ids: Optional[set[int]] = None,
         min_score: Optional[int] = None,
         max_score: Optional[int] = None,
         unscored: bool = False,
@@ -1542,7 +1549,10 @@ class Picture(SQLModel, table=True):
             apply_deleted_filter=False,
         ).apply(query)
         for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            stack_scope_ids,
         ):
             query = query.where(clause)
 
@@ -1656,6 +1666,7 @@ class Picture(SQLModel, table=True):
         models_filter: Optional[List[str]],
         loras_filter: Optional[List[str]],
         stack_leaders_only: bool,
+        stack_scope_ids: Optional[set[int]] = None,
     ) -> list:
         """WHERE clauses for the ComfyUI checkpoint and LoRA filters.
 
@@ -1666,13 +1677,16 @@ class Picture(SQLModel, table=True):
         `find_unassigned`) take them from here, so a scope cannot drop them.
 
         With ``stack_leaders_only`` a leader also matches when *any* member of
-        its stack does, not only when the leader row itself does.
+        its stack does, not only when the leader row itself does. Given
+        ``stack_scope_ids`` (a share link's pictures), only those members count,
+        so the filter tells a link nothing about a sibling it cannot read.
         """
         # Imported lazily: predicate_filter imports Picture.
         from pixlstash.utils.query.predicate_filter import comfyui_leaf_parts
 
         clauses = []
-        for models, loras in ((models_filter, None), (None, loras_filter)):
+        pairs = ((models_filter, None), (None, loras_filter))
+        for n, (models, loras) in enumerate(pairs):
             self_parts, member_parts, bind_params = comfyui_leaf_parts(models, loras)
             if not self_parts:
                 continue
@@ -1681,6 +1695,15 @@ class Picture(SQLModel, table=True):
                 clauses.append(text(f"({self_where})").bindparams(**bind_params))
                 continue
             member_where = " OR ".join(member_parts)
+            if stack_scope_ids is not None:
+                # One JSON array, not one variable per id: a link's scope can
+                # pass SQLite's variable limit.
+                scope_key = f"stack_scope_{n}"
+                bind_params[scope_key] = json.dumps(sorted(stack_scope_ids))
+                member_where = (
+                    f"_m.id IN (SELECT value FROM json_each(:{scope_key}))"
+                    f" AND ({member_where})"
+                )
             # The whole disjunction is wrapped in an extra outer pair of
             # parentheses. ``text()`` is opaque, so SQLAlchemy adds none of its
             # own, and SQL ``AND`` binds tighter than ``OR``: without the wrapper

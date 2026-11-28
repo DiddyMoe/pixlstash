@@ -1149,14 +1149,14 @@ def select_pictures_for_listing(
 
     logger.info("Getting pictures with project id = %s", project_id_raw)
 
+    # None for the owner or an unscoped token, the token's pictures otherwise.
+    scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
     if character_id == "UNASSIGNED" or only_deleted:
         # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap queries,
         # likeness sort included, bypass the set/character/project scope filters
-        # applied to the main query path, so constrain them explicitly.
-        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
-        # token and the allowed id set otherwise; fail closed when nothing is in
-        # scope rather than falling through to an unfiltered query.
-        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+        # applied to the main query path, so constrain them explicitly. Fail
+        # closed when nothing is in scope rather than falling through to an
+        # unfiltered query.
         if scope_allowed_ids is not None:
             requested = query_params.get("id")
             # `requested` may be `[]` -- already narrowed to "nothing matches"
@@ -1334,6 +1334,7 @@ def select_pictures_for_listing(
             format=format,
             metadata_fields=metadata_fields,
             stack_leaders_only=stack_leaders_only,
+            stack_scope_ids=scope_allowed_ids,
             min_score=min_score,
             max_score=max_score,
             unscored=unscored,
@@ -1697,6 +1698,7 @@ def select_pictures_for_listing(
                 "id",
                 count_only=True,
                 stack_leaders_only=stack_leaders_only,
+                stack_scope_ids=scope_allowed_ids,
                 format=format,
                 include_unimported=True,
                 min_score=min_score,
@@ -1723,6 +1725,7 @@ def select_pictures_for_listing(
             format=format,
             include_unimported=True,
             stack_leaders_only=stack_leaders_only,
+            stack_scope_ids=scope_allowed_ids,
             min_score=min_score,
             max_score=max_score,
             unscored=unscored,

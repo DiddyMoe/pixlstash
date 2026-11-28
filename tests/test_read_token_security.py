@@ -3016,6 +3016,59 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                 f"row set: {r.json()['count']} vs {len(expected)}"
             )
 
+    def test_a_link_s_filter_does_not_match_a_stack_sibling_outside_it(self, env):
+        """The member branch reads only the members inside the token's scope.
+
+        ``quiet_cover`` carries the unrelated names; only its sibling
+        ``quiet_member`` carries the shared ones. A link holding ``quiet_cover``
+        alone must not get it back for a shared name, or the filter tells the
+        link, name by name, what a picture it cannot read was made with.
+        """
+        token = mint_read_token(
+            env.owner_client,
+            "quiet cover share",
+            resource_type="picture",
+            resource_id=env.ids["quiet_cover"],
+        )
+        quiet = {env.ids["quiet_cover"]}
+        for filter_param in self.FILTER_PARAMS:
+            unrelated = (
+                "unrelated-model"
+                if filter_param == "comfyui_model"
+                else "unrelated-lora"
+            )
+            # The shared name lives only on the hidden sibling; the unrelated
+            # one is the link's own picture, the positive control.
+            for value, expected in (
+                (self._filter_value(filter_param), set()),
+                (unrelated, quiet),
+            ):
+                for branch in ({}, {"character_id": "UNASSIGNED"}):
+                    params = {filter_param: value, **branch}
+                    returned = self._ids_from(
+                        self._scoped_get(
+                            env.server,
+                            token,
+                            "/pictures",
+                            {"fields": "grid", "limit": 500, **params},
+                        )
+                    )
+                    assert returned == expected, (
+                        f"/pictures?fields=grid {params}: {sorted(returned)}, "
+                        f"expected {sorted(expected)}"
+                    )
+                    r = self._scoped_get(
+                        env.server,
+                        token,
+                        "/pictures/count",
+                        {"stack_leaders_only": "true", **params},
+                    )
+                    assert r.status_code == 200, r.text
+                    assert r.json()["count"] == len(expected), (
+                        f"/pictures/count {params}: {r.json()['count']}, "
+                        f"expected {len(expected)}"
+                    )
+
     def test_set_token_cannot_widen_via_comfyui_filter_on_a_late_stack(self):
         """The set-scoped straddle: pictures stacked *after* set membership.
 
