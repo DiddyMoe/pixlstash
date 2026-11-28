@@ -22,6 +22,7 @@ from pixlstash.db_models import (
     Character,
     Face,
     Picture,
+    PictureLikeness,
     PictureSet,
     PictureProjectMember,
     PictureSetMember,
@@ -576,6 +577,73 @@ def test_a_person_past_the_ceiling_counts_and_pages_by_likeness(env):
     assert {pic["id"] for pic in page.json()} <= set(pool_ids)
     assert unpaged.status_code == 200, unpaged.text
     assert sorted(pic["id"] for pic in unpaged.json()) == pool_ids
+
+
+def test_likeness_groups_past_the_ceiling_read_every_member(env):
+    """OVER pictures in likeness pairs are grouped, filtered and read whole.
+
+    Narrowed to a person on every picture and to the pool's tag, the groups
+    list every picture. With each picture at the head of a stack of its own,
+    the stacks' members are read and every group, being stacked already, is
+    left out.
+    """
+    server, owner, pool_ids, _set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def seed(session):
+        person = Character(name="idlist-likeness-groups")
+        session.add(person)
+        session.flush()
+        for n, pid in enumerate(pool_ids):
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=10,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                )
+            )
+            if n % 2:
+                session.add(
+                    PictureLikeness(
+                        picture_id_a=pool_ids[n - 1],
+                        picture_id_b=pid,
+                        likeness=0.9,
+                        metric="idlist",
+                    )
+                )
+        session.commit()
+        return int(person.id)
+
+    def unseed(session, person_id):
+        session.exec(delete(PictureLikeness))
+        session.exec(delete(Face).where(Face.character_id == person_id))
+        session.exec(delete(Character).where(Character.id == person_id))
+        session.commit()
+
+    person_id = server.vault.db.run_task(seed)
+    groups = f"{API_PREFIX}/pictures/likeness-groups"
+    try:
+        with _sqlite_variable_ceiling(server):
+            narrowed = client.get(
+                groups,
+                params={"threshold": 0.5, "character_id": person_id, "tag": POOL_TAG},
+            )
+        server.vault.db.run_task(_stack_each, pool_ids)
+        with _sqlite_variable_ceiling(server):
+            stacked = client.get(groups, params={"threshold": 0.5})
+    finally:
+        server.vault.db.run_task(_unstack)
+        server.vault.db.run_task(unseed, person_id)
+    assert (narrowed.status_code, stacked.status_code) == (200, 200), (
+        narrowed.text,
+        stacked.text,
+    )
+    assert sorted(pic["id"] for pic in narrowed.json()) == pool_ids
+    assert stacked.json() == []
 
 
 def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):

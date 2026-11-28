@@ -45,7 +45,7 @@ from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
-from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.sql_chunking import chunked, in_json
 from pixlstash.services import plugin_service
 from pixlstash.services.model_shelf_service import recipe_asset_index
 from pixlstash.services.workflow_hash import normalized_filename
@@ -64,6 +64,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
     request_targets_scrapheap,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_tag_state
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
@@ -617,7 +618,7 @@ def register_routes(router, server):
                         return []
                     rows = session.exec(
                         select(Picture.id).where(
-                            Picture.id.in_(picture_ids),
+                            in_json(Picture.id, picture_ids),
                             Picture.deleted.is_(False),
                         )
                     ).all()
@@ -798,7 +799,7 @@ def register_routes(router, server):
 
             def fetch_stack_map(session, ids, deleted_only: bool):
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    in_json(Picture.id, ids),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -828,7 +829,7 @@ def register_routes(router, server):
                 # cost").
                 rows = session.exec(
                     select(Picture.id, Picture.stack_id, Picture.deleted).where(
-                        Picture.stack_id.in_(stack_ids),
+                        in_json(Picture.stack_id, stack_ids),
                     )
                 ).all()
                 return [
@@ -917,7 +918,9 @@ def register_routes(router, server):
                 comfyui_loras_filter_value,
                 favourite_only_value=False,
             ):
-                query = select(Picture.id).where(Picture.id.in_(candidate_ids_list))
+                query = select(Picture.id).where(
+                    in_json(Picture.id, candidate_ids_list)
+                )
                 # This post-filter narrows an already-id-bounded set; only the
                 # deleted lifecycle clause plus score/comfyui/tag predicates apply
                 # (no format/buckets/face - those were handled when the candidate
@@ -974,7 +977,9 @@ def register_routes(router, server):
         def fetch_pictures(session, ids, deleted_only: bool):
             return Picture.find(
                 session,
-                id=ids,
+                id=scope_id_subquery(
+                    session, ids, name="_pixlstash_likeness_group_ids"
+                ),
                 select_fields=Picture.metadata_fields(),
                 only_deleted=deleted_only,
             )

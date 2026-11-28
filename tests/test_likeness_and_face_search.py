@@ -1404,7 +1404,7 @@ def test_likeness_groups_widen_to_stacks_by_stack_id(key_list_plan, monkeypatch)
 
             with key_list_plan(
                 server.vault.db._engine,
-                "FROM picture \nWHERE picture.stack_id IN (?",
+                "FROM picture \nWHERE picture.stack_id IN (",
                 "ix_picture_stack_id",
             ) as plans:
                 kept = groups()
