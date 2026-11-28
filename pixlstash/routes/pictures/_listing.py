@@ -1259,6 +1259,7 @@ def select_pictures_for_listing(
                 else None,
                 deleted_only=only_deleted,
                 stack_leaders_only=stack_leaders_only,
+                readable_character_ids=readable_character_ids,
             )
         pics = find_pictures_by_character_likeness_sql(
             server,
@@ -1270,6 +1271,7 @@ def select_pictures_for_listing(
             candidate_ids=list(candidate_ids) if candidate_ids is not None else None,
             deleted_only=only_deleted,
             stack_leaders_only=stack_leaders_only,
+            readable_character_ids=readable_character_ids,
         )
         pics = _record_sql_count(pics)
         if return_ids_only:

@@ -532,7 +532,11 @@ def pack_reference_blobs(reference_faces: list) -> bytes | None:
     return header + matrix_norm.tobytes()
 
 
-def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
+def _scoped_stack_leader_clause(
+    character_id,
+    candidate_ids: list[int] | None,
+    readable_character_ids: set[int] | None = None,
+):
     """Build the scoped-leader stack-collapse clause for CHARACTER_LIKENESS queries.
 
     Mirrors the ``id_scope`` branch of ``Picture.find`` (picture.py): a stack is
@@ -553,6 +557,8 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     Args:
         character_id: Character filter (int, None/""/"ALL", or "UNASSIGNED").
         candidate_ids: Optional picture-id restriction (token scope / filters).
+        readable_character_ids: For "UNASSIGNED" under a token, the people
+            whose faces count as named; None counts everyone.
 
     Returns:
         A SQLAlchemy boolean clause to apply with ``.where()``.
@@ -561,6 +567,14 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     sib_face = aliased(Face)
     if character_id == "UNASSIGNED":
         other_sib_face = aliased(Face)
+        named_sib_face = select(other_sib_face.id).where(
+            other_sib_face.picture_id == sibling.id,
+            other_sib_face.character_id.is_not(None),
+        )
+        if readable_character_ids is not None:
+            named_sib_face = named_sib_face.where(
+                in_json(other_sib_face.character_id, readable_character_ids)
+            )
         sibling_in_scope = and_(
             exists(
                 select(sib_face.id).where(
@@ -568,12 +582,7 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
                     sib_face.character_id.is_(None),
                 )
             ),
-            ~exists(
-                select(other_sib_face.id).where(
-                    other_sib_face.picture_id == sibling.id,
-                    other_sib_face.character_id.is_not(None),
-                )
-            ),
+            ~exists(named_sib_face),
         )
     elif character_id is not None and character_id != "" and character_id != "ALL":
         sibling_in_scope = exists(
@@ -626,6 +635,7 @@ def find_pictures_by_character_likeness_sql(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
+    readable_character_ids: set[int] | None = None,
 ) -> list[dict]:
     """List pictures by character likeness using SQL ORDER BY with LIMIT/OFFSET.
 
@@ -643,6 +653,8 @@ def find_pictures_by_character_likeness_sql(
         deleted_only: If True, restrict to deleted (scrapheap) pictures only.
         stack_leaders_only: If True, collapse each stack to one representative
             using scoped-leader semantics (see _scoped_stack_leader_clause).
+        readable_character_ids: For "UNASSIGNED" under a token, the people
+            whose faces count as named; None counts everyone.
 
     Returns:
         List of picture metadata dicts with a "character_likeness" field added.
@@ -693,21 +705,22 @@ def find_pictures_by_character_likeness_sql(
         )
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(
+                    character_id, candidate_ids, readable_character_ids
+                )
             )
         if character_id == "UNASSIGNED":
             other_face = aliased(Face)
-            query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(other_face.id)
-                    .where(
-                        other_face.picture_id == Face.picture_id,
-                        other_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
+            named_face = select(other_face.id).where(
+                other_face.picture_id == Face.picture_id,
+                other_face.character_id.is_not(None),
             )
+            if readable_character_ids is not None:
+                named_face = named_face.where(
+                    in_json(other_face.character_id, readable_character_ids)
+                )
+            query = query.where(Face.character_id.is_(None))
+            query = query.where(~exists(named_face.correlate(Face)))
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
@@ -761,6 +774,7 @@ def count_pictures_by_character_likeness(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
+    readable_character_ids: set[int] | None = None,
 ) -> int:
     """Count pictures that would be returned by a CHARACTER_LIKENESS sort query.
 
@@ -775,6 +789,8 @@ def count_pictures_by_character_likeness(
         stack_leaders_only: If True, collapse each stack to one representative
             using scoped-leader semantics (see _scoped_stack_leader_clause), so
             the count matches what find_pictures_by_character_likeness_sql yields.
+        readable_character_ids: For "UNASSIGNED" under a token, the people
+            whose faces count as named; None counts everyone.
 
     Returns:
         Total number of distinct matching pictures.
@@ -791,21 +807,22 @@ def count_pictures_by_character_likeness(
         )
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(
+                    character_id, candidate_ids, readable_character_ids
+                )
             )
         if character_id == "UNASSIGNED":
             inner_face = aliased(Face)
-            query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(inner_face.id)
-                    .where(
-                        inner_face.picture_id == Face.picture_id,
-                        inner_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
+            named_face = select(inner_face.id).where(
+                inner_face.picture_id == Face.picture_id,
+                inner_face.character_id.is_not(None),
             )
+            if readable_character_ids is not None:
+                named_face = named_face.where(
+                    in_json(inner_face.character_id, readable_character_ids)
+                )
+            query = query.where(Face.character_id.is_(None))
+            query = query.where(~exists(named_face.correlate(Face)))
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
