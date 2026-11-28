@@ -20,6 +20,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
@@ -379,11 +380,15 @@ def _enrich_scrapheap_retention(server, pics: list[dict]) -> list[dict]:
     return pics
 
 
-def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
+def _enrich_stack_counts(server, request, pics: list[dict]) -> list[dict]:
     """Add stack_count field to each dict in pics by querying the DB.
+
+    Under a scoped token a stack counts only the members in the token's scope,
+    the members ``GET /pictures/{id}/stack`` would show it.
 
     Args:
         server: The application server with vault.db access.
+        request: The current FastAPI request, for the token's scope.
         pics: List of picture dicts to enrich.
 
     Returns:
@@ -398,6 +403,7 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
     ]
     if not picture_ids:
         return pics
+    scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
     def fetch_stack_info(session: Session, ids: list[int]):
         id_stack_rows = session.exec(
@@ -415,15 +421,14 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
         )
         if not stack_ids:
             return id_stack_rows, []
-        stack_count_rows = session.exec(
-            select(Picture.stack_id, func.count(Picture.id))
-            .where(
-                in_json(Picture.stack_id, stack_ids),
-                # Not ``IS 0``, which beats the stack index from one id ("Probe cost").
-                Picture.deleted.is_not(True),
-            )
-            .group_by(Picture.stack_id)
-        ).all()
+        count_query = select(Picture.stack_id, func.count(Picture.id)).where(
+            in_json(Picture.stack_id, stack_ids),
+            # Not ``IS 0``, which beats the stack index from one id ("Probe cost").
+            Picture.deleted.is_not(True),
+        )
+        if scope_allowed is not None:
+            count_query = count_query.where(in_json(Picture.id, scope_allowed))
+        stack_count_rows = session.exec(count_query.group_by(Picture.stack_id)).all()
         return id_stack_rows, stack_count_rows
 
     id_stack_rows, stack_count_rows = server.vault.db.run_immediate_read_task(

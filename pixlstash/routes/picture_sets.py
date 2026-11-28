@@ -1523,7 +1523,7 @@ def create_router(server) -> APIRouter:
             )
             if deduplicate_stacks:
                 pictures = deduplicate_by_stack(pictures)
-            pictures = _enrich_stack_counts(server, pictures)
+            pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
             return {
                 "pictures": pictures,
@@ -1549,7 +1549,7 @@ def create_router(server) -> APIRouter:
             )
             if deduplicate_stacks:
                 pictures = deduplicate_by_stack(pictures)
-            pictures = _enrich_stack_counts(server, pictures)
+            pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
             return {
                 "pictures": pictures,
@@ -1593,7 +1593,7 @@ def create_router(server) -> APIRouter:
             ]
 
         pictures = server.vault.db.run_immediate_read_task(fetch_pics, picture_ids)
-        pictures = _enrich_stack_counts(server, pictures)
+        pictures = _enrich_stack_counts(server, request, pictures)
         # The set's own scalar is narrowed just below; the member rows carry the
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).

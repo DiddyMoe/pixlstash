@@ -2521,6 +2521,17 @@ class TestResourceScopedReadTokenIsolation:
         assert r.status_code in {403, 404}, (
             f"pic_a token learned pic_b's stack, got {r.status_code}: {r.text}"
         )
+        # The grid's stack badge counts what the token may open.
+        for who, reader, headers, count in (
+            ("owner", env.owner_client, None, 2),
+            ("pic_a token", client, hdr, 1),
+        ):
+            r = reader.get(
+                f"{API}/pictures", params={"fields": "grid"}, headers=headers
+            )
+            assert r.status_code == 200, r.text
+            rows = {row["id"]: row for row in r.json()}
+            assert rows[env.pic_a]["stack_count"] == count, f"{who}: {rows}"
 
     def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
         """Outside its grant a token gets one refusal, whether the picture is
