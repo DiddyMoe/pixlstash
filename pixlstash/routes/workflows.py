@@ -379,6 +379,7 @@ from pixlstash.utils.adapter_header import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import family_label, family_of, modality_of
 from pixlstash.utils.model_utils import quant_from_filename
+from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
 from pixlstash.utils.sql_chunking import chunked
@@ -3713,8 +3714,9 @@ class Plan:
     which are megabytes and are nobody's business outside the two handlers.
 
     ``files`` is every picture a submission uploads, ``{picture_id: (path,
-    upload name)}``, resolved here so a picture that cannot be handed over is
-    a refusal before the first byte leaves - never half way through a batch.
+    checked stat, upload name)}``, resolved here so a picture that cannot be
+    handed over is a refusal before the first byte leaves - never half way
+    through a batch. The upload opens *path* through ``checked_opener``.
     """
 
     body: RunRequest
@@ -3723,7 +3725,9 @@ class Plan:
     comfyui_url: str
     object_info: dict | None
     object_info_error: str | None
-    files: dict[int, tuple[str, str]] = dataclass_field(default_factory=dict)
+    files: dict[int, tuple[str, os.stat_result, str]] = dataclass_field(
+        default_factory=dict
+    )
     # ``(card, graph, swapped)`` per submittable graph a model fix swapped a
     # PixlStash loader into (#1605), recorded when the graph is submitted.
     loader_swaps: list[tuple] = dataclass_field(default_factory=list)
@@ -7191,14 +7195,15 @@ def create_router(server) -> APIRouter:
 
     def _picture_files(
         wanted: list[int], uploads: set[int], masked: tuple[int, str] | None = None
-    ) -> dict[int, tuple[str, str]]:
+    ) -> dict[int, tuple[str, os.stat_result, str]]:
         """:func:`_upload_files` for pictures already named: every one of
-        *wanted* checked, ``(path, upload name)`` for each of *uploads*."""
+        *wanted* checked, ``(path, checked stat, upload name)`` for each of
+        *uploads*."""
         if not wanted:
             return {}
         kept = read_kept_picture_files(server.vault, wanted)
         library = re.sub(r"[^0-9a-zA-Z]", "", _library_uuid() or "")[:8] or "library"
-        files: dict[int, tuple[str, str]] = {}
+        files: dict[int, tuple[str, os.stat_result, str]] = {}
         for picture_id in wanted:
             if picture_id not in kept:
                 raise HTTPException(
@@ -7224,7 +7229,7 @@ def create_router(server) -> APIRouter:
                         "cannot fill a picture input."
                     ),
                 )
-            path = sendable[0]
+            path, checked = sendable
             extension = os.path.splitext(path)[1].lower()
             if not _UPLOAD_EXTENSION_RE.match(extension):
                 extension = ""
@@ -7235,16 +7240,17 @@ def create_router(server) -> APIRouter:
             if pixel_sha and _PIXEL_SHA_RE.match(pixel_sha):
                 content = pixel_sha
             else:
-                stat = os.stat(path)
-                content = f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+                content = f"{checked.st_mtime_ns:x}-{checked.st_size:x}"
             if masked and picture_id == masked[0]:
                 files[picture_id] = (
                     path,
+                    checked,
                     f"pixlstash-{library}-{picture_id}-{content}-mask-{masked[1]}.png",
                 )
             elif picture_id in uploads:
                 files[picture_id] = (
                     path,
+                    checked,
                     f"pixlstash-{library}-{picture_id}-{content}{extension}",
                 )
         return files
@@ -8666,8 +8672,11 @@ def create_router(server) -> APIRouter:
         prompts: list[dict] = []
         try:
             for picture_id in body.picture_ids:
-                path, upload_name = files[picture_id]
-                uploaded = _upload_image_to_comfyui(comfyui_url, path, upload_name)
+                path, checked, upload_name = files[picture_id]
+                with open(path, "rb", opener=checked_opener(checked)) as source:
+                    uploaded = _upload_image_to_comfyui(
+                        comfyui_url, source, upload_name
+                    )
                 graph = _upscale_graph(uploaded, body.upscale, model)
                 _swap_in_shelf_loaders(request, "upscale", graph, object_info)
                 stack_id = stack_for_picture(server.vault, picture_id)
@@ -8816,29 +8825,33 @@ def create_router(server) -> APIRouter:
         The picture a selection is drawn on goes up with the selection's mask
         in its alpha channel (``write_masked_picture``), never as its file.
         """
-        path, upload_name = plan.files[picture_id]
+        path, checked, upload_name = plan.files[picture_id]
         masked = _masked(plan.body)
-        if not masked or picture_id != masked[0]:
-            return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
-        with tempfile.TemporaryDirectory() as scratch:
-            with_mask = os.path.join(scratch, upload_name)
-            try:
-                write_masked_picture(plan.body.selection, path, with_mask)
-            except UNREADABLE_PICTURE as exc:
-                logger.warning(
-                    "Picture %s (%s) cannot carry a selection's mask: %s",
-                    picture_id,
-                    path,
-                    exc,
-                )
-                raise HTTPException(
-                    status_code=415,
-                    detail=(
-                        f"Picture {picture_id} cannot be read as an image, so "
-                        "a selection cannot be drawn on it."
-                    ),
-                ) from exc
-            return _upload_image_to_comfyui(plan.comfyui_url, with_mask, upload_name)
+        with open(path, "rb", opener=checked_opener(checked)) as source:
+            if not masked or picture_id != masked[0]:
+                return _upload_image_to_comfyui(plan.comfyui_url, source, upload_name)
+            with tempfile.TemporaryDirectory() as scratch:
+                with_mask = os.path.join(scratch, upload_name)
+                try:
+                    write_masked_picture(plan.body.selection, source, with_mask)
+                except UNREADABLE_PICTURE as exc:
+                    logger.warning(
+                        "Picture %s (%s) cannot carry a selection's mask: %s",
+                        picture_id,
+                        path,
+                        exc,
+                    )
+                    raise HTTPException(
+                        status_code=415,
+                        detail=(
+                            f"Picture {picture_id} cannot be read as an image, so "
+                            "a selection cannot be drawn on it."
+                        ),
+                    ) from exc
+                with open(with_mask, "rb") as masked_file:
+                    return _upload_image_to_comfyui(
+                        plan.comfyui_url, masked_file, upload_name
+                    )
 
     def _submit_every(
         request: Request,

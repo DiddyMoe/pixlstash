@@ -139,8 +139,9 @@ def picture_file_to_send(server, stored_path: str) -> tuple[str, os.stat_result]
     """The file a picture's stored path leads to, as ``(resolved, checked)``.
 
     *checked* is *resolved*'s :func:`regular_file_stat`. Send *resolved* with
-    *checked* through :class:`CheckedFileResponse`, or copy *resolved*: the
-    stored path opened again would follow a link repointed since this check.
+    *checked* through :class:`CheckedFileResponse`, or read it only through
+    ``open(resolved, "rb", opener=checked_opener(checked))``: opened again by
+    name, it would follow a link swapped in since this check.
 
     ``None`` when no regular file is there, and when a reference picture (an
     absolute stored path) leads into a restricted system directory or into

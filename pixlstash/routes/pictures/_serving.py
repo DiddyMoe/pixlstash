@@ -25,6 +25,7 @@ from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.sqlite_ints import parse_sqlite_int
 from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
 
@@ -180,7 +181,10 @@ def register_routes(router, server):
 
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
+                with (
+                    open(file_path, "rb", opener=checked_opener(file_stat)) as source,
+                    Image.open(source) as pil_img,
+                ):
                     pil_img.load()
                     # Turned FIRST, so anything composited below lands the right
                     # way up. `apply_exif_orientation` also drops the EXIF that

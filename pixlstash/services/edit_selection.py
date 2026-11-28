@@ -31,7 +31,7 @@ from __future__ import annotations
 import io
 import os
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, BinaryIO, Literal
 
 import cv2
 import numpy as np
@@ -215,14 +215,19 @@ def render_mask(selection: Selection, image: np.ndarray) -> np.ndarray:
 UNREADABLE_PICTURE = (OSError, Image.DecompressionBombError)
 
 
+def _upright(source: str | BinaryIO) -> np.ndarray:
+    """The picture as the browser shows it: EXIF-rotated RGB."""
+    with Image.open(source) as image:
+        return np.array(ImageUtils.apply_exif_orientation(image).convert("RGB"))
+
+
 # ponytail: one picture cached, the one the Edit tab is on; a full-size RGB
 # array is the cost, so more would be memory for a reader who stepped away.
 @lru_cache(maxsize=1)
 def _load_upright(path: str, mtime_ns: int) -> np.ndarray:
-    """The picture as the browser shows it: EXIF-rotated RGB. Cached because
-    the Edit tab asks again after every gesture."""
-    with Image.open(path) as image:
-        return np.array(ImageUtils.apply_exif_orientation(image).convert("RGB"))
+    """:func:`_upright` for *path*, cached because the Edit tab asks again
+    after every gesture."""
+    return _upright(path)
 
 
 def load_upright(path: str) -> np.ndarray:
@@ -239,12 +244,13 @@ def mask_png(selection: Selection, path: str) -> bytes:
     return buffer.getvalue()
 
 
-def write_masked_picture(selection: Selection, path: str, out_path: str) -> None:
-    """Write the picture at *path* with the mask in its alpha channel to *out_path*.
+def write_masked_picture(selection: Selection, source: BinaryIO, out_path: str) -> None:
+    """Write the picture read from *source* with the mask in its alpha channel
+    to *out_path*.
 
     ComfyUI's ``LoadImage`` and the ComfyUI-PixlStash picture loader both read
     ``MASK`` as ``1 - alpha``, so the masked area is written transparent.
     """
-    image = load_upright(path)
+    image = _upright(source)
     alpha = 255 - render_mask(selection, image)
     Image.fromarray(np.dstack([image, alpha]), "RGBA").save(out_path, format="PNG")

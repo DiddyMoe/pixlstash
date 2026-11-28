@@ -504,7 +504,8 @@ def test_every_request_of_a_run_goes_straight_to_comfyui(monkeypatch, tmp_path):
     picture = tmp_path / "test-in.png"
     picture.write_bytes(b"fake-png")
 
-    comfyui_service._upload_image_to_comfyui(COMFY, str(picture))
+    with open(picture, "rb") as source:
+        comfyui_service._upload_image_to_comfyui(COMFY, source)
     comfyui_service._submit_comfyui_prompt(COMFY, WORKFLOW)
     comfyui_service.follow_run("p-1", COMFY, run_id="run-1")
     comfyui_service._read_comfyui_queue(COMFY)

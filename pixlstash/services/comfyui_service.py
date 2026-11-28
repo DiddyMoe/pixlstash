@@ -26,6 +26,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 from urllib3 import encode_multipart_formdata
@@ -873,10 +874,11 @@ def _extract_history_status_and_error(
 
 
 def _upload_image_to_comfyui(
-    base_url: str, file_path: str, upload_name: str | None = None
+    base_url: str, source: BinaryIO, upload_name: str | None = None
 ) -> str:
     """Upload a picture to ComfyUI's input folder, returning the name to load it by.
 
+    *source* is the picture's file, open; its bytes are read from that handle.
     ``upload_name`` names it there instead of the file's own name.
 
     The only code that POSTs to ComfyUI's ``/upload/image``, so the only way a
@@ -884,16 +886,15 @@ def _upload_image_to_comfyui(
     picture inputs (#1457), once per distinct picture and only after every
     refusal has been decided.
     """
-    mime_type, _ = mimetypes.guess_type(file_path)
+    mime_type, _ = mimetypes.guess_type(source.name)
     if not mime_type:
         mime_type = "application/octet-stream"
-    with open(file_path, "rb") as handle:
-        picture = handle.read()
+    picture = source.read()
     body, content_type = encode_multipart_formdata(
         {
             "type": "input",
             "overwrite": "true",
-            "image": (upload_name or os.path.basename(file_path), picture, mime_type),
+            "image": (upload_name or os.path.basename(source.name), picture, mime_type),
         }
     )
     try:

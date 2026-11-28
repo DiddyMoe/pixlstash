@@ -8,11 +8,12 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from io import BytesIO
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, PngImagePlugin, UnidentifiedImageError
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
@@ -23,6 +24,7 @@ from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -161,16 +163,40 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
     return candidate
 
 
+class _ZipSink:
+    """Write export members into a ZIP archive.
+
+    The export loop's two calls: ``write(source, arcname=...)`` copies a
+    picture from the file the loop opened and checked, and ``writestr(arcname,
+    data)`` writes bytes or text. :class:`_FolderSink` takes the same two, so
+    ``ExportUtils._write_export_pictures`` runs unchanged whether it is
+    packaging a ZIP (:meth:`ExportUtils.generate_zip`) or writing straight
+    into a folder (:meth:`ExportUtils.generate_folder_export`).
+    """
+
+    def __init__(self, zip_file: zipfile.ZipFile):
+        self._zip = zip_file
+
+    def write(self, source, arcname: str) -> None:
+        # What ``ZipFile.write`` records from a path, taken from the handle.
+        info = os.fstat(source.fileno())
+        member = zipfile.ZipInfo(arcname, time.localtime(info.st_mtime)[:6])
+        member.external_attr = (info.st_mode & 0xFFFF) << 16
+        member.file_size = info.st_size
+        member.compress_type = self._zip.compression
+        with self._zip.open(member, "w") as out:
+            shutil.copyfileobj(source, out)
+
+    def writestr(self, arcname: str, data) -> None:
+        self._zip.writestr(arcname, data)
+
+
 class _FolderSink:
     """Write export members as plain files instead of into a ZIP archive.
 
-    Duck-types the two ``zipfile.ZipFile`` calls the export loop makes -
-    ``write(path, arcname=...)`` and ``writestr(arcname, data)`` - so
-    ``ExportUtils._write_export_pictures`` runs unchanged whether it is
-    packaging a ZIP (:meth:`ExportUtils.generate_zip`) or writing straight
-    into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
-    are always bare filenames (``_safe_archive_stem``), so no subdirectory
-    ever needs creating.
+    The two calls of :class:`_ZipSink`. Member names are always bare
+    filenames (``_safe_archive_stem``), so no subdirectory ever needs
+    creating.
     """
 
     def __init__(self, root: str):
@@ -182,8 +208,14 @@ class _FolderSink:
     def __exit__(self, exc_type, exc_val, exc_tb):
         return False
 
-    def write(self, full_path: str, arcname: str) -> None:
-        shutil.copy2(full_path, os.path.join(self.root, arcname))
+    def write(self, source, arcname: str) -> None:
+        destination = os.path.join(self.root, arcname)
+        with open(destination, "wb") as out:
+            shutil.copyfileobj(source, out)
+        # What ``shutil.copy2`` keeps of a path, taken from the handle.
+        info = os.fstat(source.fileno())
+        os.chmod(destination, info.st_mode & 0o7777)
+        os.utime(destination, ns=(info.st_atime_ns, info.st_mtime_ns))
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
@@ -231,18 +263,18 @@ class _StripGenerationDataSink:
             )
             return False
 
-    def write(self, full_path: str, arcname: str) -> None:
+    def write(self, source, arcname: str) -> None:
         if not self._strippable(arcname):
-            self._sink.write(full_path, arcname=arcname)
+            self._sink.write(source, arcname=arcname)
             return
         # ponytail: reads the whole image into memory; fine for pictures, a
         # streaming chunk walker if huge originals ever show up here.
-        with open(full_path, "rb") as fh:
-            stripped = self._strip(fh.read(), arcname, full_path)
+        stripped = self._strip(source.read(), arcname, source.name)
         if stripped is False:
             return
         if stripped is None:
-            self._sink.write(full_path, arcname=arcname)
+            source.seek(0)
+            self._sink.write(source, arcname=arcname)
             return
         self._sink.writestr(arcname, stripped)
 
@@ -294,8 +326,8 @@ class _WatermarkSink:
             arcname = f"{stem}{_REENCODE_EXT[fmt]}"
         self._sink.writestr(arcname, data)
 
-    def write(self, full_path: str, arcname: str) -> None:
-        self._write_watermarked(full_path, arcname)
+    def write(self, source, arcname: str) -> None:
+        self._write_watermarked(source, arcname)
 
     def writestr(self, arcname: str, data) -> None:
         if isinstance(data, str):
@@ -358,11 +390,11 @@ class ExportUtils:
         zip_file.writestr(arcname, buffer.getvalue())
 
     @staticmethod
-    def _needs_trainer_conversion(full_path, ext) -> bool:
+    def _needs_trainer_conversion(source, ext) -> bool:
         """Whether ai-toolkit would skip this still or train its alpha wrong.
 
         Args:
-            full_path: The picture's source file.
+            source: The picture's source file, open.
             ext: Its extension, as the export loop read it.
 
         Returns:
@@ -372,12 +404,12 @@ class ExportUtils:
             trainer reads as it is, and for a video, which the trainer cuts
             frames from itself.
         """
-        if VideoUtils.is_video_file(full_path):
+        if VideoUtils.is_video_file(source.name):
             return False
         if ext.lower() not in TRAINER_IMAGE_EXTS:
             return True
         try:
-            with Image.open(full_path) as img:
+            with Image.open(source) as img:
                 return (
                     img.mode in {"RGBA", "LA", "PA"}
                     or img.mode.startswith("I;16")
@@ -387,13 +419,13 @@ class ExportUtils:
             # A still the trainer cannot decode either: the conversion fails
             # too, and leaves it out of the dataset rather than miscounted.
             logger.warning(
-                "Could not read %s to check for transparency (%s).", full_path, exc
+                "Could not read %s to check for transparency (%s).", source.name, exc
             )
             return True
 
     @staticmethod
-    def _write_trainer_png(full_path, arcname, sink, scale) -> bool:
-        """Write *full_path* as an RGB PNG ai-toolkit trains on as it looks.
+    def _write_trainer_png(source, arcname, sink, scale) -> bool:
+        """Write *source* as an RGB PNG ai-toolkit trains on as it looks.
 
         Orientation is baked into the pixels (the EXIF that carried it is not
         written), the colour profile is kept, 16-bit grey is scaled to 8-bit
@@ -401,7 +433,7 @@ class ExportUtils:
         An animated GIF gives its first frame.
 
         Args:
-            full_path: The picture's source file.
+            source: The picture's source file, open.
             arcname: The member name to write, ending ``.png``.
             sink: The dataset's :class:`_FolderSink`.
             scale: The dataset's resolution factor (1.0 for the original).
@@ -411,7 +443,7 @@ class ExportUtils:
             decoded, so the picture is left out of the dataset.
         """
         try:
-            with Image.open(full_path) as img:
+            with Image.open(source) as img:
                 icc_profile = img.info.get("icc_profile")
                 img = ImageUtils.apply_exif_orientation(img)
                 if img.mode.startswith("I;16"):
@@ -438,7 +470,7 @@ class ExportUtils:
             logger.warning(
                 "Could not convert %s to %s for the training dataset (%s); "
                 "leaving the picture out.",
-                full_path,
+                source.name,
                 arcname,
                 exc,
             )
@@ -956,11 +988,11 @@ class ExportUtils:
     ):
         """Write every picture (and its sidecars) into *sink*.
 
-        *sink* is anything with a ``zipfile.ZipFile``-shaped ``write(path,
-        arcname=...)``/``writestr(arcname, data)`` pair - a real
-        ``zipfile.ZipFile`` for :meth:`generate_zip`, or :class:`_FolderSink`
-        for :meth:`generate_folder_export`. Neither this loop nor the member
-        sidecar helpers it calls care which.
+        *sink* is a :class:`_ZipSink` for :meth:`generate_zip` or a
+        :class:`_FolderSink` for :meth:`generate_folder_export`. Neither this
+        loop nor the member sidecar helpers it calls care which. Each picture
+        is opened once, as the file its check passed, and every member made
+        from it is read from that handle.
 
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
@@ -987,8 +1019,15 @@ class ExportUtils:
                 if getattr(pic, "file_path", None)
                 else None
             )
-            if sendable is not None:
-                full_path = sendable[0]
+            if sendable is None:
+                continue
+            full_path, checked = sendable
+            try:
+                source = open(full_path, "rb", opener=checked_opener(checked))
+            except OSError as exc:
+                logger.warning("Left %s out of the export: %s", full_path, exc)
+                continue
+            with source:
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
                     orig_name = getattr(pic, "original_file_name", None)
@@ -1014,16 +1053,16 @@ class ExportUtils:
                         name_stem = _unique_export_stem(f"image_{idx:05d}", used_names)
                         arcname = f"{name_stem}{ext}"
                     if params.get("trainer_images") and (
-                        ExportUtils._needs_trainer_conversion(full_path, ext)
+                        ExportUtils._needs_trainer_conversion(source, ext)
                     ):
                         arcname = f"{name_stem}.png"
                         if not ExportUtils._write_trainer_png(
-                            full_path, arcname, sink, scale_factor
+                            source, arcname, sink, scale_factor
                         ):
                             continue
                     elif scale_factor < 1.0 and not VideoUtils.is_video_file(full_path):
                         try:
-                            with Image.open(full_path) as img:
+                            with Image.open(source) as img:
                                 save_kwargs = {}
                                 exif_bytes = img.info.get("exif")
                                 if exif_bytes:
@@ -1060,15 +1099,22 @@ class ExportUtils:
                                     scale=scale_factor,
                                     save_kwargs=save_kwargs,
                                 )
+                        except UnidentifiedImageError as exc:
+                            logger.warning(
+                                "Left %s out of the export: %s", full_path, exc
+                            )
+                            continue
                         except Exception as exc:
                             logger.warning(
                                 "Failed to resize %s (%s); falling back to original.",
                                 full_path,
                                 exc,
                             )
-                            sink.write(full_path, arcname=arcname)
+                            source.seek(0)
+                            sink.write(source, arcname=arcname)
                     else:
-                        sink.write(full_path, arcname=arcname)
+                        source.seek(0)
+                        sink.write(source, arcname=arcname)
 
                     caption_text = None
                     if caption_mode_d == "description":
@@ -1138,7 +1184,7 @@ class ExportUtils:
                     if VideoUtils.is_video_file(full_path):
                         continue
                     try:
-                        with Image.open(full_path) as img:
+                        with Image.open(source) as img:
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
@@ -1578,7 +1624,7 @@ class ExportUtils:
 
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
                 ExportUtils._write_export_pictures(
-                    zip_file,
+                    _ZipSink(zip_file),
                     server,
                     task_id,
                     export_tasks,

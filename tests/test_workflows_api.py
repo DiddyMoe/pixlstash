@@ -12546,9 +12546,13 @@ def i2i(runnable, monkeypatch, tmp_path):
         lambda url: (json.loads(json.dumps(I2I_OBJECT_INFO)), None),
     )
 
-    def fake_upload(base_url, path, upload_name=None):
+    def fake_upload(base_url, source, upload_name=None):
         state.uploads.append(
-            {"path": path, "name": upload_name, "submitted": len(runnable.submitted)}
+            {
+                "path": source.name,
+                "name": upload_name,
+                "submitted": len(runnable.submitted),
+            }
         )
         return upload_name
 
@@ -13469,8 +13473,8 @@ def _uploads_with_pixels(i2i) -> list[dict]:
     """Record each upload's pixels too: a masked upload's file is temporary."""
     seen: list[dict] = []
 
-    def upload(base_url, path, upload_name=None):
-        with Image.open(path) as image:
+    def upload(base_url, source, upload_name=None):
+        with Image.open(source) as image:
             seen.append({"name": upload_name, "pixels": np.array(image)})
         return upload_name
 
@@ -13500,6 +13504,56 @@ def test_a_selection_rides_in_the_uploads_alpha_as_its_mask(i2i):
     assert (upload["pixels"][..., :3] == (200, 40, 40)).all()
     assert "-mask-" in upload["name"] and upload["name"].endswith(".png")
     assert i2i.submitted[0]["graph"]["5"]["inputs"]["image"] == upload["name"]
+
+
+@pytest.mark.parametrize("selection", [None, LEFT_HALF], ids=["plain", "masked"])
+def test_a_picture_swapped_after_its_check_is_not_uploaded(i2i, selection):
+    """A reference picture swapped, after its check, for a link to a picture
+    in the library folder. Nothing goes to ComfyUI, with a selection's mask in
+    it or without; a picture nobody swapped still goes up."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    private = os.path.join(i2i.server.vault.image_root, "private.png")
+    Image.new("RGB", (20, 10), (0, 0, 255)).save(private)
+    swapped = _real_picture(i2i.server, i2i.tmp_path, "swapped.png")
+    kept = _real_picture(i2i.server, i2i.tmp_path, "kept.png")
+    check = workflows_routes.picture_file_to_send
+
+    def checked_then_swapped(server, stored_path):
+        sendable = check(server, stored_path)
+        if stored_path == str(i2i.tmp_path / "swapped.png"):
+            os.unlink(stored_path)
+            os.symlink(private, stored_path)
+        return sendable
+
+    sent: list[bytes] = []
+
+    def comfyui_accepts(method, url, data, **kwargs):
+        sent.append(data)
+        return SimpleNamespace(
+            status_code=200, text="", json=lambda: {"name": "up.png"}
+        )
+
+    i2i.monkeypatch.setattr(
+        workflows_routes, "picture_file_to_send", checked_then_swapped
+    )
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_upload_image_to_comfyui",
+        comfyui_service._upload_image_to_comfyui,
+    )
+    i2i.monkeypatch.setattr(comfyui_service, "bounded_request", comfyui_accepts)
+    body = {"target": RUN_WF, "selection": selection}
+    try:
+        with pytest.raises(OSError, match="changed after it was checked"):
+            i2i.owner.post(
+                f"{API}/workflows/run", json={**body, "picture_ids": [swapped]}
+            )
+        assert sent == []
+        r = i2i.owner.post(f"{API}/workflows/run", json={**body, "picture_ids": [kept]})
+        assert r.status_code == 200, r.text
+        assert len(sent) == 1
+    finally:
+        os.remove(private)
 
 
 def test_a_selection_is_refused_where_nothing_reads_the_mask(i2i):

@@ -871,9 +871,8 @@ def _export(library, scale_factor, **extra):
     members = {}
 
     class Sink:
-        def write(self, full_path, arcname):
-            with open(full_path, "rb") as fh:
-                members[arcname] = fh.read()
+        def write(self, source, arcname):
+            members[arcname] = source.read()
 
         def writestr(self, arcname, data):
             members[arcname] = data

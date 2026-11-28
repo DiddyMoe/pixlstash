@@ -357,9 +357,9 @@ def test_a_picture_reaches_comfyui_as_the_form_it_reads(tmp_path):
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(answer))
         conn.sendall(answer)
 
-    with _Peer(handler) as peer:
+    with _Peer(handler) as peer, open(picture, "rb") as source:
         name = comfyui_service._upload_image_to_comfyui(
-            peer.url, str(picture), "test-named.png"
+            peer.url, source, "test-named.png"
         )
     assert name == "test-sub/test-out.png"
     head, _, body = asked[0].partition(b"\r\n\r\n")

@@ -39,6 +39,8 @@ from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolde
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap, registry
 from pixlstash.hub.registry import LibraryOverlapError, LibraryRegistry
+from pixlstash.routes import share as share_routes
+from pixlstash.routes.pictures import _serving
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.services.scrapheap_service import (
@@ -50,6 +52,7 @@ from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils import path_utils, reference_folder_validator
+from pixlstash.utils.service import export_utils
 from pixlstash.utils.path_utils import path_is_within, plain_spelling, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
@@ -791,9 +794,11 @@ def test_writeback_honours_a_legitimate_existing_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(server, file_path: str, reference_folder_id=None, fmt=None) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path, reference_folder_id=reference_folder_id, format=fmt
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -966,8 +971,8 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         _cleanup(linked_sub)
 
 
-def _exported_members(client) -> list[bytes]:
-    started = client.get(f"{API_PREFIX}/pictures/export")
+def _exported_members(client, **params) -> list[bytes]:
+    started = client.get(f"{API_PREFIX}/pictures/export", params=params)
     assert started.status_code == 200, started.text
     task_id = started.json()["task_id"]
     for _ in range(150):
@@ -1062,3 +1067,122 @@ def test_a_reference_picture_linked_into_system_or_pixlstash_data_is_not_sent(
     assert _exported_members(owner) == sorted(
         [elsewhere.read_bytes(), (folder / "plain.png").read_bytes()]
     )
+
+
+def _owner(server) -> TestClient:
+    owner = TestClient(server.api)
+    login = owner.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+    return owner
+
+
+def _swap_after_check(monkeypatch, module, swaps: dict) -> None:
+    """Swap each stored path in *swaps* for a link to its target, once, right
+    after ``module``'s ``picture_file_to_send`` passed it: a writer of the
+    reference folder racing the read."""
+    check = module.picture_file_to_send
+
+    def checked_then_swapped(srv, stored_path):
+        sendable = check(srv, stored_path)
+        target = swaps.pop(stored_path, None)
+        if target is not None:
+            os.unlink(stored_path)
+            os.symlink(target, stored_path)
+        return sendable
+
+    monkeypatch.setattr(module, "picture_file_to_send", checked_then_swapped)
+
+
+@pytest.mark.parametrize(
+    "ext, params",
+    [
+        ("gif", {}),
+        ("png", {"keep_generation_data": "true"}),
+        ("png", {"resolution": "half"}),
+    ],
+)
+def test_an_export_reads_only_the_file_that_passed_the_check(
+    server, tmp_path, monkeypatch, ext, params
+):
+    """A reference picture swapped for a link to ``vault.db`` after its check.
+
+    Left out of the ZIP whether it would be copied as it is (a GIF, or "Keep
+    the workflow" on) or resized; the picture beside it is still exported.
+    """
+    folder = tmp_path / "refs"
+    folder_id = _add_reference_folder(server, str(folder))
+    for name in ("swapped", "kept"):
+        _write_png(str(folder / f"{name}.png"))
+        if ext != "png":
+            Image.open(folder / f"{name}.png").save(folder / f"{name}.{ext}")
+        _add_picture(server, str(folder / f"{name}.{ext}"), folder_id)
+    vault_db = os.path.join(server.vault.image_root, "vault.db")
+    _swap_after_check(
+        monkeypatch, export_utils, {str(folder / f"swapped.{ext}"): vault_db}
+    )
+
+    members = _exported_members(_owner(server), **params)
+
+    assert [m for m in members if m.startswith(b"SQLite format 3")] == []
+    assert len(members) == 1
+    Image.open(io.BytesIO(members[0])).verify()
+
+
+def test_an_export_at_a_smaller_size_leaves_out_a_picture_pil_cannot_identify(
+    server, tmp_path
+):
+    """A ``.png`` whose bytes open as a PNG and then are not one: a resized
+    export that keeps the workflow (so nothing strips the file) leaves it out
+    rather than copying its bytes as they are."""
+    folder = tmp_path / "refs"
+    folder_id = _add_reference_folder(server, str(folder))
+    _write_png(str(folder / "kept.png"))
+    (folder / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"not a PNG" * 8)
+    for name in ("kept", "broken"):
+        _add_picture(server, str(folder / f"{name}.png"), folder_id, "PNG")
+
+    members = _exported_members(
+        _owner(server), resolution="half", keep_generation_data="true"
+    )
+
+    assert len(members) == 1
+    Image.open(io.BytesIO(members[0])).verify()
+
+
+def test_a_picture_re_encoded_to_be_served_is_read_from_the_file_that_passed_the_check(
+    server, tmp_path, monkeypatch
+):
+    """Swapped, after its check, for a link to a picture in the library folder.
+
+    A watermarked READ token and a watermarked share link re-encode the
+    picture rather than send its file; neither sends the library's picture,
+    and the picture nobody swapped is still sent to both.
+    """
+    private = os.path.join(server.vault.image_root, "private.png")
+    _write_png(private)
+    folder = tmp_path / "refs"
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = {}
+    for name in ("read", "share", "kept"):
+        _write_png(str(folder / f"{name}.png"))
+        ids[name] = _add_picture(server, str(folder / f"{name}.png"), folder_id, "PNG")
+    owner = _owner(server)
+    reader = bearer_client(server, mint_read_token(owner, "read", watermark=True))
+
+    def shared(pid):
+        share = mint_read_token(
+            owner, "share", resource_type="picture", resource_id=pid, watermark=True
+        )
+        return TestClient(server.api).get(f"http://testserver/share/{share}.png")
+
+    _swap_after_check(monkeypatch, _serving, {str(folder / "read.png"): private})
+    _swap_after_check(monkeypatch, share_routes, {str(folder / "share.png"): private})
+    try:
+        assert reader.get(f"{API_PREFIX}/pictures/{ids['read']}.png").status_code == 500
+        assert shared(ids["share"]).status_code == 500
+        assert reader.get(f"{API_PREFIX}/pictures/{ids['kept']}.png").status_code == 200
+        assert shared(ids["kept"]).status_code == 200
+    finally:
+        os.remove(private)

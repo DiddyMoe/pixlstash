@@ -19,6 +19,7 @@ from PIL import Image
 from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.services import share_service
+from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,10 @@ def create_router(server) -> APIRouter:
         # extension and Content-Type remain consistent.
         if fmt_lower in ("heic", "heif") or apply_wm:
             try:
-                with Image.open(file_path) as pil_img:
+                with (
+                    open(file_path, "rb", opener=checked_opener(file_stat)) as source,
+                    Image.open(source) as pil_img,
+                ):
                     if apply_wm:
                         wm_bytes = share_service.get_user_watermark_bytes(
                             server.hub_engine, matched_token.user_id
