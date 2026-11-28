@@ -259,6 +259,63 @@ def test_an_unpaged_listing_past_the_ceiling_counts_every_stack(env):
     assert {pic["stack_count"] for pic in r.json()} == {1}
 
 
+def test_a_person_past_the_ceiling_counts_and_pages_by_likeness(env):
+    """A person on OVER pictures counts and pages under the likeness sort.
+
+    The person's pictures are the sort's candidates, which the count, the
+    page and the stack collapse each read.
+    """
+    server, owner, pool_ids, _set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def seed(session):
+        person = Character(name="idlist-likeness")
+        session.add(person)
+        session.flush()
+        for n, pid in enumerate(pool_ids):
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=6,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                    features=np.full(8, 1.0 + n, np.float32).tobytes(),
+                )
+            )
+        session.commit()
+        return int(person.id)
+
+    def unseed(session, person_id):
+        session.exec(delete(Face).where(Face.character_id == person_id))
+        session.exec(delete(Character).where(Character.id == person_id))
+        session.commit()
+
+    person_id = server.vault.db.run_task(seed)
+    view = {
+        "character_id": person_id,
+        "sort": "CHARACTER_LIKENESS",
+        "reference_character_id": person_id,
+    }
+    try:
+        with _sqlite_variable_ceiling(server):
+            count = client.get(
+                f"{API_PREFIX}/pictures/count",
+                params={**view, "stack_leaders_only": "true"},
+            )
+            page = client.get(
+                f"{API_PREFIX}/pictures", params={**view, "limit": 10, "fields": "grid"}
+            )
+    finally:
+        server.vault.db.run_task(unseed, person_id)
+    assert (count.status_code, page.status_code) == (200, 200), (count.text, page.text)
+    assert count.json()["count"] == OVER
+    assert len(page.json()) == 10
+    assert {pic["id"] for pic in page.json()} <= set(pool_ids)
+
+
 def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):
     """``GET /pictures/search?character_ids=..`` finds the last person's picture."""
     server, owner, pool_ids, _set_id, person_id = env

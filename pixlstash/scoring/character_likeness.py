@@ -29,6 +29,7 @@ from pixlstash.services.face_clusters import reference_cluster_faces
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -598,7 +599,7 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
         sibling_in_scope,
     ]
     if candidate_ids is not None:
-        conditions.append(sibling.id.in_(candidate_ids))
+        conditions.append(in_json(sibling.id, candidate_ids))
     cur_pos = func.coalesce(Picture.stack_position, 999999)
     sib_pos = func.coalesce(sibling.stack_position, 999999)
     conditions.append(
@@ -706,7 +707,7 @@ def find_pictures_by_character_likeness_sql(
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
-            query = query.where(Face.picture_id.in_(candidate_ids))
+            query = query.where(in_json(Face.picture_id, candidate_ids))
         return session.exec(query).all()
 
     rows = server.vault.db.run_task(run_query, priority=DBPriority.IMMEDIATE)
@@ -801,7 +802,7 @@ def count_pictures_by_character_likeness(
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
-            query = query.where(Face.picture_id.in_(candidate_ids))
+            query = query.where(in_json(Face.picture_id, candidate_ids))
         result = session.exec(query).first()
         return int(result) if result is not None else 0
 
