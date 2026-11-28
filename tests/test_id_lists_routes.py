@@ -257,6 +257,31 @@ def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):
     assert candidates == [[pool_ids[-1]]]
 
 
+def test_a_people_filter_past_the_ceiling_lists_every_persons_pictures(env):
+    """``GET /pictures?character_ids=..`` naming OVER people lists the last one's."""
+    server, owner, pool_ids, _set_id, person_id = env
+
+    def assign(session):
+        face = Face(
+            picture_id=pool_ids[-1],
+            frame_index=0,
+            face_index=5,
+            character_id=person_id,
+            bbox=[0, 0, 8, 8],
+        )
+        session.add(face)
+        session.commit()
+
+    server.vault.db.run_task(assign)
+    people = [person_id + OVER + n for n in range(OVER - 1)] + [person_id]
+    with _sqlite_variable_ceiling(server):
+        r = owner.get(
+            f"{API_PREFIX}/pictures", params={"character_ids": people, "fields": "grid"}
+        )
+    assert r.status_code == 200, r.text
+    assert [pic["id"] for pic in r.json()] == [pool_ids[-1]]
+
+
 def test_a_person_past_the_ceiling_is_narrowed_to_a_project_whole(env):
     """A person on OVER pictures, half of them in a project, splits by project."""
     server, owner, pool_ids, _set_id, _person_id = env

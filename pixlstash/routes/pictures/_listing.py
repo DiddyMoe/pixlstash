@@ -1535,7 +1535,11 @@ def select_pictures_for_listing(
                 # Fetch picture_ids keyed by character for all chars
                 rows = session.exec(
                     select(Face.character_id, Face.picture_id).where(
-                        Face.character_id.in_(ids)
+                        Face.character_id.in_(
+                            scope_id_subquery(
+                                session, ids, name="_pixlstash_listing_ids"
+                            )
+                        )
                     )
                 ).all()
                 members_by_char: dict[int, set[int]] = {cid: set() for cid in ids}
