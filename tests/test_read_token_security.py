@@ -2162,7 +2162,7 @@ class TestResourceScopedReadTokenIsolation:
         pic_b is stacked under pic_a and both sit in a private set, written in
         the DB so pic_b stays out of set A. The project holds pic_a and the
         private set but not pic_b. Every token asks about pic_a only, which each
-        of them can see.
+        of them can see. Set A's view and member list expand the stack too.
         """
 
         def _seed(session: Session):
@@ -2258,6 +2258,28 @@ class TestResourceScopedReadTokenIsolation:
                     f"set membership told the {name} token about pictures or "
                     f"sets outside its scope: {r.json()}"
                 )
+
+            # Set A's view and member list take in pic_a's stack the same way.
+            hdr = {"Authorization": f"Bearer {env.token_a}"}
+            expand = {"expand_stacks": "true"}
+            for who, reader, headers, shown in (
+                ("owner", env.owner_client, None, {env.pic_a, env.pic_b}),
+                ("set A token", TestClient(env.server.api), hdr, {env.pic_a}),
+            ):
+                r = reader.get(
+                    f"{API}/picture_sets/{env.set_a}", params=expand, headers=headers
+                )
+                assert r.status_code == 200, r.text
+                ids = {row["id"] for row in r.json()["pictures"]}
+                assert ids == shown, f"the {who}'s view of set A"
+                r = reader.get(
+                    f"{API}/picture_sets/{env.set_a}/members",
+                    params=expand,
+                    headers=headers,
+                )
+                assert r.status_code == 200, r.text
+                ids = set(r.json()["picture_ids"])
+                assert ids == shown, f"the {who}'s member list of set A"
         finally:
             env.server.vault.db.run_task(_unseed)
 

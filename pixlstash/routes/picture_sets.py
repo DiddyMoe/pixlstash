@@ -1439,6 +1439,10 @@ def create_router(server) -> APIRouter:
 
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
+        # A set's members need not hold the whole stack, so a token's view
+        # takes in only the siblings it may see.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+
         def expand_with_stack_members(session, ids):
             if not ids:
                 return ids
@@ -1467,6 +1471,7 @@ def create_router(server) -> APIRouter:
                 picture_id
                 for picture_id, deleted in session.exec(extra_query).all()
                 if not deleted
+                and (scope_allowed is None or picture_id in scope_allowed)
             ]
             return list(set(ids) | set(extra))
 
@@ -1902,6 +1907,9 @@ def create_router(server) -> APIRouter:
         include_deleted: bool = Query(False),
         expand_stacks: bool = Query(False),
     ):
+        # As in the set view, a token takes in only the siblings it may see.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+
         def fetch_members(session, id, include_deleted, expand_stacks):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
@@ -1952,7 +1960,8 @@ def create_router(server) -> APIRouter:
                     | {
                         picture_id
                         for picture_id, deleted in extra
-                        if include_deleted or not deleted
+                        if (include_deleted or not deleted)
+                        and (scope_allowed is None or picture_id in scope_allowed)
                     }
                 )
 
