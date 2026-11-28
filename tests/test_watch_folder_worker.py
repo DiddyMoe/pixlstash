@@ -1072,6 +1072,30 @@ def _imported(server, result) -> dict:
     return {picture.original_file_name: picture for picture in pictures}
 
 
+def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(watch_server, tmp_path):
+    """The copy is skipped, and kept under delete-after-import, as a file whose
+    content the library already had is."""
+    root = tmp_path / "watch"
+    data = _write_picture(root / "a.png")
+    (root / "a (1).png").write_bytes(data)
+    candidates = [
+        {
+            "file_path": str(root / name),
+            "delete_after_import": True,
+            "import_source_folder": str(root),
+        }
+        for name in ("a.png", "a (1).png")
+    ]
+
+    result = watch_folder_import_task.WatchFolderImportTask(
+        watch_server.vault.db, candidates, len(candidates)
+    )._run_task()
+
+    assert list(_imported(watch_server, result)) == ["a.png"]
+    assert not (root / "a.png").exists()
+    assert (root / "a (1).png").read_bytes() == data
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_in_the_watch_folder_is_not_offered(watch_server, tmp_path):
     """Opening a named pipe to read waits for a writer, so one named like a

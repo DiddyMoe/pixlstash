@@ -223,6 +223,9 @@ class WatchFolderImportTask(BaseTask):
         # which keeps a transient hash/import error (e.g. a momentary
         # PermissionError on a just-copied file) from dropping the file forever.
         failed_paths: list[str] = []
+        # This pass's new pictures by (sampled hash, size). They are inserted
+        # after the loop, so the lookup below cannot see them.
+        pass_pictures: dict[import_dedup_service.ContentKey, list[Picture]] = {}
 
         for candidate in self._candidate_files:
             if self._stop_event.is_set():
@@ -273,14 +276,28 @@ class WatchFolderImportTask(BaseTask):
                 # match in the Scrapheap is skipped too and left there, because a
                 # file kept in a watch folder is offered again after every restart
                 # and restoring it each time would undo the owner's cleanup.
+                content_key = (pixel_sha, size_bytes)
                 candidates = self._db.run_task(
                     import_dedup_service.load_match_candidates_in_session,
-                    [(pixel_sha, size_bytes)],
+                    [content_key],
                 )
+                alike = pass_pictures.get(content_key, [])
                 existing = None
-                if candidates:
+                repeat = False
+                if candidates or alike:
                     try:
                         full_sha = ImageUtils.calculate_full_hash_from_file(source)
+                        # A copy of an earlier file of this pass is compared
+                        # with the library copy that file was given.
+                        repeat = any(
+                            ImageUtils.calculate_full_hash_from_file_path(
+                                ImageUtils.resolve_picture_path(
+                                    self._db.image_root, pic.file_path
+                                )
+                            )
+                            == full_sha
+                            for pic in alike
+                        )
                     except Exception as exc:
                         logger.warning(
                             "Failed to read watched file %s in full: %s "
@@ -300,6 +317,13 @@ class WatchFolderImportTask(BaseTask):
                     logger.debug(
                         "Already have picture %d with the content of %s, skipping",
                         existing.id,
+                        file_path,
+                    )
+                    self._processed_count += 1
+                    continue
+                if repeat:
+                    logger.debug(
+                        "An earlier file of this pass has the content of %s, skipping",
                         file_path,
                     )
                     self._processed_count += 1
@@ -330,6 +354,7 @@ class WatchFolderImportTask(BaseTask):
                     attach_sidecars(pic, file_path, read_text=_caption_reader(root))
 
                     new_pictures.append(pic)
+                    pass_pictures.setdefault(content_key, []).append(pic)
 
                     # A manual workflow's run tags its output's name (#1688).
                     pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
