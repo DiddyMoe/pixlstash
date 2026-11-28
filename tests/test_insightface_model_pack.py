@@ -1031,7 +1031,10 @@ def test_detections_skip_a_picture_given_a_face_by_hand_since_its_batch_was_read
     task = FaceExtractionTask(
         database=_FakeDB(engine, str(tmp_path)),
         engine=_make_engine("auraface"),
-        pictures=[],
+        pictures=[
+            types.SimpleNamespace(id=drawn_id, file_path="drawn.jpg"),
+            types.SimpleNamespace(id=other_id, file_path="other.jpg"),
+        ],
     )
     task._flush_to_db(
         [
@@ -1075,7 +1078,10 @@ def test_detections_skip_a_picture_deleted_for_good_since_its_batch_was_read(
     task = FaceExtractionTask(
         database=_FakeDB(engine, str(tmp_path)),
         engine=_make_engine("auraface"),
-        pictures=[],
+        pictures=[
+            types.SimpleNamespace(id=purged_id, file_path="purged.jpg"),
+            types.SimpleNamespace(id=other_id, file_path="other.jpg"),
+        ],
     )
     task._flush_to_db(
         [
@@ -1096,6 +1102,60 @@ def test_detections_skip_a_picture_deleted_for_good_since_its_batch_was_read(
             for pic_id in (purged_id, other_id)
         }
     assert bboxes == {purged_id: [], other_id: [[5, 5, 25, 25]]}
+
+
+def test_detections_skip_a_purged_picture_s_id_taken_by_an_import(tmp_path):
+    """A purged picture's id can go to the next import (no AUTOINCREMENT); the
+    newcomer is another file and takes neither the faces nor the crop."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        other = Picture(file_path="other.jpg")
+        session.add(other)
+        session.commit()
+        purged = Picture(file_path="purged.jpg", deleted=True)
+        session.add(purged)
+        session.commit()
+        other_id, purged_id = other.id, purged.id
+        session.delete(purged)
+        session.commit()
+        newcomer = Picture(file_path="newcomer.jpg")
+        session.add(newcomer)
+        session.commit()
+        assert newcomer.id == purged_id
+
+    task = FaceExtractionTask(
+        database=_FakeDB(engine, str(tmp_path)),
+        engine=_make_engine("auraface"),
+        pictures=[
+            types.SimpleNamespace(id=other_id, file_path="other.jpg"),
+            types.SimpleNamespace(id=purged_id, file_path="purged.jpg"),
+        ],
+    )
+    crop = {"width": 7, "height": 7, "x": 1, "y": 1, "side": 5}
+    task._flush_to_db(
+        [
+            Face(
+                picture_id=purged_id, frame_index=0, face_index=0, bbox=[12, 12, 38, 38]
+            ),
+            Face(picture_id=other_id, frame_index=0, face_index=0, bbox=[5, 5, 25, 25]),
+        ],
+        [(purged_id, crop), (other_id, crop)],
+    )
+
+    with Session(engine) as session:
+        bboxes = {
+            pic_id: [
+                face.bbox
+                for face in session.exec(select(Face).where(Face.picture_id == pic_id))
+            ]
+            for pic_id in (purged_id, other_id)
+        }
+        widths = {
+            pic_id: session.get(Picture, pic_id).thumbnail_width
+            for pic_id in (purged_id, other_id)
+        }
+    assert bboxes == {purged_id: [], other_id: [[5, 5, 25, 25]]}
+    assert widths == {purged_id: None, other_id: 7}
 
 
 # --------------------------------------------------------------------------- #

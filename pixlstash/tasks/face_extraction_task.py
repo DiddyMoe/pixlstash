@@ -1114,6 +1114,9 @@ class FaceExtractionTask(BaseTask):
     ):
         """Submit the face rows and thumbnail crops to the writer; return the future.
 
+        The future's result is the ids of the pictures the write left out
+        because their row no longer names the file the batch read.
+
         Called AFTER releasing the inference semaphore so that the SQLite
         commit does not block the next task from starting inference. The
         caller does not wait on the returned future: `_run_task` keeps it in
@@ -1124,19 +1127,26 @@ class FaceExtractionTask(BaseTask):
         """
         if not bulk_faces and not bulk_thumbnail_crops:
             return None
+        read_paths = {pic.id: pic.file_path for pic in self._pictures}
 
         def bulk_write(session, faces, crops):
             # A picture is detected only while it has no face row, but since the
             # batch was read a face drawn by hand may hold a slot these
-            # detections would also take, or the picture may have been purged.
-            still_faceless = set(
-                session.exec(
-                    select(Picture.id).where(
-                        Picture.id.in_({face.picture_id for face in faces}),
-                        ~Picture.faces.any(),
+            # detections would also take, or the picture may have been purged
+            # and an import given its id to another file.
+            batch = {face.picture_id for face in faces}
+            as_read = {
+                picture_id: has_faces
+                for picture_id, file_path, has_faces in session.exec(
+                    select(Picture.id, Picture.file_path, Picture.faces.any()).where(
+                        Picture.id.in_(batch)
                     )
                 ).all()
-            )
+                if file_path == read_paths.get(picture_id)
+            }
+            still_faceless = {
+                picture_id for picture_id, has_faces in as_read.items() if not has_faces
+            }
             for face in faces:
                 if face.picture_id in still_faceless:
                     session.add(face)
@@ -1153,7 +1163,7 @@ class FaceExtractionTask(BaseTask):
 
             for picture_id, crop in crops:
                 picture = session.get(Picture, picture_id)
-                if picture is None:
+                if picture is None or picture.file_path != read_paths.get(picture_id):
                     continue
                 if crop:
                     picture.thumbnail_width = crop.get("width")
@@ -1167,6 +1177,7 @@ class FaceExtractionTask(BaseTask):
             except Exception as exc:
                 session.rollback()
                 logger.warning("Bulk thumbnail crop update failed: %s", exc)
+            return batch - as_read.keys()
 
         # A face insert that fails fails the returned future, so nothing waiting
         # on it takes the rows as landed. A crop update that fails is only

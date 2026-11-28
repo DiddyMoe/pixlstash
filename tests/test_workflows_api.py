@@ -21317,7 +21317,12 @@ def _finished_face_extraction(vault, *picture_ids):
     Its ``pending_writes`` start empty; a test sets the face writes it left on
     the writer, which the real task submits and does not wait for.
     """
-    task = FaceExtractionTask(database=vault.db, engine=None, pictures=[])
+    pictures = vault.db.run_task(
+        lambda session: session.exec(
+            select(Picture.id, Picture.file_path).where(Picture.id.in_(picture_ids))
+        ).all()
+    )
+    task = FaceExtractionTask(database=vault.db, engine=None, pictures=pictures)
     task.status = TaskStatus.COMPLETED
     task.result = {
         "changed_count": len(picture_ids),
@@ -21548,6 +21553,90 @@ def test_a_person_waiting_on_faces_outlasts_a_face_batch_that_rolled_back(
         assert not {EventType.CHANGED_CHARACTERS, EventType.CHANGED_FACES} & set(events)
         assert not watcher.done()
         assert isinstance(write.exception(timeout=10), IntegrityError)
+    finally:
+        with vault._planner_watchers_lock:
+            vault._planner_watchers.pop(key, None)
+        vault.db.run_task(clear)
+
+
+def test_a_person_waiting_on_faces_outlasts_a_picture_moved_since_the_read(
+    runnable, person_lora
+):
+    """The write leaves out a picture whose row no longer names the file the
+    batch read, so the picture got no face: its person keeps waiting, and
+    whoever waits on its faces is not told they are in."""
+    vault = runnable.server.vault
+    moved: list[int] = []
+    watcher = Future()
+    events: list = []
+
+    def seed(session):
+        picture = Picture(
+            file_path="test-moved-before.png",
+            deleted=False,
+            pending_character_id=person_lora,
+        )
+        session.add(picture)
+        session.commit()
+        session.add(
+            PicturePendingPerson(picture_id=picture.id, character_id=person_lora)
+        )
+        session.commit()
+        moved.append(picture.id)
+
+    def move(session):
+        session.get(Picture, moved[0]).file_path = "test-moved-after.png"
+        session.commit()
+
+    def state(session):
+        return {
+            "pending": session.get(Picture, moved[0]).pending_character_id,
+            "people": session.exec(
+                select(PicturePendingPerson.character_id).where(
+                    PicturePendingPerson.picture_id == moved[0]
+                )
+            ).all(),
+            "faces": session.exec(
+                select(Face.id).where(Face.picture_id == moved[0])
+            ).all(),
+        }
+
+    def clear(session):
+        session.exec(delete(Face).where(Face.picture_id.in_(moved)))
+        session.exec(
+            delete(PicturePendingPerson).where(
+                PicturePendingPerson.picture_id.in_(moved)
+            )
+        )
+        session.exec(delete(Picture).where(Picture.id.in_(moved)))
+        session.commit()
+
+    runnable.monkeypatch.setattr(
+        vault, "notify", lambda event, *a, **k: events.append(event)
+    )
+    try:
+        vault.db.run_task(seed)
+        key = (TaskType.FACE_EXTRACTION, Picture, moved[0], "faces")
+        with vault._planner_watchers_lock:
+            vault._planner_watchers[key] = watcher
+        task = _finished_face_extraction(vault, moved[0])
+        vault.db.run_task(move)
+        task.pending_writes = [
+            task._flush_to_db(
+                [Face(picture_id=moved[0], face_index=0, bbox=[0, 0, 90, 90])], []
+            )
+        ]
+
+        vault._on_task_completed(task, None)
+        vault.db.run_task(lambda session: None, priority=DBPriority.LOW)
+
+        assert vault.db.run_task(state) == {
+            "pending": person_lora,
+            "people": [person_lora],
+            "faces": [],
+        }
+        assert not {EventType.CHANGED_CHARACTERS, EventType.CHANGED_FACES} & set(events)
+        assert not watcher.done()
     finally:
         with vault._planner_watchers_lock:
             vault._planner_watchers.pop(key, None)

@@ -2221,6 +2221,8 @@ class Vault:
 
         A write that failed put no rows down: its pictures stay unannounced
         and their pending people keep waiting for the extraction that lands.
+        So do the pictures a write left out because their row no longer names
+        the file the batch read.
 
         Until the match it queued has run, or it has settled without one, the
         completion is held in ``_face_followups`` for `stop` to wait on, so
@@ -2246,10 +2248,15 @@ class Vault:
                         failures,
                     )
                     return
-                self._notify_worker_ids_processed(TaskType.FACE_EXTRACTION, changed)
-                if picture_ids:
+                left_out = set().union(*(f.result() for f in writes))
+                self._notify_worker_ids_processed(
+                    TaskType.FACE_EXTRACTION,
+                    [entry for entry in changed if entry[1] not in left_out],
+                )
+                landed = [pid for pid in picture_ids if pid not in left_out]
+                if landed:
                     match = self._process_pending_character_assignments(
-                        picture_ids, wait=False
+                        landed, wait=False
                     )
             finally:
                 if match is None:

@@ -3327,9 +3327,10 @@ table cascading from both `picture` and `character`), which
 `Vault._process_pending_character_assignments` matches and deletes once the
 face rows a `FaceExtractionTask` wrote have landed: the task completes with
 them still queued on the writer (`pending_writes`), so the vault chains the
-match, queued at HIGH, on those writes, and a write that failed leaves the
-rows for the next extraction. A duplicate keeps the people it has, as it
-keeps its workflow, and projects are not touched: the run's destination
+match, queued at HIGH, on those writes, and a write that failed, or one that
+left a picture out because its row no longer names the file the batch read,
+leaves that picture's rows for the next extraction. A duplicate keeps the
+people it has, as it keeps its workflow, and projects are not touched: the run's destination
 decides those. **The request may name the people instead**:
 `RunRequest.character_ids` (the Run popup's *Pictures are of*), when sent, is
 the whole answer for every graph of the run, LoRAs or not, and `[]` is nobody,
