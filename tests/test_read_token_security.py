@@ -61,7 +61,9 @@ import json
 import tempfile
 import time
 import tracemalloc
+import zipfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1880,6 +1882,97 @@ class TestResourceScopedReadTokenIsolation:
             env.server.vault.db.run_task(_take_b_out_of_set_a)
             assert link_cover == cover(env.owner_client), (
                 "the link's cover is not the cover of pic_a alone"
+            )
+        finally:
+            env.server.vault.db.run_task(_unseed)
+
+    def test_a_project_link_exports_only_the_pictures_in_its_project(self, env):
+        """A project link's export holds only the pictures it may open.
+
+        The person and Set A are in the project, and so is pic_a. pic_b carries
+        the person's face and is in Set A, but in no project. The owner's export
+        holds both pictures under the person and under the set.
+        """
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            faces = [
+                Face(picture_id=pid, character_id=person.id)
+                for pid in (env.pic_a, env.pic_b)
+            ]
+            session.add_all(faces)
+            session.add(
+                CharacterProjectMember(character_id=person.id, project_id=env.project)
+            )
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+            session.commit()
+            files = dict(
+                session.exec(
+                    select(Picture.id, Picture.file_path).where(
+                        Picture.id.in_([env.pic_a, env.pic_b])
+                    )
+                ).all()
+            )
+            return [int(face.id) for face in faces], files
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.id.in_(face_ids)))
+            session.exec(
+                delete(PictureSetProjectMember).where(
+                    PictureSetProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def exported(client):
+            r = client.get(f"{API}/projects/{env.project}/export")
+            assert r.status_code == 200, r.text
+            held = {"person": [], "set": []}
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                for name in zf.namelist():
+                    if "/pictures/" not in name:
+                        continue
+                    kind = "person" if "/characters/" in name else "set"
+                    held[kind].append(by_bytes[zf.read(name)])
+            return {kind: sorted(pids) for kind, pids in held.items()}
+
+        face_ids, files = env.server.vault.db.run_task(_seed)
+        by_bytes = {
+            (Path(env.server.vault.image_root) / path).read_bytes(): pid
+            for pid, path in files.items()
+        }
+        try:
+            assert len(by_bytes) == 2, "pic_a and pic_b share their bytes"
+            # Unwatermarked, so each exported file is the stored file's bytes.
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+                watermark=False,
+            )
+            link = TestClient(
+                env.server.api, headers={"Authorization": f"Bearer {token}"}
+            )
+            both = sorted((env.pic_a, env.pic_b))
+            assert exported(env.owner_client) == {"person": both, "set": both}, (
+                "the owner's export does not hold pic_b, so the cut proves nothing"
+            )
+            assert exported(link) == {"person": [env.pic_a], "set": [env.pic_a]}, (
+                "the project link exports pic_b"
             )
         finally:
             env.server.vault.db.run_task(_unseed)
