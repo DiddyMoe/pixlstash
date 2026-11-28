@@ -2892,6 +2892,75 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_unseed)
 
+    def test_a_link_s_likeness_eligibility_reads_only_what_the_link_can_read(self, env):
+        """The single likeness read's No character rule counts only the people
+        and sets the link can read, as the No character grid does.
+
+        The project holds both pictures, Set A and Q. pic_a is in Set A; pic_b
+        is in Set B and shows R, both outside the project. To the owner both
+        pictures are assigned; to the link only pic_a is, until pic_b's face is
+        Q's.
+        """
+
+        def _seed(session: Session):
+            q, r = Character(name="Q"), Character(name="R")
+            session.add_all([q, r])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(character_id=q.id, project_id=env.project),
+                    PictureSetProjectMember(set_id=env.set_a, project_id=env.project),
+                    PictureProjectMember(picture_id=env.pic_a, project_id=env.project),
+                    PictureProjectMember(picture_id=env.pic_b, project_id=env.project),
+                ]
+            )
+            session.commit()
+            return int(q.id), int(r.id)
+
+        def _name_q(session: Session):
+            session.exec(
+                update(Face).where(Face.id == face_ids[0]).values(character_id=q_id)
+            )
+            session.commit()
+
+        def _unseed(session: Session):
+            for model in (PictureProjectMember, PictureSetProjectMember):
+                session.exec(delete(model).where(model.project_id == env.project))
+            session.commit()
+
+        q_id, r_id = env.server.vault.db.run_task(_seed)
+        face_ids = [_add_face(env.server, env.pic_b, r_id)]
+        link = TestClient(env.server.api)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        hdr = {"Authorization": f"Bearer {token}"}
+
+        def eligible(client, pid, headers=None):
+            r = client.get(
+                f"{API}/pictures/{pid}/character_likeness",
+                params={"reference_character_id": q_id, "character_id": "UNASSIGNED"},
+                headers=headers,
+            )
+            assert r.status_code == 200, r.text
+            return r.json()["eligible"]
+
+        try:
+            for pid, owner_sees, link_sees in (
+                (env.pic_a, False, False),
+                (env.pic_b, False, True),
+            ):
+                assert eligible(env.owner_client, pid) is owner_sees, pid
+                assert eligible(link, pid, hdr) is link_sees, pid
+            env.server.vault.db.run_task(_name_q)
+            assert eligible(link, env.pic_b, hdr) is False
+        finally:
+            _remove_faces(env.server, face_ids)
+            env.server.vault.db.run_task(_unseed)
+
     def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
         """Outside its grant a token gets one refusal, whether the picture is
         unstacked, stacked or missing, so the answer does not say which ids in

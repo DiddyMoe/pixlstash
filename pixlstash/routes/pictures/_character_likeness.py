@@ -35,7 +35,9 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
+    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     require_readable_character,
 )
 from pixlstash.utils.sqlite_ints import (
@@ -276,34 +278,30 @@ def register_routes(router, server):
         if not context:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        def has_assigned_faces(session):
-            face = session.exec(
-                select(Face.id).where(
-                    Face.picture_id == pic_id,
-                    Face.character_id.is_not(None),
-                )
-            ).first()
-            return face is not None
+        if character_id == "UNASSIGNED":
+            unassigned = Picture.build_unassigned_conditions(
+                readable_set_ids=fetch_scope_allowed_set_ids(server, request),
+                readable_character_ids=fetch_scope_allowed_character_ids(
+                    server, request
+                ),
+            )
 
-        def is_in_picture_set(session):
-            member = session.exec(
-                select(PictureSetMember.picture_id).where(
-                    PictureSetMember.picture_id == pic_id
+            def is_unassigned(session):
+                return (
+                    session.exec(
+                        select(Picture.id).where(Picture.id == pic_id, *unassigned)
+                    ).first()
+                    is not None
                 )
-            ).first()
-            return member is not None
 
-        if character_id == "UNASSIGNED" and (
-            server.vault.db.run_task(has_assigned_faces)
-            or server.vault.db.run_task(is_in_picture_set)
-        ):
-            # Eligibility-ineligible: a final answer, nothing more to compute.
-            return {
-                "picture_id": pic_id,
-                "character_likeness": None,
-                "eligible": False,
-                "ready": True,
-            }
+            if not server.vault.db.run_task(is_unassigned):
+                # Eligibility-ineligible: a final answer, nothing more to compute.
+                return {
+                    "picture_id": pic_id,
+                    "character_likeness": None,
+                    "eligible": False,
+                    "ready": True,
+                }
 
         def fetch_face_ids(session):
             query = select(Face.id).where(Face.picture_id == pic_id)
