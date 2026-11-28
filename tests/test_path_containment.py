@@ -58,7 +58,12 @@ from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
-from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_TAGS,
+    sniff_caption,
+    write_sidecar,
+    writeback_path,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -1684,3 +1689,40 @@ def test_a_named_pipe_put_in_after_the_check_is_not_decoded_for_a_new_picture(
     sizes = [picture.width for picture in built]
     shapes = [None if bgr is None else bgr.shape for bgr, _ in sampled]
     assert (sizes, shapes, freed) == ([None, None, 8], [None, (8, 8, 3)], [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_put_in_after_the_check_is_not_read_as_a_caption(
+    tmp_path, monkeypatch
+):
+    """The folder scan's caption sniff and the tag write-back's compare read
+    each check that the caption is a file, then read it: a named pipe put in
+    after that is not opened. The sniff finds no caption; the write-back
+    replaces the pipe with the caption."""
+    sniffed_pipe = str(tmp_path / "cat_tags.txt")
+    written_pipe = str(tmp_path / "dog_tags.txt")
+    is_file = os.path.isfile
+    monkeypatch.setattr(
+        os.path,
+        "isfile",
+        lambda path: path in (sniffed_pipe, written_pipe) or is_file(path),
+    )
+    # What the compare read opened, taken before the rewrite replaces the pipe.
+    compared = []
+    mkstemp = tempfile.mkstemp
+
+    def rewrite(*args, **kwargs):
+        compared.append(list(written_freed))
+        return mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", rewrite)
+
+    with named_pipe(sniffed_pipe) as sniffed_freed:
+        sniffed = sniff_caption(sniffed_pipe)
+    with named_pipe(written_pipe) as written_freed:
+        written = write_sidecar(written_pipe, "dog")
+        with open(written_pipe, encoding="utf-8") as handle:
+            content = handle.read()
+
+    assert (sniffed, sniffed_freed) == (None, [])
+    assert (compared, written is not None, content) == ([[]], True, "dog")

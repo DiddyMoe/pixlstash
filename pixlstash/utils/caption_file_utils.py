@@ -24,6 +24,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_path,
 )
@@ -182,7 +183,7 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
         logger.warning("Not reading caption file %s: %s", path, refusal)
         return None
     try:
-        with open(path, "rb") as fh:
+        with open(path, "rb", opener=regular_file_opener) as fh:
             head = fh.read(_SNIFF_BYTES)
     except OSError as exc:
         logger.warning("Could not read caption file %s: %s", path, exc)
@@ -499,7 +500,7 @@ def write_sidecar(path: str, content: str) -> float | None:
     # Regular files only: opening a named pipe to read waits for a writer.
     if os.path.isfile(path):
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(path, "r", encoding="utf-8", opener=regular_file_opener) as fh:
                 if fh.read() == content:
                     return get_sidecar_mtime(path)
         except OSError as exc:
