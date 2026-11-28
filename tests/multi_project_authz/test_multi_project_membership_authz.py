@@ -600,6 +600,13 @@ def test_scalar_project_id_is_derived_from_the_narrowed_list(env):
             assert payload["project_id"] is None, (
                 f"characters.{site}: scalar leaked to a character token"
             )
+        # A set link reads a person only through a face on the set's pictures,
+        # and the likeness sort refuses a reference it cannot read.
+        face_id = _make_face(env["server"], env["pic_a"])
+        r = owner.post(
+            f"{API}/characters/{env['char_id']}/faces", json={"face_ids": [face_id]}
+        )
+        assert r.status_code == 200, r.text
         set_headers = _bearer(mint("picture_set", env["set_id"]))
         for site, payload in _set_payloads(anon, env, set_headers).items():
             assert payload["project_id"] is None, (

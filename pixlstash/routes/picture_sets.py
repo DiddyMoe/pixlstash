@@ -61,6 +61,7 @@ from pixlstash.utils.service.filter_helpers import (
     filter_visible_project_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
+    require_readable_character,
     visible_project_ids,
 )
 from pixlstash.scoring import (
@@ -1543,6 +1544,7 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
+            require_readable_character(server, request, reference_character_id)
             pictures = find_pictures_by_character_likeness(
                 server,
                 character_id,

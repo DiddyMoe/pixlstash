@@ -385,6 +385,15 @@ def fetch_face_embeddings_by_picture(
     return db.run_immediate_read_task(_fetch, picture_id)
 
 
+def fetch_face_picture_id(db, face_id: int) -> int | None:
+    """Return the id of the picture *face_id* is on, or ``None`` if no such face."""
+
+    def _fetch(session, fid: int) -> int | None:
+        return session.exec(select(Face.picture_id).where(Face.id == fid)).first()
+
+    return db.run_immediate_read_task(_fetch, face_id)
+
+
 def fetch_face_embedding_by_face_id(
     db, face_id: int, model_pack: str | None = None
 ) -> list[np.ndarray]:

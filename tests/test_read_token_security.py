@@ -515,6 +515,28 @@ def _set_binned(server, picture_ids, binned: bool) -> None:
     server.vault.db.run_task(_write)
 
 
+def _add_face(server, picture_id: int, character_id: int | None) -> int:
+    """Give *picture_id* one face of *character_id*; return the face's id."""
+
+    def _write(session: Session) -> int:
+        face = Face(picture_id=picture_id, character_id=character_id)
+        session.add(face)
+        session.commit()
+        return int(face.id)
+
+    return server.vault.db.run_task(_write)
+
+
+def _remove_faces(server, face_ids) -> None:
+    """Delete the faces a test added; the library reset leaves Face rows alone."""
+
+    def _write(session: Session):
+        session.exec(delete(Face).where(Face.id.in_(list(face_ids))))
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
 def _reset_two_set_library(env) -> None:
     """Put the shared two-set library back on the shape its tests assume.
 
@@ -1673,9 +1695,9 @@ class TestResourceScopedReadTokenIsolation:
         on every listing surface, the deprecated alias and the likeness sort.
 
         Both pictures are binned and carry a face; pic_a is in set A, its face
-        is the person's and it is in the project, pic_b none of them. Every
-        reference-face rule wants a live picture, so the likeness sort's
-        reference is stubbed; its face query runs for real.
+        is the person's and it and the person are in the project, pic_b none of
+        them. Every reference-face rule wants a live picture, so the likeness
+        sort's reference is stubbed; its face query runs for real.
         """
         features = np.ones(8, np.float32).tobytes()
 
@@ -1690,6 +1712,9 @@ class TestResourceScopedReadTokenIsolation:
             session.add_all(faces)
             session.add(
                 PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=person.id, project_id=env.project)
             )
             session.commit()
             return int(person.id), [int(face.id) for face in faces]
@@ -1832,11 +1857,13 @@ class TestResourceScopedReadTokenIsolation:
         test_character_likeness_query_respects_project_filter in
         test_server.py) to simply echo back whatever candidate_ids it was
         given by _listing.py, so this test isolates exactly the wiring
-        question: does the picture-scope narrowing ever reach that call.
+        question: does the picture-scope narrowing ever reach that call. The
+        reference has a face on the granted picture, so the token can read it.
         """
         r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
         assert r.status_code == 200, r.text
         ref_char_id = r.json()["character"]["id"]
+        ref_face_id = _add_face(env.server, env.pic_a, ref_char_id)
 
         pic_token = mint_read_token(
             env.owner_client,
@@ -1868,19 +1895,22 @@ class TestResourceScopedReadTokenIsolation:
 
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {pic_token}"}
-        with patch.object(
-            listing_module,
-            "find_pictures_by_character_likeness_sql",
-            fake_find_pictures_by_character_likeness_sql,
-        ):
-            r = client.get(
-                f"{API}/pictures",
-                params={
-                    "sort": "CHARACTER_LIKENESS",
-                    "reference_character_id": str(ref_char_id),
-                },
-                headers=hdr,
-            )
+        try:
+            with patch.object(
+                listing_module,
+                "find_pictures_by_character_likeness_sql",
+                fake_find_pictures_by_character_likeness_sql,
+            ):
+                r = client.get(
+                    f"{API}/pictures",
+                    params={
+                        "sort": "CHARACTER_LIKENESS",
+                        "reference_character_id": str(ref_char_id),
+                    },
+                    headers=hdr,
+                )
+        finally:
+            _remove_faces(env.server, [ref_face_id])
         assert r.status_code == 200, r.text
         ids = {p["id"] for p in r.json()}
         # Exactly the granted picture: the stub echoes back whatever
@@ -2446,10 +2476,12 @@ class TestResourceScopedReadTokenIsolation:
         and GPU-free; the out-of-scope (negative) path is rejected by
         ``enforce_picture_scope`` before any ML/DB work runs.
         """
-        # A reference character is required by the endpoint's query.
+        # A reference character is required by the endpoint's query; its face
+        # on pic_a lets the set-A token read it.
         r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
         assert r.status_code == 200, r.text
         ref_char_id = r.json()["character"]["id"]
+        ref_face_id = _add_face(env.server, env.pic_a, ref_char_id)
 
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
@@ -2474,23 +2506,26 @@ class TestResourceScopedReadTokenIsolation:
         def _fake_compute_likeness(reference_faces, candidate_faces):
             return {}
 
-        with (
-            patch.object(
-                likeness_module,
-                "select_reference_faces_for_character",
-                _fake_select_reference_faces,
-            ),
-            patch.object(
-                likeness_module,
-                "compute_character_likeness_for_faces",
-                _fake_compute_likeness,
-            ),
-        ):
-            r = client.get(
-                f"{API}/pictures/{env.pic_a}/character_likeness",
-                params=params,
-                headers=hdr,
-            )
+        try:
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    _fake_select_reference_faces,
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    _fake_compute_likeness,
+                ),
+            ):
+                r = client.get(
+                    f"{API}/pictures/{env.pic_a}/character_likeness",
+                    params=params,
+                    headers=hdr,
+                )
+        finally:
+            _remove_faces(env.server, [ref_face_id])
         assert r.status_code == 200, (
             f"Set-A token wrongly blocked from its own picture's "
             f"character_likeness: {r.text}"
@@ -2500,6 +2535,56 @@ class TestResourceScopedReadTokenIsolation:
         assert "ready" in body, (
             f"character_likeness response missing 'ready' flag: {body}"
         )
+
+    def test_a_share_token_ranks_only_against_a_person_it_can_see(self, env):
+        """A likeness reference is a person the link can read.
+
+        A person's reference faces may sit on pictures outside the link, so set
+        A's token is refused a person whose only face is on pic_b, as it is an
+        id that does not exist, on the single likeness read and the likeness
+        sort of the grid and of a set. The same requests pass with a person who
+        has a face on pic_a, and the owner passes with all three.
+        """
+        seen_id, unseen_id = (
+            env.owner_client.post(f"{API}/characters", json={"name": name}).json()[
+                "character"
+            ]["id"]
+            for name in ("Seen", "Unseen")
+        )
+        face_ids = [
+            _add_face(env.server, env.pic_a, seen_id),
+            _add_face(env.server, env.pic_b, unseen_id),
+        ]
+        link = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+
+        def reads(reference):
+            sort = {"sort": "CHARACTER_LIKENESS", "reference_character_id": reference}
+            return {
+                "single": (
+                    "GET",
+                    f"/pictures/{env.pic_a}/character_likeness",
+                    {"params": {"reference_character_id": reference}},
+                ),
+                "sort": ("GET", "/pictures", {"params": sort}),
+                "grid": ("GET", "/pictures", {"params": {**sort, "fields": "grid"}}),
+                "stream": ("GET", "/pictures/stream", {"params": sort}),
+                "set view": ("GET", f"/picture_sets/{env.set_a}", {"params": sort}),
+            }
+
+        try:
+            for reference, link_status in (
+                (seen_id, 200),
+                (unseen_id, 403),
+                (unseen_id + 1000, 403),
+            ):
+                for name, (method, path, kwargs) in reads(reference).items():
+                    r = link.request(method, f"{API}{path}", headers=hdr, **kwargs)
+                    assert r.status_code == link_status, (name, reference, r.text)
+                    r = env.owner_client.request(method, f"{API}{path}", **kwargs)
+                    assert r.status_code == 200, (name, reference, r.text)
+        finally:
+            _remove_faces(env.server, face_ids)
 
     def test_scoped_token_cannot_read_stack_outside_scope(self, env):
         """Stack read endpoints must not leak out-of-scope pictures. Regression
@@ -2585,33 +2670,32 @@ class TestResourceScopedReadTokenIsolation:
 
         link = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {pic_token}"}
+
+        def listed(path, params, state):
+            with patch.object(
+                listing_module,
+                "find_pictures_by_character_likeness_sql",
+                echo_candidates,
+            ):
+                r = link.get(
+                    f"{API}{path}",
+                    params={**params, "stack_state": state},
+                    headers=hdr,
+                )
+            assert r.status_code == 200, r.text
+            return {row["id"] for row in r.json()}
+
         search = {"query": "zebra", "threshold": 0.01}
-        likeness = {
-            "sort": "CHARACTER_LIKENESS",
-            "reference_character_id": str(ref_char_id),
-        }
         # pic_a is in Set A, so it is unassigned by person only.
         unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
         for state, expected in (("stacked", set()), ("unstacked", {env.pic_a})):
             for path, params in (
                 ("/pictures", {"fields": "grid"}),
                 ("/pictures", {"fields": "grid", **unassigned}),
-                ("/pictures", likeness),
                 ("/pictures/search", search),
                 ("/pictures/search", {**search, "sort": "DATE"}),
             ):
-                with patch.object(
-                    listing_module,
-                    "find_pictures_by_character_likeness_sql",
-                    echo_candidates,
-                ):
-                    r = link.get(
-                        f"{API}{path}",
-                        params={**params, "stack_state": state},
-                        headers=hdr,
-                    )
-                assert r.status_code == 200, r.text
-                ids = {row["id"] for row in r.json()}
+                ids = listed(path, params, state)
                 assert ids == expected, f"{state} {path} {params}: {ids}"
             for branch in ({}, unassigned):
                 r = link.get(
@@ -2627,6 +2711,19 @@ class TestResourceScopedReadTokenIsolation:
             )
             assert r.status_code == 200, r.text
             assert r.json()["total"] == len(expected), f"{state} stats: {r.text}"
+        # A link ranks only against a person it can read, so Ref gets a face on
+        # pic_a here, after the view by person above has been read.
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": str(ref_char_id),
+        }
+        face_ids = [_add_face(env.server, env.pic_a, ref_char_id)]
+        try:
+            for state, expected in (("stacked", set()), ("unstacked", {env.pic_a})):
+                ids = listed("/pictures", likeness, state)
+                assert ids == expected, f"{state} likeness: {ids}"
+        finally:
+            _remove_faces(env.server, face_ids)
         # The owner reads both members, so to the owner pic_a is stacked.
         for state, expected in (("stacked", True), ("unstacked", False)):
             r = env.owner_client.get(
@@ -2737,9 +2834,10 @@ class TestResourceScopedReadTokenIsolation:
             )
             assert r.status_code == 200, r.text
             search = {"query": "zebra", "threshold": 0.01}
+            # Q is the reference: both links can read Q.
             likeness = {
                 "sort": "CHARACTER_LIKENESS",
-                "reference_character_id": str(people[1]),
+                "reference_character_id": str(people[0]),
             }
             # The project link reads Q but not pic_b, where Q is, nor R; a
             # picture link reads no set.

@@ -44,6 +44,7 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     normalize_set_mode,
+    require_readable_character,
 )
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
@@ -448,6 +449,24 @@ def register_routes(router, server):
                     f"{', '.join(sorted(source_ids_given))}."
                 ),
             )
+
+        # A link searches only from what it can see: a person, face or picture
+        # outside it is refused as a missing one is, before any embedding read.
+        if source_character_id is not None:
+            require_readable_character(server, request, source_character_id)
+        elif scope_allowed is not None and not has_files:
+            source_owner_id = (
+                source_picture_id
+                if source_picture_id is not None
+                else search_query_service.fetch_face_picture_id(
+                    server.vault.db, source_face_id
+                )
+            )
+            if source_owner_id not in scope_allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Token is not authorised to access this picture",
+                )
 
         # ── Build query embeddings ─────────────────────────────────────────
         query_embeddings: list[np.ndarray] = []

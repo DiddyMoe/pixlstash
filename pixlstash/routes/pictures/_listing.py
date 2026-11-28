@@ -45,6 +45,7 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    require_readable_character,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.query.predicate_filter import (
@@ -1196,6 +1197,8 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail="reference_character_id is required for CHARACTER_LIKENESS sort",
             )
+        if not count_only:
+            require_readable_character(server, request, reference_character_id)
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_smart_score_candidate_ids,
             character_id,

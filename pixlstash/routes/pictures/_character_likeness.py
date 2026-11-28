@@ -9,8 +9,9 @@
 
 Object scope: the single-id GET is a per-object data endpoint declared
 ``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally). The batch
-and upload endpoints filter inline via ``fetch_scope_allowed_picture_ids`` /
-``fetch_scope_allowed_character_ids``.
+endpoint filters its ids inline via ``fetch_scope_allowed_picture_ids``; the
+single-id GET and the upload endpoint refuse a reference character the token
+cannot read (``require_readable_character``).
 """
 
 from io import BytesIO
@@ -34,8 +35,8 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
-    fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
+    require_readable_character,
 )
 from pixlstash.utils.sqlite_ints import (
     SQLITE_INT_MAX,
@@ -257,6 +258,7 @@ def register_routes(router, server):
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
         _check_character_filter(character_id)
+        require_readable_character(server, request, reference_character_id)
 
         def fetch_picture_characters(session):
             pic = session.exec(
@@ -723,15 +725,7 @@ def register_routes(router, server):
                     f"Valid values: {', '.join(sorted(allowed_combine))}."
                 ),
             )
-        scope_allowed = fetch_scope_allowed_character_ids(server, request)
-        if (
-            scope_allowed is not None
-            and int(reference_character_id) not in scope_allowed
-        ):
-            raise HTTPException(
-                status_code=403,
-                detail="Token does not have access to the reference character.",
-            )
+        require_readable_character(server, request, reference_character_id)
 
         if not files:
             raise HTTPException(

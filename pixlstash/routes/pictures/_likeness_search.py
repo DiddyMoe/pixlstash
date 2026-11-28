@@ -382,6 +382,13 @@ def register_routes(router, server):
             cohesion = _leave_one_out_cohesion(member_matrix)
             query_embeddings = [centroid]
         elif effective_source_ids:
+            if scope_allowed is not None and not scope_allowed.issuperset(
+                effective_source_ids
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Token is not authorised to access this picture",
+                )
             # Fast path: fetch stored CLIP embeddings for all source pictures.
             source_rows = search_query_service.fetch_source_clip_embeddings(
                 server.vault.db, effective_source_ids

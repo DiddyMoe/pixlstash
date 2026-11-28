@@ -510,6 +510,30 @@ def fetch_scope_allowed_character_ids(server, request) -> set[int] | None:
     return set()
 
 
+def require_readable_character(server, request, character_id: int) -> None:
+    """Refuse, with 403, a reference person the current token cannot read.
+
+    A likeness or face search ranks against a person's reference faces, which
+    may sit on pictures outside a share link. A person the link cannot read is
+    refused the same way as one that does not exist, so the status is no
+    existence oracle. The owner passes.
+
+    Args:
+        server: The server instance.
+        request: The current FastAPI request.
+        character_id: The reference person's id.
+
+    Raises:
+        HTTPException: 403 when the token is scoped and cannot read the person.
+    """
+    readable = fetch_scope_allowed_character_ids(server, request)
+    if readable is not None and int(character_id) not in readable:
+        raise HTTPException(
+            status_code=403,
+            detail="Token does not have access to the reference character.",
+        )
+
+
 def visible_project_ids(server, request) -> set[int] | None:
     """Return project IDs the current token scope may *learn about*.
 

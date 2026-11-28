@@ -745,10 +745,14 @@ def test_face_search_by_character_still_scope_filters_for_a_share_token():
     pictures inside its grant.
 
     `/pictures/face-search` is in READ_SAFE_POST_PATHS, so a share token really
-    does reach this handler, and source_character_id accepts any character id.
-    The scope filter is what keeps that from becoming a whole-library read.
-    Asserted in both directions: the out-of-scope match is gone AND the in-scope
-    one still arrives, because over-blocking is its own regression.
+    does reach this handler. The scope filter is what keeps that from becoming
+    a whole-library read. Asserted in both directions: the out-of-scope match
+    is gone AND the in-scope one still arrives, because over-blocking is its own
+    regression.
+
+    The search starts only from what the token can see: a person, face or
+    picture outside the set is refused as a missing one is, and the same source
+    inside it is searched.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = os.path.join(temp_dir, "server_config.json")
@@ -759,11 +763,12 @@ def test_face_search_by_character_still_scope_filters_for_a_share_token():
             )
             assert resp.status_code == 200
 
-            alice_id, ids, _face_ids = _seed_character_face_search_scenario(
+            alice_id, ids, face_ids = _seed_character_face_search_scenario(
                 client, server
             )
 
-            # A set holding only `near`; `two_faces` is deliberately left out.
+            # A set holding `near` and, once Alice is to be readable, `ref1`;
+            # `two_faces` and `ref2` are deliberately left out.
             resp = client.post(
                 f"{API_PREFIX}/picture_sets", json={"name": "Shared few"}
             )
@@ -790,20 +795,41 @@ def test_face_search_by_character_still_scope_filters_for_a_share_token():
             token = resp.json()["token"]
 
             anon = TestClient(server.api)
-            resp = anon.post(
-                f"{API_PREFIX}/pictures/face-search",
-                params={
-                    "source_character_id": alice_id,
-                    "top_n": 500,
-                    "threshold": 0.5,
-                },
-                headers={"Authorization": f"Bearer {token}"},
+
+            def search(**source):
+                return anon.post(
+                    f"{API_PREFIX}/pictures/face-search",
+                    params={**source, "top_n": 500, "threshold": 0.5},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+
+            missing = 999_999
+            for source, outside, inside in (
+                ("source_picture_id", ids["two_faces"], ids["near"]),
+                ("source_face_id", face_ids["two_faces_right"], face_ids["near"]),
+            ):
+                for refused in (outside, missing):
+                    resp = search(**{source: refused})
+                    assert resp.status_code == 403, (source, refused, resp.text)
+                resp = search(**{source: inside})
+                assert resp.status_code == 200, (source, resp.text)
+
+            # Alice's faces are all outside the set, so the token cannot read
+            # her yet.
+            for refused in (alice_id, missing):
+                resp = search(source_character_id=refused)
+                assert resp.status_code == 403, (refused, resp.text)
+            resp = client.post(
+                f"{API_PREFIX}/picture_sets/{set_id}/members/{ids['ref1']}"
             )
+            assert resp.status_code in (200, 201), resp.text
+
+            resp = search(source_character_id=alice_id)
             assert resp.status_code == 200, resp.text
             returned = {row["picture_id"] for row in resp.json()}
             assert ids["near"] in returned, "in-scope match was over-blocked"
             assert ids["two_faces"] not in returned, "out-of-scope picture leaked"
-            assert ids["ref1"] not in returned, "out-of-scope picture leaked"
+            assert ids["ref2"] not in returned, "out-of-scope picture leaked"
 
             # A set filter naming a set the token cannot see counts it as
             # empty, as a set that does not exist: nothing, whether or not that
@@ -1154,6 +1180,34 @@ def test_likeness_search_by_set_refuses_an_out_of_scope_set_for_a_share_token(
         # No existence oracle: an unknown set is refused the same way.
         resp = _likeness_search(anon, headers, **base, **{param: 999_999})
         assert resp.status_code == 403, (param, resp.text)
+
+
+def test_likeness_search_by_picture_refuses_a_picture_outside_a_share_token(
+    set_env,
+):
+    """A picture_set token searches only from its own pictures: one outside the
+    set is refused as a missing one is, alone or in a list, while the owner
+    searches from it."""
+    client, server, ids, sets = set_env
+    token = _set_share_token(client, sets["shared"])
+    headers = {"Authorization": f"Bearer {token}"}
+    anon = TestClient(server.api)
+
+    for source in (
+        {"source_picture_id": ids["m1"]},
+        {"source_picture_ids": [ids["m1"], ids["near"]]},
+    ):
+        resp = _likeness_search(anon, headers, **source)
+        assert resp.status_code == 200, (source, resp.text)
+    for source in (
+        {"source_picture_id": ids["m2"]},
+        {"source_picture_id": 999_999},
+        {"source_picture_ids": [ids["m1"], ids["m2"]]},
+    ):
+        resp = _likeness_search(anon, headers, **source)
+        assert resp.status_code == 403, (source, resp.text)
+    resp = _likeness_search(client, source_picture_id=ids["m2"])
+    assert resp.status_code == 200, resp.text
 
 
 def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
