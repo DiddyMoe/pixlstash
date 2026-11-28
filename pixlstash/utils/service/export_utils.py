@@ -1362,7 +1362,7 @@ class ExportUtils:
                     set(
                         session.exec(
                             select(Face.picture_id).where(
-                                Face.picture_id.in_(ids),
+                                in_json(Face.picture_id, ids),
                                 Face.character_id.is_not(None),
                                 Face.character_id != int(character_id),
                             )

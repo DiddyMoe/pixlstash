@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlmodel import delete, select, update
 
 from pixlstash.db_models import (
@@ -501,6 +502,78 @@ def test_an_export_past_the_ceiling_reads_every_picture(env):
         ("completed", 0),
     ], exports
     assert training == [0, 0]
+
+
+def test_the_train_dialog_previews_a_person_past_the_ceiling(env):
+    """GET /training/dataset for a person on OVER pictures counts them all, and
+    the face of somebody else on the last one.
+
+    Only a picture whose file exists is read, so the pool points at one real
+    file for the length of the test.
+    """
+    server, owner, pool_ids, _set_id, other_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+    last = pool_ids[-1]
+    rel = "idlist-train.png"
+    Image.new("RGB", (64, 64)).save(os.path.join(server.vault.image_root, rel))
+
+    def seed(session):
+        old = dict(
+            session.exec(
+                select(Picture.id, Picture.file_path).where(
+                    in_json(Picture.id, pool_ids)
+                )
+            ).all()
+        )
+        session.exec(
+            update(Picture).where(in_json(Picture.id, pool_ids)).values(file_path=rel)
+        )
+        person = Character(name="idlist-train-person")
+        session.add(person)
+        session.flush()
+        session.add_all(
+            Face(
+                picture_id=pid,
+                frame_index=0,
+                face_index=10,
+                character_id=person.id,
+                bbox=[0, 0, 4, 4],
+            )
+            for pid in pool_ids
+        )
+        session.add(
+            Face(
+                picture_id=last,
+                frame_index=0,
+                face_index=11,
+                character_id=other_id,
+                bbox=[4, 4, 8, 8],
+            )
+        )
+        session.commit()
+        return int(person.id), old
+
+    def unseed(session):
+        session.exec(delete(Face).where(Face.face_index.in_((10, 11))))
+        session.exec(delete(Character).where(Character.id == person_id))
+        for pid, path in old.items():
+            session.exec(
+                update(Picture).where(Picture.id == pid).values(file_path=path)
+            )
+        session.commit()
+
+    person_id, old = server.vault.db.run_task(seed)
+    try:
+        with _sqlite_variable_ceiling(server):
+            r = client.get(
+                f"{API_PREFIX}/training/dataset", params={"character_id": person_id}
+            )
+    finally:
+        server.vault.db.run_task(unseed)
+    assert r.status_code == 200, r.text
+    assert (r.json()["count"], r.json()["other_people"]) == (OVER, 1)
 
 
 def test_a_set_past_the_ceiling_sorts_by_likeness(env):
