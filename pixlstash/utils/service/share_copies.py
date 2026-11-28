@@ -37,6 +37,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
     _unique_export_stem,
@@ -130,8 +131,11 @@ def make_share_copies(
     """Write one share-ready copy of each picture into a new batch under *root*.
 
     Args:
-        pictures: ``{"id", "file_path", "original_file_name", "created_at"}``
-            per picture, in the order the copies should be named.
+        pictures: ``{"id", "file_path", "original_file_name", "created_at",
+            "sendable"}`` per picture, in the order the copies should be named.
+            *sendable* is ``picture_file_to_send``'s ``(resolved, checked)``,
+            or ``None`` (skipped as missing): the copy reads that file only,
+            opened once through the check.
         image_root: The vault's image root, to resolve relative file paths.
         root: The staging root (:func:`share_copies_root`).
         keep_generation_data: Leave generation data in. With no resize and no
@@ -168,22 +172,25 @@ def make_share_copies(
     link_dirs = [os.path.join(link_root, batch)] if link_root else []
     link_dirs.append(directory)
     for pic in pictures:
-        source = ImageUtils.resolve_picture_path(image_root, pic.get("file_path"))
-        if not source or not os.path.isfile(source):
+        if pic["sendable"] is None:
             skipped.append({"picture_id": pic["id"], "reason": "missing"})
             continue
+        source = ImageUtils.resolve_picture_path(image_root, pic["file_path"])
+        resolved, checked = pic["sendable"]
         try:
-            entry = _copy_one(
-                pic,
-                source,
-                directory,
-                claimed,
-                keep_generation_data=keep_generation_data,
-                max_long_edge=max_long_edge,
-                watermark_bytes=watermark_bytes,
-                file_names=file_names,
-                link_dirs=link_dirs if link_originals else None,
-            )
+            with open(resolved, "rb", opener=checked_opener(checked)) as handle:
+                entry = _copy_one(
+                    pic,
+                    source,
+                    handle,
+                    directory,
+                    claimed,
+                    keep_generation_data=keep_generation_data,
+                    max_long_edge=max_long_edge,
+                    watermark_bytes=watermark_bytes,
+                    file_names=file_names,
+                    link_dirs=link_dirs if link_originals else None,
+                )
         except Exception as exc:
             logger.warning(
                 "Could not make a share copy of picture %s (%s): %s",
@@ -249,6 +256,7 @@ def _copy_name(pic: dict, source: str, ext: str, file_names: str, claimed: dict)
 def _copy_one(
     pic,
     source,
+    handle,
     directory,
     claimed,
     *,
@@ -264,18 +272,19 @@ def _copy_one(
     if link_dirs:
         name = _copy_name(pic, source, ext, file_names, claimed)
         return _finish(
-            entry, _link_or_copy(source, name, link_dirs), name, METADATA_KEPT
+            entry, _link_or_copy(handle, name, link_dirs), name, METADATA_KEPT
         )
 
     if VideoUtils.is_video_file(source):
         # No container metadata writer here, so a video goes as it is.
         name = _copy_name(pic, source, ext, file_names, claimed)
-        shutil.copyfile(source, os.path.join(directory, name))
+        with open(os.path.join(directory, name), "wb") as out:
+            shutil.copyfileobj(handle, out)
         return _finish(entry, directory, name, METADATA_UNCHANGED)
 
     if max_long_edge or watermark_bytes:
         reencoded = _reencode(
-            source, max_long_edge, watermark_bytes, keep_generation_data
+            handle, max_long_edge, watermark_bytes, keep_generation_data
         )
         if reencoded is not None:
             data, fmt, resized = reencoded
@@ -291,8 +300,8 @@ def _copy_one(
                 METADATA_KEPT if keep_generation_data else METADATA_REMOVED,
             )
 
-    with open(source, "rb") as fh:
-        data = fh.read()
+    handle.seek(0)
+    data = handle.read()
     if keep_generation_data:
         metadata = METADATA_KEPT
     else:
@@ -305,28 +314,40 @@ def _copy_one(
     return _finish(entry, directory, name, metadata)
 
 
-def _link_or_copy(source: str, name: str, link_dirs: list[str]) -> str:
-    """Hard-link *source* as *name* in the first of *link_dirs* that takes it.
+def _link_or_copy(handle, name: str, link_dirs: list[str]) -> str:
+    """Hard-link *handle*'s file as *name* in the first of *link_dirs* that takes it.
 
     A link is the original under a second name, so removing the batch later
     removes only that name, and making one writes no data. A link only works
     within one drive; an original on a drive none of *link_dirs* is on is
     copied into the last of them, which is logged. Returns the directory used.
+
+    A link is made by name, so it is kept only when it is *handle*'s file;
+    anything else, put at that name since the check, is unlinked and raises
+    ``OSError``.
     """
+    source = handle.name
+    held = os.fstat(handle.fileno())
     for directory in link_dirs:
         os.makedirs(directory, mode=0o700, exist_ok=True)
+        target = os.path.join(directory, name)
         try:
-            os.link(source, os.path.join(directory, name))
-            return directory
+            os.link(source, target)
         except OSError as exc:
             logger.debug("Could not hard-link %s into %s: %s", source, directory, exc)
+            continue
+        if not os.path.samestat(os.lstat(target), held):
+            os.unlink(target)
+            raise OSError(f"{source} changed after it was checked, so it was not sent.")
+        return directory
     directory = link_dirs[-1]
     logger.info(
         "Could not hard-link %s into any share folder (%s); copying it instead",
         source,
         ", ".join(link_dirs),
     )
-    shutil.copyfile(source, os.path.join(directory, name))
+    with open(os.path.join(directory, name), "wb") as out:
+        shutil.copyfileobj(handle, out)
     return directory
 
 
@@ -337,7 +358,8 @@ def _finish(entry: dict, directory: str, name: str, metadata: str) -> dict:
 
 
 def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
-    """Resize and/or watermark *source*; ``(bytes, format, resized)`` or ``None``.
+    """Resize and/or watermark the picture read from *source*, an open file;
+    ``(bytes, format, resized)`` or ``None``.
 
     ``None`` means "copy it as it is instead": an animated image (re-encoding
     every frame is out of scope), or a picture already within *max_long_edge*
@@ -355,7 +377,7 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         except EXIF_PARSE_ERRORS as exc:
             logger.warning(
                 "EXIF in %s does not parse (%s: %s); the copy carries none",
-                source,
+                source.name,
                 type(exc).__name__,
                 exc,
             )
@@ -392,7 +414,7 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
                 logger.warning(
                     "Leaving the EXIF out of the share copy of %s, as it cannot "
                     "be written back: %s",
-                    source,
+                    source.name,
                     exc,
                 )
         if fmt == "PNG":

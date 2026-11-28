@@ -141,7 +141,13 @@ def test_a_resized_share_copy_of_such_a_photo_is_made_upright(tmp_path):
     _quadrants().save(
         image_root / "photo.jpg", "JPEG", quality=95, exif=_unwritable_exif(6)
     )
-    picture = {"id": 1, "file_path": "photo.jpg", "original_file_name": "photo.jpg"}
+    path = image_root / "photo.jpg"
+    picture = {
+        "id": 1,
+        "file_path": "photo.jpg",
+        "original_file_name": "photo.jpg",
+        "sendable": (str(path), path.stat()),
+    }
 
     result = make_share_copies(
         [picture],
@@ -200,7 +206,13 @@ def test_a_resized_share_copy_of_a_picture_whose_exif_does_not_parse_is_made(
     (image_root / "picture.png").write_bytes(
         _png_with_exif_that_does_not_parse("header")
     )
-    picture = {"id": 1, "file_path": "picture.png", "original_file_name": "picture.png"}
+    path = image_root / "picture.png"
+    picture = {
+        "id": 1,
+        "file_path": "picture.png",
+        "original_file_name": "picture.png",
+        "sendable": (str(path), path.stat()),
+    }
 
     result = make_share_copies(
         [picture],

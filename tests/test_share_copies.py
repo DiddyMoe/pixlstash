@@ -245,9 +245,13 @@ def library(tmp_path):
 
 
 def _copy(library, **kwargs):
-    return make_share_copies(
-        library["pictures"], library["image_root"], library["root"], **kwargs
-    )
+    # Each picture as the route passes it, with picture_file_to_send's answer.
+    pictures = []
+    for pic in library["pictures"]:
+        path = os.path.realpath(os.path.join(library["image_root"], pic["file_path"]))
+        sendable = (path, os.stat(path)) if os.path.isfile(path) else None
+        pictures.append({**pic, "sendable": sendable})
+    return make_share_copies(pictures, library["image_root"], library["root"], **kwargs)
 
 
 def test_comfyui_and_a1111_pngs_leave_without_generation_data_by_default(library):
@@ -350,6 +354,34 @@ def test_link_originals_falls_back_link_by_link_and_copies_only_last(
     assert not os.path.samefile(entry["path"], original)
     with open(entry["path"], "rb") as fh:
         assert fh.read() == comfy
+
+
+def test_link_originals_keeps_only_a_link_to_the_file_that_passed_the_check(
+    library, monkeypatch
+):
+    # The original's name is taken by another file between its check and its
+    # link, so a link made by that name is to the other file.
+    library["add"](_comfy_png(), "aa11.png")
+    library["add"](_a1111_png(), "bb22.png")
+    original = os.path.join(library["image_root"], "aa11.png")
+    intruder = os.path.join(library["image_root"], "intruder")
+    with open(intruder, "wb") as fh:
+        fh.write(b"SECRET")
+    real_link = os.link
+
+    def swapped_first(source, target):
+        if os.path.basename(source) == "aa11.png":
+            os.replace(intruder, original)
+        real_link(source, target)
+
+    monkeypatch.setattr(os, "link", swapped_first)
+    result = _link(library)
+
+    assert result["skipped"] == [{"picture_id": 1, "reason": "unreadable"}]
+    (entry,) = result["files"]
+    assert entry["picture_id"] == 2
+    links = os.path.join(share_links_root(library["image_root"]), result["batch"])
+    assert os.listdir(links) == [entry["name"]]
 
 
 def test_made_names_are_when_it_was_made_with_a_suffix_only_when_needed(library):

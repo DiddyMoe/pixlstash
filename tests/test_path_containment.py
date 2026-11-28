@@ -42,7 +42,8 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap, registry
 from pixlstash.hub.registry import LibraryOverlapError, LibraryRegistry
 from pixlstash.routes import share as share_routes
-from pixlstash.routes.pictures import _serving
+from pixlstash.routes.pictures import _export, _serving
+from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.services.scrapheap_service import (
@@ -53,7 +54,7 @@ from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
-from pixlstash.utils import path_utils, reference_folder_validator
+from pixlstash.utils import open_with, path_utils, reference_folder_validator
 from pixlstash.utils.service import export_utils
 from pixlstash.utils.path_utils import path_is_within, plain_spelling, real_path
 from pixlstash.utils.reference_folder_validator import (
@@ -1233,6 +1234,73 @@ def test_a_reference_picture_that_does_not_hold_its_format_is_not_sent(
     assert _exported_members(owner, keep_generation_data="true") == [
         (folder / "plain.png").read_bytes()
     ]
+
+
+def test_share_and_edit_copies_hand_over_only_a_reference_picture_that_is_sent(
+    server, tmp_path, monkeypatch
+):
+    """POST /pictures/share-copies, copying or hard-linking, and POST /open-with
+    hand over none of these reference pictures: one linked to a key, one
+    hard-linked to ``vault.db``, and one swapped for a link to ``vault.db``
+    after its check. The genuine picture beside them is handed over."""
+    folder = tmp_path / "refs"
+    _write_png(str(folder / "plain.png"))
+    key = tmp_path / "ssl" / "key.pem"
+    key.parent.mkdir()
+    key.write_bytes(b"-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n")
+    vault_db = os.path.join(server.vault.image_root, "vault.db")
+    try:
+        os.symlink(key, folder / "key.png")
+        os.link(vault_db, folder / "vault.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks or hard links are not available here")
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = {
+        name: _add_picture(server, str(folder / f"{name}.png"), folder_id, "PNG")
+        for name in ("plain", "key", "vault", "swapped")
+    }
+    swapped = str(folder / "swapped.png")
+
+    def swap_after_check(module):
+        if os.path.islink(swapped):
+            os.unlink(swapped)
+        _write_png(swapped)
+        _swap_after_check(monkeypatch, module, {swapped: vault_db})
+
+    owner = _owner(server)
+    for options in ({}, {"link_originals": True}):
+        swap_after_check(_export)
+        got = owner.post(
+            f"{API_PREFIX}/pictures/share-copies",
+            json={"picture_ids": list(ids.values()), **options},
+        )
+
+        assert got.status_code == 200, got.text
+        body = got.json()
+        assert [entry["picture_id"] for entry in body["files"]] == [ids["plain"]]
+        assert body["skipped"] == [
+            {"picture_id": ids["key"], "reason": "missing"},
+            {"picture_id": ids["vault"], "reason": "missing"},
+            {"picture_id": ids["swapped"], "reason": "unreadable"},
+        ]
+        with Image.open(body["files"][0]["path"]) as copy:
+            copy.verify()
+
+    app = open_with.OpenWithApp(id="editor.desktop", name="Editor", launch="")
+    launched = []
+    monkeypatch.setattr(open_with, "list_apps", lambda path: [app])
+    monkeypatch.setattr(open_with, "launch", lambda app, path: launched.append(path))
+    opened = {}
+    for name, pid in ids.items():
+        swap_after_check(pictures_misc)
+        opened[name] = owner.post(
+            f"{API_PREFIX}/open-with", json={"picture_id": pid, "app_id": app.id}
+        ).status_code
+
+    assert opened == {"plain": 200, "key": 404, "vault": 404, "swapped": 404}
+    (copy_path,) = launched
+    with Image.open(copy_path) as copy:
+        copy.verify()
 
 
 def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_path):

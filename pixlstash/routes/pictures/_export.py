@@ -18,6 +18,7 @@ from typing import Literal, Optional
 from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import picture_file_to_send
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -511,6 +512,7 @@ def register_routes(router, server):
                         Picture.file_path,
                         Picture.original_file_name,
                         Picture.created_at,
+                        Picture.format,
                     ).where(Picture.id.in_(chunk))
                 ).all()
             ]
@@ -520,6 +522,7 @@ def register_routes(router, server):
                     "file_path": row[1],
                     "original_file_name": row[2],
                     "created_at": row[3],
+                    "format": row[4],
                 }
                 for row in rows
             }
@@ -531,8 +534,19 @@ def register_routes(router, server):
             watermark_bytes = get_watermark_bytes(
                 getattr(user, "watermark_image", None)
             )
+        pinned = _PinnedVaultServer(server, vault)
+        pictures = [
+            {
+                **found[i],
+                "sendable": picture_file_to_send(
+                    pinned, found[i]["file_path"], found[i]["format"]
+                ),
+            }
+            for i in ids
+            if i in found
+        ]
         result = make_share_copies(
-            [found[i] for i in ids if i in found],
+            pictures,
             vault.image_root,
             root,
             keep_generation_data=payload.keep_generation_data,

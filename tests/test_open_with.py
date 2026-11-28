@@ -269,12 +269,14 @@ def test_launch_puts_the_file_in_argv_and_detaches(monkeypatch):
 def _picture(tmp_path, data=None):
     images = tmp_path / "images"
     images.mkdir(exist_ok=True)
-    (images / "sunset.png").write_bytes(data or _png())
+    path = images / "sunset.png"
+    path.write_bytes(data or _png())
     return {
         "id": 7,
         "file_path": "sunset.png",
         "original_file_name": "sunset.png",
         "created_at": None,
+        "sendable": (str(path), path.stat()),
     }, str(images)
 
 

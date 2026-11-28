@@ -67,6 +67,9 @@ from pixlstash.utils.service.filter_helpers import (
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_tag_state
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
+from pixlstash.routes._helpers import picture_file_to_send
+
+from ._export import _PinnedVaultServer
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -1101,14 +1104,18 @@ def register_routes(router, server):
                 "file_path": pic.file_path,
                 "original_file_name": pic.original_file_name,
                 "created_at": pic.created_at,
+                "format": pic.format,
             }
 
         picture = vault.db.run_immediate_read_task(fetch)
         if picture is None or not picture["file_path"]:
             raise HTTPException(status_code=404, detail="Picture not found")
-        source = ImageUtils.resolve_picture_path(vault.image_root, picture["file_path"])
-        if not source or not os.path.isfile(source):
+        picture["sendable"] = picture_file_to_send(
+            _PinnedVaultServer(server, vault), picture["file_path"], picture["format"]
+        )
+        if picture["sendable"] is None:
             raise HTTPException(status_code=404, detail="Picture file not found")
+        source = ImageUtils.resolve_picture_path(vault.image_root, picture["file_path"])
         return picture, source
 
     # Not under /pictures/{id}/: the listing is owner data about the host, so

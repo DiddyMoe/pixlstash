@@ -89,7 +89,8 @@ def create_session(
     """Copy *picture* into a new session folder and record the session.
 
     Args:
-        picture: ``{"id", "file_path", "original_file_name", "created_at"}``.
+        picture: ``{"id", "file_path", "original_file_name", "created_at",
+            "sendable"}``, as :func:`make_share_copies` takes it.
         image_root: The vault's image root.
         root: :func:`edit_copies_root`.
         library_uuid: The library the picture is in; an edit is imported only
