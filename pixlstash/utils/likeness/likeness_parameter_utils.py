@@ -18,6 +18,7 @@ from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenes
 from pixlstash.db_models.quality import Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import not_in_json
 from pixlstash.pixl_logging import get_logger
@@ -475,7 +476,10 @@ class LikenessParameterUtils:
                     if phash:
                         return phash
                 return None
-            with Image.open(full_path) as img:
+            with (
+                open(full_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 if img.mode != "RGB":
                     img = img.convert("RGB")
                 return LikenessParameterUtils.compute_dhash(img)

@@ -345,7 +345,7 @@ class VideoUtils:
             container records none or cannot be read.
         """
         try:
-            with open(file_path, "rb") as handle:
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 magic = handle.read(4)
                 if magic in (_EBML_MAGIC, b"RIFF"):

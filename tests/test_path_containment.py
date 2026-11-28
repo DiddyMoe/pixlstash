@@ -56,6 +56,7 @@ from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils import open_with, path_utils, reference_folder_validator
 from pixlstash.utils.service import export_utils
@@ -1582,3 +1583,29 @@ def test_a_picture_is_not_hashed_from_a_named_pipe(server, tmp_path):
 
     hashed = [picture_id for _, picture_id, _, _ in backfill["changed"]]
     assert (hashed, backfill["deferred"], freed) == ([ids[0]], [ids[1]], [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_picture_date_or_likeness_hash_is_not_read_from_a_named_pipe(
+    server, tmp_path
+):
+    """The likeness stage reads a picture's date and perceptual hash from its
+    file when the row has none, in the background: a named pipe put in for a
+    reference picture or video is not opened, and the picture beside them is
+    still read."""
+    folder = tmp_path / "refs"
+    kept = folder / "kept.png"
+    _write_png(str(kept))
+    paths = (kept, folder / "piped.png", folder / "piped.mp4")
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = [_add_picture(server, str(path), folder_id) for path in paths]
+
+    with named_pipe(str(paths[1])) as freed, named_pipe(str(paths[2])) as freed_video:
+        _, updates = server.vault.db.run_immediate_read_task(
+            LikenessParameterUtils.fetch_picture_params_for_ids,
+            ids,
+            server.vault.image_root,
+        )
+
+    hashed = [pid for pid in ids if "perceptual_hash" in updates.get(pid, {})]
+    assert (hashed, freed, freed_video) == ([ids[0]], [], [])

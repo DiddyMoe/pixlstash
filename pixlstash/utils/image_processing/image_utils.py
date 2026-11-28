@@ -691,7 +691,10 @@ class ImageUtils:
             created_at = VideoUtils.extract_created_at_from_path(file_path)
         else:
             try:
-                with Image.open(file_path) as img:
+                with (
+                    open(file_path, "rb", opener=regular_file_opener) as handle,
+                    Image.open(handle) as img,
+                ):
                     created_at = ImageUtils._exif_created_at(img)
             except Exception as exc:
                 logger.debug("Could not open %s to read its EXIF: %s", file_path, exc)
