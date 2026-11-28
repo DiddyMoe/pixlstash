@@ -1023,8 +1023,9 @@ def test_id_past_float_range_is_not_a_500(env, path, body):
     assert r.status_code == 400, r.text
 
 
-def test_a_face_box_past_the_picture_is_refused(env):
-    """A box is in the picture as shown, so it must lie within those pixels.
+def test_a_face_box_past_the_picture_or_back_to_front_is_refused(env):
+    """A box is in the picture as shown, so it must lie within those pixels,
+    top-left corner first.
 
     The file is 40x30 and carries a quarter turn (EXIF 6), so it shows as 30x40.
     """
@@ -1039,7 +1040,7 @@ def test_a_face_box_past_the_picture_is_refused(env):
     url = f"{API}/pictures/{env['pic_a']}/face"
     owner = _no_raise_client(env, owner=True)
 
-    for bbox in ([0, 0, 1e300, 10], [0, 0, 40, 30]):
+    for bbox in ([0, 0, 1e300, 10], [0, 0, 40, 30], [20, 0, 10, 10], [0, 20, 10, 10]):
         r = owner.post(url, json={"bbox": bbox})
         assert r.status_code == 422, (bbox, r.text)
 
