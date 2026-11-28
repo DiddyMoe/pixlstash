@@ -418,6 +418,44 @@ def test_batch_thumbnails_past_the_ceiling_answer_every_picture(env):
     assert person_id in [face["character_id"] for face in body[str(last)]["faces"]]
 
 
+def test_a_named_restore_past_the_ceiling_restores_every_picture(env):
+    """POST /pictures/scrapheap/restore brings back a named selection of OVER
+    scrapheaped pictures, the last one included."""
+    server, owner, pool_ids, _set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def set_binned(session, binned):
+        session.exec(
+            update(Picture).where(in_json(Picture.id, pool_ids)).values(deleted=binned)
+        )
+        session.commit()
+
+    def live_ids(session):
+        return sorted(
+            int(pid)
+            for pid in session.exec(
+                select(Picture.id).where(
+                    in_json(Picture.id, pool_ids), Picture.deleted.is_(False)
+                )
+            ).all()
+        )
+
+    server.vault.db.run_task(set_binned, True)
+    try:
+        with _sqlite_variable_ceiling(server):
+            r = client.post(
+                f"{API_PREFIX}/pictures/scrapheap/restore",
+                json={"picture_ids": pool_ids},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["restored_count"] == OVER
+        assert server.vault.db.run_task(live_ids) == pool_ids
+    finally:
+        server.vault.db.run_task(set_binned, False)
+
+
 def _finished_export(client, task_id):
     """Poll an export task until it completes or fails."""
     deadline = time.monotonic() + 60
