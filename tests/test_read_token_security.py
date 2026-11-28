@@ -1740,6 +1740,150 @@ class TestResourceScopedReadTokenIsolation:
             env.owner_client.patch(config, json={"hidden_tags": []})
             env.server.vault.db.run_task(_unseed)
 
+    def test_a_project_link_reads_only_the_set_members_in_its_project(self, env):
+        """A project link reads a set of its project without the members it
+        may not open: the set view's rows and count, the members route, the
+        locked-set badges, the cover's pixels and the set's likeness search.
+
+        Set A and pic_a are in the project. pic_b is in Set A and in no project,
+        where a picture lands when the owner takes it out of the project and it
+        stays in the set. The owner still reads both. With one member left the
+        link's search match carries no cohesion, as for a one-member set; the
+        owner's is the cosine of the two members' embeddings, 0.
+        """
+        both = {env.pic_a, env.pic_b}
+        axes = np.eye(8, dtype=np.float32)
+
+        def _seed(session: Session):
+            before = dict(
+                session.exec(
+                    select(Picture.id, Picture.image_embedding).where(
+                        Picture.id.in_(list(both))
+                    )
+                ).all()
+            )
+            for axis, pid in enumerate(sorted(both)):
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pid)
+                    .values(image_embedding=axes[axis].tobytes())
+                )
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+            session.exec(
+                update(PictureSet).where(PictureSet.id == env.set_a).values(locked=True)
+            )
+            session.commit()
+            return before
+
+        def _take_b_out_of_set_a(session: Session):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.set_id == env.set_a,
+                    PictureSetMember.picture_id == env.pic_b,
+                )
+            )
+            session.commit()
+
+        def _unseed(session: Session):
+            for pid, embedding in before.items():
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pid)
+                    .values(image_embedding=embedding)
+                )
+            session.exec(
+                update(PictureSet)
+                .where(PictureSet.id == env.set_a)
+                .values(locked=False)
+            )
+            session.exec(
+                delete(PictureSetProjectMember).where(
+                    PictureSetProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def read(client, path, **params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, r.text
+            return r
+
+        def members(client):
+            view = read(client, f"/picture_sets/{env.set_a}").json()["pictures"]
+            info = read(client, f"/picture_sets/{env.set_a}", info="true").json()
+            listed = read(client, f"/picture_sets/{env.set_a}/members").json()
+            locked = read(client, "/picture_sets/locked-members").json()["sets"]
+            r = client.post(
+                f"{API}/pictures/likeness-search",
+                params={"source_set_id": env.set_a, "threshold": 0.0, "top_n": 10},
+            )
+            assert r.status_code == 200, r.text
+            matches = {row["picture_id"]: row for row in r.json()}
+            return {
+                "set view": {row["id"] for row in view},
+                "count": info["picture_count"],
+                "members": set(listed["picture_ids"]),
+                "locked": {
+                    pid
+                    for s in locked
+                    if s["id"] == env.set_a
+                    for pid in s["picture_ids"]
+                },
+                "cohesion": matches[env.pic_a].get("cohesion"),
+            }
+
+        def cover(client):
+            return read(client, f"/picture_sets/{env.set_a}/thumbnail").content
+
+        before = env.server.vault.db.run_task(_seed)
+        try:
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            link = TestClient(
+                env.server.api, headers={"Authorization": f"Bearer {token}"}
+            )
+            for pid, status in ((env.pic_a, 200), (env.pic_b, 403)):
+                r = link.get(f"{API}/pictures/{pid}/metadata")
+                assert r.status_code == status, (pid, r.status_code, r.text)
+            assert members(env.owner_client) == {
+                "set view": both,
+                "count": 2,
+                "members": both,
+                "locked": both,
+                "cohesion": pytest.approx(0.0, abs=1e-5),
+            }, "the owner does not read pic_b in Set A, so the cut proves nothing"
+            assert members(link) == {
+                "set view": {env.pic_a},
+                "count": 1,
+                "members": {env.pic_a},
+                "locked": {env.pic_a},
+                "cohesion": None,
+            }, "the project link reads pic_b through Set A"
+            owner_cover = cover(env.owner_client)
+            link_cover = cover(link)
+            assert link_cover != owner_cover, "the link's cover shows pic_b"
+            env.server.vault.db.run_task(_take_b_out_of_set_a)
+            assert link_cover == cover(env.owner_client), (
+                "the link's cover is not the cover of pic_a alone"
+            )
+        finally:
+            env.server.vault.db.run_task(_unseed)
+
     def test_the_scrapheap_listing_stays_inside_the_token(self, env):
         """A share token's Scrapheap listing holds only its own binned pictures,
         on every listing surface, the deprecated alias and the likeness sort.

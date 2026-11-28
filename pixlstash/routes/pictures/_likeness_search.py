@@ -341,6 +341,8 @@ def register_routes(router, server):
             set_member_ids = search_query_service.fetch_set_member_ids(
                 server.vault.db, source_set_id
             )
+            if scope_allowed is not None:
+                set_member_ids &= scope_allowed
             member_embeddings = [
                 emb
                 for _pic_id, emb in search_query_service.fetch_candidate_clip_embeddings(

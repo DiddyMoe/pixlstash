@@ -632,8 +632,9 @@ def create_router(server) -> APIRouter:
     )
     def get_locked_set_members(request: Request):
         # Scope: owner/unscoped sees all locked sets; a picture_set-scoped token
-        # sees only its own set; a project-scoped token only that project's sets;
-        # any other scoped token has no visibility into sets.
+        # sees only its own set; a project-scoped token only that project's sets,
+        # each with only the members it may open; any other scoped token has no
+        # visibility into sets.
         token_scope = getattr(request.state, "token_scope", None)
         scope_set_id = None
         scope_project_id = None
@@ -643,6 +644,7 @@ def create_router(server) -> APIRouter:
             scope_project_id = token_scope.resource_id
         elif token_scope is not None and token_scope.resource_type is not None:
             return {"sets": []}
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_locked(session):
             sets_query = select(PictureSet).where(PictureSet.locked.is_(True))
@@ -665,7 +667,7 @@ def create_router(server) -> APIRouter:
                             Picture.deleted.is_(False),
                         )
                     ).all()
-                    if m is not None
+                    if m is not None and (scope_allowed is None or m in scope_allowed)
                 ]
                 payload.append(
                     {
@@ -1089,8 +1091,18 @@ def create_router(server) -> APIRouter:
         thumbnail_cache_version = 17
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        cache_path = resolve_path_within(cache_dir, f"picture_set_{id}.png")
-        meta_path = resolve_path_within(cache_dir, f"picture_set_{id}.json")
+        # A scoped token sees only its own members, so its fan differs from
+        # the owner's and gets its own file: one shared file, rewritten by
+        # both at once, could serve one the other's.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        token_scope = getattr(request.state, "token_scope", None)
+        cache_key = (
+            f"picture_set_{id}"
+            if scope_allowed is None
+            else f"picture_set_{id}_{token_scope.resource_type}_{token_scope.resource_id}"
+        )
+        cache_path = resolve_path_within(cache_dir, f"{cache_key}.png")
+        meta_path = resolve_path_within(cache_dir, f"{cache_key}.json")
         hidden_tags = _get_hidden_tags_from_request(request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
 
@@ -1110,6 +1122,8 @@ def create_router(server) -> APIRouter:
             hidden_condition = _hidden_tag_condition(active_hidden_tags)
             if hidden_condition is not None:
                 conditions.append(hidden_condition)
+            if scope_allowed is not None:
+                conditions.append(in_json(Picture.id, scope_allowed))
             rows = session.exec(
                 select(Picture.id)
                 .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
@@ -1386,6 +1400,9 @@ def create_router(server) -> APIRouter:
         # projects it belongs to (issue #125 / R1). Both serialisation sites
         # below reuse the narrowed list returned here.
         visible_projects = visible_project_ids(server, request)
+        # A set in a project can hold pictures that are not in it, so a
+        # scoped token reads only the members it may open.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_set(session, id):
             picture_set = session.get(PictureSet, id)
@@ -1408,6 +1425,8 @@ def create_router(server) -> APIRouter:
                 if pic_id is None:
                     continue
                 if pic_id in seen:
+                    continue
+                if scope_allowed is not None and pic_id not in scope_allowed:
                     continue
                 seen.add(pic_id)
                 picture_ids.append(pic_id)
@@ -1442,8 +1461,6 @@ def create_router(server) -> APIRouter:
         # as part of the set - mirroring how stacks work in the regular view.
         # A set's members need not hold the whole stack, so a token's view
         # takes in only the siblings it may see.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
-
         def expand_with_stack_members(session, ids):
             if not ids:
                 return ids
@@ -1909,7 +1926,8 @@ def create_router(server) -> APIRouter:
         include_deleted: bool = Query(False),
         expand_stacks: bool = Query(False),
     ):
-        # As in the set view, a token takes in only the siblings it may see.
+        # As in the set view, a token takes in only the members and siblings
+        # it may see.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_members(session, id, include_deleted, expand_stacks):
@@ -1926,7 +1944,13 @@ def create_router(server) -> APIRouter:
                 .join(Picture, Picture.id == PictureSetMember.picture_id)
                 .where(*filters)
             ).all()
-            picture_ids = list({m for m in members if m is not None})
+            picture_ids = list(
+                {
+                    m
+                    for m in members
+                    if m is not None and (scope_allowed is None or m in scope_allowed)
+                }
+            )
 
             if not expand_stacks or not picture_ids:
                 return picture_ids
