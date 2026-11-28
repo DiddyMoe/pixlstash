@@ -41,6 +41,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
     write_orientation,
 )
+from tests.utils import named_pipe
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -551,6 +552,14 @@ def test_reading_orientation_never_raises(tmp_path):
     corrupt = tmp_path / "corrupt.jpg"
     corrupt.write_bytes(b"not an image at all")
     assert read_orientation(corrupt) == ORIENTATION_NORMAL
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_reading_orientation_does_not_wait_on_a_named_pipe(tmp_path):
+    path = tmp_path / "pic.jpg"
+    with named_pipe(str(path)) as freed:
+        assert read_orientation(path) == ORIENTATION_NORMAL
+    assert freed == []
 
 
 # ---------------------------------------------------------------------------

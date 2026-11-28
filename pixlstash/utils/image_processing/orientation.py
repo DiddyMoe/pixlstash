@@ -74,6 +74,7 @@ import piexif
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import regular_file_opener
 
 logger = get_logger(__name__)
 
@@ -186,7 +187,10 @@ def read_orientation(file_path: str) -> int:
     :data:`ORIENTATION_NORMAL`, which is what the decoders assume anyway.
     """
     try:
-        with Image.open(file_path) as img:
+        with (
+            open(file_path, "rb", opener=regular_file_opener) as handle,
+            Image.open(handle) as img,
+        ):
             value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
         logger.debug(
