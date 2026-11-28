@@ -1450,6 +1450,24 @@ def test_an_id_that_is_not_a_picture_id_narrows_every_view_to_nothing(
     assert scoped.json() == []
 
 
+def test_shared_only_with_nothing_shared_empties_the_unassigned_view(client):
+    """With no picture shared, "Shared only" leaves the "No character" view empty.
+
+    The filter narrows the view to the shared ids, and an owner who shares
+    nothing narrows it to none: an empty scope, not an absent one.
+    """
+    picture = upload_pictures_and_wait(
+        client, [("file", ("unshared.png", random_images[0], "image/png"))]
+    )["results"][0]["picture_id"]
+    view = {"character_id": "UNASSIGNED"}
+    shared = {**view, "shared_only": "true"}
+    assert client.get("/pictures", params={"shared_only": "true"}).json() == []
+    assert picture in {p["id"] for p in client.get("/pictures", params=view).json()}
+
+    assert client.get("/pictures", params=shared).json() == []
+    assert client.get("/pictures/count", params=shared).json() == {"count": 0}
+
+
 def test_stack_query_respects_project_filter(server, client):
     """Stack endpoint should honor project_id filters when building candidates."""
     imports = [

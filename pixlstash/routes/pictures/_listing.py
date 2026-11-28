@@ -1317,7 +1317,7 @@ def select_pictures_for_listing(
                         for pid in map(_picture_id, query_params["id"])
                         if pid is not None
                     ]
-                    if query_params.get("id")
+                    if query_params.get("id") is not None
                     else None
                 ),
             )
@@ -1364,7 +1364,7 @@ def select_pictures_for_listing(
             unprocessable_ids=unprocessable_ids,
             picture_ids=(
                 [pid for pid in map(_picture_id, query_params["id"]) if pid is not None]
-                if query_params.get("id")
+                if query_params.get("id") is not None
                 else None
             ),
             guest_session_id=guest_session_id,
