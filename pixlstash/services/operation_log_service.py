@@ -69,6 +69,7 @@ from pixlstash.db_models import (
     Operation,
     Picture,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
     PictureStack,
     Tag,
@@ -89,7 +90,11 @@ from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
 )
-from pixlstash.services.set_lock_service import enforce_pictures_not_locked
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    enforce_set_not_locked,
+    locked_set_ids,
+)
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -1775,11 +1780,12 @@ def apply_state_in_session(
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
-    A locked picture set is a hard freeze on its members' label data; undo/redo
-    must not become the one write path that walks around it. The guard runs here,
-    at the single sink every restore goes through, and covers every facet. The
-    purged-target guard (:func:`_enforce_scrapheap_targets_exist`) sits beside it
-    on the same fail-closed contract.
+    A locked picture set is a hard freeze on its members' label data and on its
+    membership; undo/redo must not become the one write path that walks around
+    it. The guards run here, at the single sink every restore goes through, and
+    cover every facet. The purged-target guard
+    (:func:`_enforce_scrapheap_targets_exist`) sits beside them on the same
+    fail-closed contract.
 
     **Derived data is re-derived, not restored.** ``Picture.anomaly_tag_uncertainty``
     is recomputed from the restored rows and the cached ``smart_score`` is dropped
@@ -1814,7 +1820,8 @@ def apply_state_in_session(
         The picture ids actually written.
 
     Raises:
-        HTTPException: ``423`` when a locked picture set freezes any target;
+        HTTPException: ``423`` when a locked picture set freezes any target or
+            the state would add a picture to, or take one out of, a locked set;
             ``410`` when a scrapheap target has since been permanently purged.
         OperationLogError: The state would add back a tag, or rebuild a label
             row for one, that the owner has removed from tagging.
@@ -1845,6 +1852,19 @@ def apply_state_in_session(
             (FACET_CHARACTERS, Face),
         )
     }
+    # The picture guard sees only the sets a target is in now: a picture taken
+    # out of a set before the set was locked is in none of them.
+    changed_set_ids: set[int] = set()
+    for picture_id_raw, facets in (state or {}).items():
+        set_ids = (facets or {}).get(FACET_SETS)
+        if set_ids is None or int(picture_id_raw) not in pictures:
+            continue
+        rows = rows_of[FACET_SETS].get(int(picture_id_raw), [])
+        changed_set_ids |= {int(sid) for sid in set_ids} ^ {
+            int(row.set_id) for row in rows
+        }
+    for set_id in sorted(locked_set_ids(session, changed_set_ids)):
+        enforce_set_not_locked(session, session.get(PictureSet, set_id), action)
     _recreate_dissolved_stacks(session, state, pictures)
     # The dispatch loop stays inside this function on purpose: the lock guard
     # above is what makes every sink below safe, and extracting the loop would
