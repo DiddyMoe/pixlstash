@@ -133,9 +133,13 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged = self._db.run_task(self._purge_pictures, missing, image_root)
-        logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
-        return {"purged": purged, "repaired": repaired, "deferred": deferred}
+        purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
+        for picture_id in purged_ids:
+            self._db.unprocessable_images.discard(picture_id)
+        logger.info(
+            "MissingFilePurgeTask: purged %s picture record(s).", len(purged_ids)
+        )
+        return {"purged": len(purged_ids), "repaired": repaired, "deferred": deferred}
 
     def _separate_our_own_moves(self, candidates: list):
         """Split off pictures PixlStash moved itself but never finished recording.
@@ -340,8 +344,8 @@ class MissingFilePurgeTask(BaseTask):
         return repaired
 
     @staticmethod
-    def _purge_pictures(session: Session, pictures: list, image_root) -> int:
-        """Delete picture rows and log them to deleted_file_log.
+    def _purge_pictures(session: Session, pictures: list, image_root) -> list[int]:
+        """Delete picture rows, log them to deleted_file_log and return their ids.
 
         *pictures* are the rows as read before this write was queued. One that
         another writer has since repointed, re-owned or scrapheaped may name a
@@ -351,7 +355,7 @@ class MissingFilePurgeTask(BaseTask):
         back at its path, resolved against *image_root* as :meth:`_run_task`
         resolved it: the purge rested on that file being absent.
         """
-        purged = 0
+        purged: list[int] = []
         now = datetime.now(timezone.utc)
 
         for pic in pictures:
@@ -409,7 +413,7 @@ class MissingFilePurgeTask(BaseTask):
 
             if db_pic is not None:
                 session.delete(db_pic)
-                purged += 1
+                purged.append(pic.id)
 
         session.commit()
         return purged

@@ -2149,6 +2149,44 @@ def test_startup_cleanup_leaves_no_hold_for_the_next_picture(server, tmp_path):
     assert not registry.is_suppressed(next_id)
 
 
+def test_missing_file_purge_task_leaves_no_hold_for_the_next_picture(server, tmp_path):
+    """The background purge deletes rows by the startup cleanup's rule, so the
+    same hold must go with the row; a picture it keeps keeps its hold."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    away_id, away_path = _make_reference_picture(
+        server, str(tmp_path / "away"), "away.png", allow_delete=True
+    )
+    drive = tmp_path / "drive"
+    pic_id, path = _make_reference_picture(
+        server, str(drive), "pic.png", allow_delete=True
+    )
+    shutil.move(str(tmp_path / "away"), str(tmp_path / "away-unplugged"))
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+    registry = server.vault.db.unprocessable_images
+    assert registry.mark_unreachable(away_id, away_path)
+    assert registry.mark_unreachable(pic_id, path)
+    shutil.move(str(tmp_path / "unplugged"), str(drive))
+    os.remove(path)
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, away_id), s.get(Picture, pic_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+    assert _get_picture(server, pic_id) is None
+    assert registry.is_suppressed(away_id)
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+
+    next_id, _ = _make_reference_picture(
+        server, str(tmp_path / "present"), "next.png", allow_delete=True
+    )
+    assert next_id == pic_id
+    assert not registry.is_suppressed(next_id)
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 
