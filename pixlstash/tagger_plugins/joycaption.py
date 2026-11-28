@@ -19,6 +19,7 @@ from pixlstash.utils.accelerator import (
     physical_memory_mb,
 )
 from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.caption_utils import sanitise_tag
 
 logger = get_logger(__name__)
@@ -941,7 +942,8 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
+                with open(path_str, "rb", opener=regular_file_opener) as handle:
+                    image = Image.open(handle).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)

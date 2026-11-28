@@ -5,7 +5,9 @@ import os
 import torch
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.path_utils import regular_file_opener
 
 IMAGE_SIZE = 448
 
@@ -24,7 +26,8 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
         ext = os.path.splitext(img_path)[1].lower()
         if ext in SUPPORTED_IMAGE_EXTS:
             try:
-                image = Image.open(img_path).convert("RGB")
+                with open(img_path, "rb", opener=regular_file_opener) as handle:
+                    image = Image.open(handle).convert("RGB")
                 image = self.preprocess_image(image)
             except Exception as e:
                 logger.error(f"Could not load image path: {img_path}, error: {e}")
@@ -35,30 +38,31 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
             try:
                 import cv2
 
-                cap = cv2.VideoCapture(img_path)
-                if not cap.isOpened():
-                    logger.error(f"Could not open video file: {img_path}")
-                    return None
-                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                if frame_count < 1:
-                    logger.error(f"No frames found in video: {img_path}")
+                with open(img_path, "rb", opener=regular_file_opener) as handle:
+                    cap = VideoUtils._capture(handle)
+                    if not cap.isOpened():
+                        logger.error(f"Could not open video file: {img_path}")
+                        return None
+                    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    if frame_count < 1:
+                        logger.error(f"No frames found in video: {img_path}")
+                        cap.release()
+                        return None
+                    frame_indices = [0]
+                    images = []
+                    for idx_frame in frame_indices:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, idx_frame)
+                        ret, frame = cap.read()
+                        if not ret:
+                            logger.error(
+                                f"Could not read frame {idx_frame} from video: {img_path}"
+                            )
+                            continue
+                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        pil_img = Image.fromarray(frame_rgb)
+                        prepped = self.preprocess_image(pil_img)
+                        images.append((prepped, f"{img_path}#frame{idx_frame}"))
                     cap.release()
-                    return None
-                frame_indices = [0]
-                images = []
-                for idx_frame in frame_indices:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx_frame)
-                    ret, frame = cap.read()
-                    if not ret:
-                        logger.error(
-                            f"Could not read frame {idx_frame} from video: {img_path}"
-                        )
-                        continue
-                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    pil_img = Image.fromarray(frame_rgb)
-                    prepped = self.preprocess_image(pil_img)
-                    images.append((prepped, f"{img_path}#frame{idx_frame}"))
-                cap.release()
                 if not images:
                     logger.error(f"No frames extracted from video: {img_path}")
                     return None

@@ -301,6 +301,66 @@ def test_a_named_pipe_holds_up_no_tag_load_and_is_not_marked(tmp_path, name):
     assert (freed, img, undecodable) == ([], None, False)
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize(
+    "tagger, tagged",
+    [("pixlstash_tagger", [3, 4]), ("wd14", [3, 4]), ("joycaption", [3])],
+)
+def test_a_named_pipe_holds_up_no_tag_batch(tmp_path, monkeypatch, tagger, tagged):
+    """Each shipped tagger opens any path the preload did not fill itself. A
+    named pipe there is refused unread, and the pictures beside it are still
+    tagged (JoyCaption tags no video)."""
+    import cv2
+    import numpy as np
+    from PIL import Image as PILImage
+
+    from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    PILImage.new("RGB", (16, 12), "red").save(tmp_path / "real.png")
+    writer = cv2.VideoWriter(
+        str(tmp_path / "real.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16)
+    )
+    writer.write(np.zeros((16, 16, 3), dtype=np.uint8))
+    writer.release()
+
+    # Each model tags every image it is handed "seen".
+    pixlstash_tagger = SimpleNamespace(
+        is_loaded=lambda: True,
+        _image_size_full=32,
+        tag_and_score_items=lambda items, **_k: ({k: ["seen"] for k, _ in items}, {}),
+        tag_quality_crop_items=lambda items, **_k: {},
+    )
+    wd14 = WD14Service(device="cpu", model_dir=str(tmp_path), batch_size_fn=lambda: 2)
+    wd14._run_batch = lambda path_imgs, _undesired: {p: ["seen"] for p, _ in path_imgs}
+    joycaption = JoyCaptionPlugin()
+    joycaption._service = SimpleNamespace(
+        _device="cpu",
+        generate_captions_batch=lambda images, *_a: ["seen"] * len(images),
+    )
+    joycaption.init = lambda params: None
+    workflow = _plugin_workflow(monkeypatch, [joycaption], tagger)
+    workflow._engine.lifecycle.ensure_tagging_ready = lambda *args: True
+    workflow._engine.wd14_service = wd14
+    workflow._engine.pixlstash_tagger_service = pixlstash_tagger
+    names = ["pic.png", "clip.mp4", "real.png", "real.mp4"]
+    pictures = [
+        Picture(id=i, file_path=str(tmp_path / name))
+        for i, name in enumerate(names, start=1)
+    ]
+    db = _PredictionDb(str(tmp_path), [1, 2, 3, 4])
+    task = _prediction_task(db, workflow, pictures)
+
+    with (
+        named_pipe(str(tmp_path / "pic.png")) as freed_still,
+        named_pipe(str(tmp_path / "clip.mp4")) as freed_video,
+    ):
+        task._tag_pictures_batch()
+
+    assert freed_still + freed_video == []
+    assert sorted(p["pic_id"] for p in db.tag_payloads if "seen" in p["tags"]) == tagged
+
+
 def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
     """A real video named `.png` is decodable by every other pipeline (#750 B3).
 

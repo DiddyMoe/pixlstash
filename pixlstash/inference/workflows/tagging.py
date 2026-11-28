@@ -32,6 +32,7 @@ from pixlstash.utils.accelerator import (
     supports_fp16,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
 if TYPE_CHECKING:
@@ -633,7 +634,8 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    with open(path, "rb", opener=regular_file_opener) as handle:
+                        img = Image.open(handle).convert("RGB")
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue
