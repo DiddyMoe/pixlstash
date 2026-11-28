@@ -42,6 +42,7 @@ from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     combine_likeness_scores,
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     normalize_set_mode,
 )
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
@@ -364,6 +365,7 @@ def register_routes(router, server):
                 server.vault.db,
                 set_ids=set_filter_ids,
                 set_mode=normalized_set_mode,
+                readable_set_ids=fetch_scope_allowed_set_ids(server, request),
             )
 
         if project_id is not None:

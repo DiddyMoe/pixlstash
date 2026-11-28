@@ -170,6 +170,7 @@ def fetch_set_candidate_ids(
     set_ids: list[int],
     set_mode: str,
     deleted_only: bool,
+    readable_set_ids: set[int] | None,
 ) -> set[int]:
     """Return picture ids matching *set_ids* under *set_mode*.
 
@@ -179,6 +180,10 @@ def fetch_set_candidate_ids(
         set_mode: One of ``"union"``, ``"intersection"``, ``"difference"``,
             or ``"xor"``.
         deleted_only: When ``True`` consider only soft-deleted pictures.
+        readable_set_ids: The sets whose members may be read, as
+            :func:`fetch_scope_allowed_set_ids` returns them, or ``None`` for
+            all. Any other set counts as empty, as a missing set does, so
+            naming it tells nothing about what it holds.
 
     Returns:
         Set of picture ids that satisfy the filter.
@@ -186,11 +191,16 @@ def fetch_set_candidate_ids(
     if not set_ids:
         return set()
 
+    read_ids = (
+        set_ids
+        if readable_set_ids is None
+        else [sid for sid in set_ids if sid in readable_set_ids]
+    )
     # Read a batch of sets at a time: ``set_ids`` is a query param with no cap,
     # and the modes below are computed here, so the batches lose nothing.
     rows = [
         row
-        for set_chunk in chunked(set_ids)
+        for set_chunk in chunked(read_ids)
         for row in session.exec(
             select(PictureSetMember.set_id, PictureSetMember.picture_id)
             .join(Picture, Picture.id == PictureSetMember.picture_id)

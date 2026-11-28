@@ -40,6 +40,7 @@ def fetch_set_filter_candidate_ids(
     *,
     set_ids: list[int],
     set_mode: str,
+    readable_set_ids: set[int] | None,
 ) -> set[int]:
     """Return picture IDs matching *set_ids* under *set_mode*.
 
@@ -48,6 +49,8 @@ def fetch_set_filter_candidate_ids(
         set_ids: Non-empty list of set ids.
         set_mode: One of ``"union"``, ``"intersection"``, ``"difference"``,
             or ``"xor"``.
+        readable_set_ids: The sets whose members may be read, or ``None`` for
+            all; see :func:`fetch_set_candidate_ids`.
 
     Returns:
         Set of matching picture ids.
@@ -57,6 +60,7 @@ def fetch_set_filter_candidate_ids(
         set_ids=set_ids,
         set_mode=set_mode,
         deleted_only=False,
+        readable_set_ids=readable_set_ids,
     )
 
 

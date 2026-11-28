@@ -803,6 +803,30 @@ def test_face_search_by_character_still_scope_filters_for_a_share_token():
             assert ids["two_faces"] not in returned, "out-of-scope picture leaked"
             assert ids["ref1"] not in returned, "out-of-scope picture leaked"
 
+            # A set filter naming a set the token cannot see counts it as
+            # empty, as a set that does not exist: nothing, whether or not that
+            # set holds the shared picture. The token's own set still filters.
+            private_id = _create_set(client, "Private", [ids["near"]])
+            for filtered, expected in (
+                (set_id, returned),
+                (private_id, set()),
+                (private_id + 1000, set()),
+            ):
+                resp = anon.post(
+                    f"{API_PREFIX}/pictures/face-search",
+                    params={
+                        "source_character_id": alice_id,
+                        "top_n": 500,
+                        "threshold": 0.5,
+                        "set_id": filtered,
+                    },
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert resp.status_code == 200, resp.text
+                assert {row["picture_id"] for row in resp.json()} == expected, (
+                    f"set_id={filtered} under the share token"
+                )
+
 
 def test_face_search_character_without_reference_faces_is_422():
     """A character with no face carrying an embedding cannot be searched with,
@@ -1148,6 +1172,38 @@ def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
     assert ids["near"] in returned, "in-scope match was over-blocked"
     assert ids["m2"] not in returned, "out-of-scope picture leaked"
     assert ids["far"] not in returned, "out-of-scope picture leaked"
+
+
+def test_likeness_search_set_filter_says_nothing_of_sets_outside_the_token(
+    set_env,
+):
+    """A set filter naming a set the token cannot see counts it as empty, as a
+    set that does not exist: nothing, whether that set holds one of the token's
+    pictures or none of them. The token's own set still filters."""
+    client, server, ids, sets = set_env
+    token = _set_share_token(client, sets["shared"])
+    anon = TestClient(server.api)
+
+    answers = {}
+    for name, set_id in (
+        ("own set", sets["shared"]),
+        ("holds m1", sets["single"]),
+        ("holds none", sets["other"]),
+        ("missing", 999_999),
+    ):
+        resp = _likeness_search(
+            anon,
+            {"Authorization": f"Bearer {token}"},
+            source_set_id=sets["shared"],
+            set_id=set_id,
+            top_n=500,
+        )
+        assert resp.status_code == 200, (name, resp.text)
+        answers[name] = {row["picture_id"] for row in resp.json()}
+    assert ids["near"] in answers["own set"], answers
+    assert (
+        answers["holds m1"] == answers["holds none"] == answers["missing"] == set()
+    ), answers
 
 
 def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):

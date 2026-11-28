@@ -1461,6 +1461,123 @@ class TestResourceScopedReadTokenIsolation:
             _set_binned(env.server, both, False)
             env.server.vault.db.run_task(_write_likeness, False)
 
+    def test_a_set_filter_does_not_tell_a_token_what_other_sets_hold(self, env):
+        """A set filter naming a set the token cannot see answers as one
+        naming a set that does not exist: the set counts as empty.
+
+        Both pictures are in the project and set A is filed under it, so the
+        project token sees both pictures and set A, but not set B. Set A still
+        filters, set B adds nothing to a union, and a filter naming set B
+        alone, an intersection with it or a difference with it as the base
+        holds nothing.
+        The likeness pair makes the two pictures one group unless a set filter
+        splits them, and a shared tag makes the search match both.
+        """
+        both = (env.pic_a, env.pic_b)
+        low, high = sorted(both)
+
+        def _seed(session: Session, add: bool):
+            if add:
+                session.add_all(
+                    [
+                        *(
+                            PictureProjectMember(picture_id=pid, project_id=env.project)
+                            for pid in both
+                        ),
+                        PictureSetProjectMember(
+                            set_id=env.set_a, project_id=env.project
+                        ),
+                        PictureLikeness(
+                            picture_id_a=low,
+                            picture_id_b=high,
+                            likeness=0.95,
+                            metric="test",
+                        ),
+                    ]
+                )
+            else:
+                for model in (PictureProjectMember, PictureSetProjectMember):
+                    session.exec(delete(model).where(model.project_id == env.project))
+                session.exec(
+                    delete(PictureLikeness).where(
+                        PictureLikeness.picture_id_a == low,
+                        PictureLikeness.picture_id_b == high,
+                    )
+                )
+            session.commit()
+
+        def seen(path, params, headers=None):
+            client = env.owner_client if headers is None else TestClient(env.server.api)
+            r = client.get(f"{API}{path}", params=params, headers=headers)
+            assert r.status_code == 200, r.text
+            return {row["id"] for row in r.json()}
+
+        missing = max(env.set_a, env.set_b) + 1000
+        views = {
+            "list": ("/pictures", {}, {env.pic_a}),
+            "search": (
+                "/pictures/search",
+                {"query": "zebra", "threshold": 0.01},
+                {env.pic_a},
+            ),
+            # pic_a alone is no group.
+            "likeness groups": ("/pictures/likeness-groups", {}, set()),
+        }
+        env.server.vault.db.run_task(_seed, True)
+        try:
+            for pid in both:
+                r = env.owner_client.post(
+                    f"{API}/pictures/{pid}/tags", json={"tag": "zebra"}
+                )
+                assert r.status_code == 200, r.text
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            hdr = {"Authorization": f"Bearer {token}"}
+            for view, (path, params, expected) in views.items():
+                sets = {**params, "set_ids": [env.set_a, env.set_b]}
+                assert seen(path, sets) == set(both), (
+                    f"the owner's {view} does not take set B's picture from the "
+                    "filter, so the token check below would prove nothing"
+                )
+                assert seen(path, params, hdr) == set(both), (
+                    f"the project token's unfiltered {view} is not both pictures"
+                )
+                for named in (env.set_b, missing):
+                    which = "set B" if named == env.set_b else "a missing set"
+                    sets = {**params, "set_ids": [env.set_a, named]}
+                    assert seen(path, sets, hdr) == expected, (
+                        f"the project token's {view} filtered by set A and {which}"
+                    )
+                    alone = {**params, "set_ids": [named]}
+                    assert seen(path, alone, hdr) == set(), (
+                        f"the project token's {view} filtered by {which} alone"
+                    )
+            # The search applies the set filter itself as well as through the
+            # listing, and an intersection the listing cannot undo.
+            path, params, _ = views["search"]
+            meet = {**params, "set_mode": "intersection"}
+            pair = {**meet, "set_ids": [env.set_a, env.set_b]}
+            assert seen(path, pair) == set(), "pic_a is in set B for the owner"
+            for named in (env.set_b, missing):
+                sets = {**meet, "set_ids": [env.set_a, named]}
+                assert seen(path, sets, hdr) == set(), (
+                    "the project token's search in sets A and "
+                    f"{'B' if named == env.set_b else 'a missing set'}"
+                )
+            # A difference keeps its base, even one the token cannot see.
+            apart = {"set_ids": [env.set_a, env.set_b], "set_mode": "difference"}
+            based = {**apart, "base_set_id": env.set_b}
+            assert seen("/pictures", based) == {env.pic_b}, "set B minus set A"
+            assert seen("/pictures", based, hdr) == set(), (
+                "the project token's set B minus set A"
+            )
+        finally:
+            env.server.vault.db.run_task(_seed, False)
+
     def test_the_scrapheap_listing_stays_inside_the_token(self, env):
         """A share token's Scrapheap listing holds only its own binned pictures,
         on every listing surface, the deprecated alias and the likeness sort.

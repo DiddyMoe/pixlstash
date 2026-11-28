@@ -39,6 +39,7 @@ from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     fetch_set_candidate_ids,
     normalize_set_mode,
     project_membership_exists_clause,
@@ -949,12 +950,17 @@ def select_pictures_for_listing(
             else:
                 query_params["id"] = [str(i) for i in shared_id_set]
 
+    readable_set_ids = (
+        fetch_scope_allowed_set_ids(server, request) if set_filter_ids else None
+    )
+
     def _set_candidate_ids_for_session(session: Session):
         return fetch_set_candidate_ids(
             session,
             set_ids=set_filter_ids,
             set_mode=set_mode,
             deleted_only=only_deleted,
+            readable_set_ids=readable_set_ids,
         )
 
     try:

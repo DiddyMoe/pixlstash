@@ -56,6 +56,7 @@ from pixlstash.utils.service.picture_stats import (
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     fetch_set_candidate_ids,
     is_scrapheap_view_id,
     narrow_picture_project_ids,
@@ -572,6 +573,7 @@ def register_routes(router, server):
                 set_ids=set_filter_ids,
                 set_mode=normalized_set_mode,
                 deleted_only=only_deleted,
+                readable_set_ids=fetch_scope_allowed_set_ids(server, request),
             )
         elif character_id is not None:
             if character_id == "UNASSIGNED":
