@@ -778,6 +778,52 @@ def test_set_reads_widen_to_stacks_by_stack_id_and_leave_the_scrapheap_out(
         gc.collect()
 
 
+def test_a_set_read_applies_the_listings_filters():
+    """A set's pictures are what the grid's set view lists for the same
+    filters: a folder filter leaves out the member in another folder and
+    keeps the one inside it. Another set named in the query does not narrow
+    the set, which is the path's."""
+    temp_dir, client, server = setup_server_with_temp_db(
+        disable_background_workers=True
+    )
+    try:
+        inside = os.path.join(os.sep, "library", "inside")
+
+        def seed(session):
+            kept = Picture(file_path=os.path.join(inside, "kept.jpg"))
+            left = Picture(file_path=os.path.join(os.sep, "library", "out", "a.jpg"))
+            picture_set = PictureSet(name="Folders")
+            other_set = PictureSet(name="Other")
+            session.add_all([kept, left, picture_set, other_set])
+            session.flush()
+            for picture in (kept, left):
+                session.add(
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+                )
+            session.add(PictureSetMember(set_id=other_set.id, picture_id=left.id))
+            ids = picture_set.id, other_set.id, kept.id, left.id
+            session.commit()
+            return ids
+
+        set_id, other_set_id, kept_id, left_id = server.vault.db.run_task(seed)
+        params = {"file_path_prefix": inside}
+        listed = client.get("/pictures", params={**params, "set_id": set_id})
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [kept_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [kept_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params={"set_id": other_set_id})
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()["pictures"]} == {kept_id, left_id}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_member_routes_refuse_bad_ids_and_empty_replace():
     """Issue #1580: a non-numeric member path is a 422, not a 500, and PUT
     refuses to empty a set unless ``allow_empty`` is passed."""
