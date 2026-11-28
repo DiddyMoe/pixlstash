@@ -1307,8 +1307,9 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     server, tmp_path
 ):
     """A scan stores a reference video with no format until the quality task
-    reads it, and the grid asks for it by its extension meanwhile. Its
-    extension is what it is held to: the same clip asked for as a PNG is not."""
+    reads it, and the grid asks for it by its extension meanwhile; a share
+    link carries the file's extension too. Its extension is what it is held
+    to: the same clip asked for as a PNG is not."""
     folder = tmp_path / "refs"
     folder.mkdir()
     clip = folder / "clip.mp4"
@@ -1318,12 +1319,20 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     writer.release()
     pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
     owner = _owner(server)
+    share = mint_read_token(
+        owner, "share", resource_type="picture", resource_id=pic_id, watermark=False
+    )
+    anonymous = TestClient(server.api)
 
     served = owner.get(f"/pictures/{pic_id}.mp4")
     as_png = owner.get(f"/pictures/{pic_id}.png")
+    shared = anonymous.get(f"http://testserver/share/{share}.mp4")
+    shared_as_png = anonymous.get(f"http://testserver/share/{share}.png")
 
     assert (served.status_code, served.content) == (200, clip.read_bytes())
     assert as_png.status_code == 400
+    assert (shared.status_code, shared.content) == (200, clip.read_bytes())
+    assert shared_as_png.status_code == 404
 
 
 def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_path):
