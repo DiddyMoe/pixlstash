@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
 )
+from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
 from pixlstash.server import Server
 from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.utils.sql_chunking import in_json
@@ -370,6 +371,50 @@ def test_the_add_to_menus_read_a_selection_past_the_ceiling(env):
         "unassigned_picture_ids": pool_ids[:-1],
     }
     assert people["character_assignments"] == {str(person_id): [last]}
+
+
+def test_batch_thumbnails_past_the_ceiling_answer_every_picture(env):
+    """POST /pictures/thumbnails answers a batch of OVER pictures, and the last
+    one's penalised tag and face, which a read that dropped part of the batch
+    would miss."""
+    server, owner, pool_ids, _set_id, person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+    last = pool_ids[-1]
+    penalised = next(iter(DEFAULT_SMART_SCORE_PENALIZED_TAGS))
+
+    def seed(session):
+        session.add_all(
+            [
+                Tag(picture_id=last, tag=penalised),
+                Face(
+                    picture_id=last,
+                    frame_index=0,
+                    face_index=9,
+                    character_id=person_id,
+                    bbox=[0, 0, 4, 4],
+                ),
+            ]
+        )
+        session.commit()
+
+    def unseed(session):
+        session.exec(delete(Tag).where(Tag.tag == penalised))
+        session.exec(delete(Face).where(Face.face_index == 9))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    try:
+        with _sqlite_variable_ceiling(server):
+            r = client.post(f"{API_PREFIX}/pictures/thumbnails", json={"ids": pool_ids})
+    finally:
+        server.vault.db.run_task(unseed)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert sorted(int(pid) for pid in body) == pool_ids
+    assert body[str(last)]["penalised_tags"] == [penalised]
+    assert person_id in [face["character_id"] for face in body[str(last)]["faces"]]
 
 
 def _finished_export(client, task_id):

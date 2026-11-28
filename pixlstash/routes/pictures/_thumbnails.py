@@ -36,6 +36,8 @@ from pixlstash.scoring import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
 
@@ -355,7 +357,7 @@ def register_routes(router, server):
             def fetch_penalised_tags(session: Session):
                 return session.exec(
                     select(Tag.picture_id, Tag.tag).where(
-                        Tag.picture_id.in_(ids_int),
+                        in_json(Tag.picture_id, ids_int),
                         Tag.tag.is_not(None),
                         func.lower(Tag.tag).in_(penalised_tag_set),
                     )
@@ -421,7 +423,7 @@ def register_routes(router, server):
             # geometry, so they must come from the same committed state.
             found = Picture.find(
                 session,
-                id=ids,
+                id=scope_id_subquery(session, ids_int, name="_pixlstash_thumbnail_ids"),
                 select_fields=[
                     "id",
                     "file_path",
@@ -455,7 +457,7 @@ def register_routes(router, server):
                 # makes the face's read raise, and the face drops out silently.
                 for face in session.exec(
                     select(Face)
-                    .where(Face.picture_id.in_([pic.id for pic in found]))
+                    .where(in_json(Face.picture_id, [pic.id for pic in found]))
                     .options(
                         load_only(
                             Face.id,

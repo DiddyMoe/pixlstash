@@ -70,7 +70,7 @@ from pixlstash.db_models import (
     UserToken,
     is_tag_sentinel,
 )
-from pixlstash.routes.pictures import _misc
+from pixlstash.routes.pictures import _misc, _thumbnails
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service, tag_prediction_service
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
@@ -2928,18 +2928,18 @@ def test_thumbnail_faces_and_geometry_come_from_one_committed_state(
     armed = threading.Event()
     readers = []
     writes = []
-    find = Picture.find.__func__
+    scope = _thumbnails.scope_id_subquery
 
     # The shared server's background work also reads this picture, on task-runner
     # threads and on the writer thread, where it loads the faces too. Only the
-    # request's own read may trigger the write, so remember the thread that runs
-    # its `Picture.find` and fire on that thread alone.
-    def _tracking_find(cls, session, *args, **kwargs):
-        if armed.is_set() and picture_id in (kwargs.get("id") or ()):
+    # request's own read may trigger the write, so remember the thread that scopes
+    # its picture read to the requested ids and fire on that thread alone.
+    def _tracking_scope(session, ids, **kwargs):
+        if armed.is_set() and picture_id in ids:
             readers.append(threading.current_thread())
-        return find(cls, session, *args, **kwargs)
+        return scope(session, ids, **kwargs)
 
-    monkeypatch.setattr(Picture, "find", classmethod(_tracking_find))
+    monkeypatch.setattr(_thumbnails, "scope_id_subquery", _tracking_scope)
 
     def _between_picture_and_faces(
         _conn, _cursor, statement, _parameters, _context, _executemany
