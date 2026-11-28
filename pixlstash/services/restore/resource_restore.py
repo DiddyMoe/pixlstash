@@ -1023,7 +1023,7 @@ class ResourceRestoreMixin:
             for child_model in (Face, Tag, PictureSetMember, PictureProjectMember):
                 session.execute(
                     sa_delete(child_model).where(
-                        child_model.picture_id.in_(valid_picture_ids)
+                        in_json(child_model.picture_id, valid_picture_ids)
                     )
                 )
             session.flush()

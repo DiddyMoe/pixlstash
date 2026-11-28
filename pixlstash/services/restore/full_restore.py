@@ -44,6 +44,7 @@ from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.tasks.missing_file_purge_task import file_is_present
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.sql_chunking import in_json
 
 from ._models import (
     BackgroundWorkStillRunningError,
@@ -657,11 +658,11 @@ class FullRestoreMixin:
                 ):
                     session.execute(
                         sa_delete(child_model).where(
-                            child_model.picture_id.in_(all_drop_ids)
+                            in_json(child_model.picture_id, all_drop_ids)
                         )
                     )
                 result = session.execute(
-                    sa_delete(Picture).where(Picture.id.in_(all_drop_ids))
+                    sa_delete(Picture).where(in_json(Picture.id, all_drop_ids))
                 )
                 logger.info(
                     "RestoreService: dropped %d picture row(s) after restore "
