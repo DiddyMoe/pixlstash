@@ -43,6 +43,7 @@ from pixlstash.services.impossible_tag_clear_service import (
     clear_impossible_tags,
     restore_cleared_tags,
 )
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
 logger = get_logger(__name__)
@@ -658,7 +659,7 @@ def create_router(server) -> APIRouter:
                     ),
                 )
                 if allowed_ids is not None:
-                    query = query.where(Tag.picture_id.in_(allowed_ids))
+                    query = query.where(in_json(Tag.picture_id, allowed_ids))
                 rows = session.exec(
                     query.group_by(Tag.tag).order_by(func.count(Tag.id).desc(), Tag.tag)
                 ).all()

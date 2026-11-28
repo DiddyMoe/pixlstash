@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import sys
 from collections import defaultdict, deque
@@ -10,10 +11,7 @@ from fastapi import (
     Query,
     Request,
 )
-from sqlalchemy import (
-    bindparam,
-    text,
-)
+from sqlalchemy import text
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
@@ -402,13 +400,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(sorted(allowed_ids)))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 
@@ -440,13 +436,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(sorted(allowed_ids)))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 

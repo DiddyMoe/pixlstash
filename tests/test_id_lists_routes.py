@@ -36,7 +36,7 @@ from pixlstash.server import Server
 from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.utils.sql_chunking import in_json
 from tests.test_keep_cover_only import _sqlite_variable_ceiling
-from tests.utils import API_PREFIX
+from tests.utils import API_PREFIX, mint_read_token
 
 # One id past the pinned ceiling.
 OVER = 1000
@@ -372,6 +372,75 @@ def test_the_add_to_menus_read_a_selection_past_the_ceiling(env):
         "unassigned_picture_ids": pool_ids[:-1],
     }
     assert people["character_assignments"] == {str(person_id): [last]}
+
+
+def test_a_share_link_past_the_ceiling_reads_its_filter_menus(env):
+    """A set link of OVER pictures lists its checkpoints, LoRAs and tags.
+
+    Only the last picture records a checkpoint and a LoRA. A link to the first
+    picture alone still sees neither, and the owner sees both.
+    """
+    server, owner, pool_ids, set_id, _person_id = env
+    last = pool_ids[-1]
+    owner_client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def link(**restriction) -> TestClient:
+        token = mint_read_token(owner_client, "idlist menus", **restriction)
+        client = TestClient(server.api, raise_server_exceptions=False)
+        client.headers.update({"Authorization": f"Bearer {token}"})
+        return client
+
+    def record(session, models, loras):
+        session.exec(
+            update(Picture)
+            .where(Picture.id == last)
+            .values(comfyui_models=models, comfyui_loras=loras)
+        )
+        session.commit()
+
+    clients = {
+        "set link": link(resource_type="picture_set", resource_id=set_id),
+        "first-picture link": link(resource_type="picture", resource_id=pool_ids[0]),
+        "owner": owner_client,
+    }
+    server.vault.db.run_task(
+        record, '["idlist-model.safetensors"]', '["idlist-lora.safetensors"]'
+    )
+    try:
+        with _sqlite_variable_ceiling(server):
+            answers = {
+                name: [
+                    client.get(f"{API_PREFIX}/{path}")
+                    for path in (
+                        "pictures/comfyui_models",
+                        "pictures/comfyui_loras",
+                        "tags",
+                    )
+                ]
+                for name, client in clients.items()
+            }
+    finally:
+        server.vault.db.run_task(record, None, None)
+    statuses = {name: [r.status_code for r in rs] for name, rs in answers.items()}
+    assert statuses == dict.fromkeys(clients, [200, 200, 200]), {
+        name: [r.text for r in rs] for name, rs in answers.items()
+    }
+    menus = {
+        name: (
+            [option["value"] for option in models.json()],
+            [option["value"] for option in loras.json()],
+            {row["tag"]: row["count"] for row in tags.json()}.get(POOL_TAG),
+        )
+        for name, (models, loras, tags) in answers.items()
+    }
+    found = (["idlist-model.safetensors"], ["idlist-lora.safetensors"], OVER)
+    assert menus == {
+        "set link": found,
+        "first-picture link": ([], [], 1),
+        "owner": found,
+    }
 
 
 def test_batch_thumbnails_past_the_ceiling_answer_every_picture(env):
