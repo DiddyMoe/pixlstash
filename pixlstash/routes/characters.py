@@ -621,6 +621,7 @@ def create_router(server) -> APIRouter:
         characters,
         narrowed_by_char: dict[int, list[int]],
         visible_projects: set[int] | None,
+        scope_allowed: set[int] | None,
     ) -> tuple[dict[int, int], dict[int, int] | None]:
         """Global and primary-project picture counts for every listed character.
 
@@ -658,6 +659,7 @@ def create_router(server) -> APIRouter:
             narrowed_by_char: Each character's scope-narrowed project ids.
             visible_projects: The result of :func:`visible_project_ids` for this
                 request.
+            scope_allowed: The pictures a scoped token may open, or ``None``.
 
         Returns:
             ``(global_counts, project_counts)``. ``global_counts`` is always
@@ -669,7 +671,13 @@ def create_router(server) -> APIRouter:
         if not char_ids:
             return {}, {}
 
-        global_counts = _character_picture_counts(session, char_ids)
+        global_counts = _character_picture_counts(
+            session,
+            char_ids,
+            None
+            if scope_allowed is None
+            else [in_json(Face.picture_id, scope_allowed)],
+        )
         if not _may_learn_a_project_scoped_count(visible_projects):
             # No project visibility: skip the bucketing entirely, so there is no
             # project-derived aggregate to serialise and one fewer query to run.
@@ -858,6 +866,9 @@ def create_router(server) -> APIRouter:
             logger.debug("UNASSIGNED pics count: {}".format(image_count))
             char_id = None
         else:
+            # A person in a project can have faces on pictures that are not in
+            # it, so a scoped token counts only the pictures it may open.
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
             assigned_project_id: int | None = None
             assigned_project_unassigned = False
             if project_id == "UNASSIGNED":
@@ -877,6 +888,8 @@ def create_router(server) -> APIRouter:
                     conditions.append(_project_unassigned_membership())
                 elif assigned_project_id is not None:
                     conditions.append(_project_membership_exists(assigned_project_id))
+                if scope_allowed is not None:
+                    conditions.append(in_json(Face.picture_id, scope_allowed))
                 if hidden_tag_filter is not None:
                     conditions.append(hidden_tag_filter)
                 return session.exec(
@@ -944,6 +957,9 @@ def create_router(server) -> APIRouter:
             id,
             priority=DBPriority.IMMEDIATE,
         )
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        if scope_allowed is not None:
+            picture_ids = [pid for pid in picture_ids if pid in scope_allowed]
         logger.info(
             "[reference_pictures] character_id=%s picture_ids=%s",
             id,
@@ -1430,12 +1446,15 @@ def create_router(server) -> APIRouter:
         # order is definition order, so this must stay ABOVE that route. Its
         # POST/DELETE siblings live in `characters_faces.py` and are unaffected:
         # they differ by method, and Starlette falls through a path-only match.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+
         def fetch_faces(session: Session):
             # Ordered by id to reproduce the row set and order that the
             # `Character.faces` relationship produced on the old path.
-            rows = session.exec(
-                select(Face).where(Face.character_id == id).order_by(Face.id)
-            ).all()
+            query = select(Face).where(Face.character_id == id).order_by(Face.id)
+            if scope_allowed is not None:
+                query = query.where(in_json(Face.picture_id, scope_allowed))
+            rows = session.exec(query).all()
             return [face.to_public_dict() for face in rows]
 
         return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
@@ -1486,10 +1505,19 @@ def create_router(server) -> APIRouter:
             thumbnail_cache_version = 10
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
-            cache_path = resolve_path_within(
-                cache_dir, f"character_{id}{THUMBNAIL_EXTENSION}"
+            # A scoped token crops only a picture it may open, so its crop can
+            # differ from the owner's and gets its own file, as a set's cover.
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+            token_scope = getattr(request.state, "token_scope", None)
+            cache_key = (
+                f"character_{id}"
+                if scope_allowed is None
+                else f"character_{id}_{token_scope.resource_type}_{token_scope.resource_id}"
             )
-            meta_path = resolve_path_within(cache_dir, f"character_{id}.json")
+            cache_path = resolve_path_within(
+                cache_dir, f"{cache_key}{THUMBNAIL_EXTENSION}"
+            )
+            meta_path = resolve_path_within(cache_dir, f"{cache_key}.json")
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1500,6 +1528,8 @@ def create_router(server) -> APIRouter:
                         Picture.deleted.is_(False),
                     )
                 )
+                if scope_allowed is not None:
+                    candidates = candidates.where(in_json(Picture.id, scope_allowed))
                 # A pinned picture wins outright, but only while it still holds
                 # a face of this character (the same query, narrowed) - the pin
                 # is a plain id, so a purged or reassigned picture has to fall
@@ -1558,6 +1588,13 @@ def create_router(server) -> APIRouter:
                         and meta.get("pinned_picture_id")
                         == best_picture.get("pinned_picture_id")
                         and meta.get("version") == thumbnail_cache_version
+                        # A scoped file is reused only while the picture it
+                        # was cut from is still in the scope: that picture is
+                        # not always the winner compared above.
+                        and (
+                            scope_allowed is None
+                            or meta.get("crop_picture_id") in scope_allowed
+                        )
                     ):
                         return conditional_file_response(
                             request, cache_path, media_type="image/webp"
@@ -1609,7 +1646,9 @@ def create_router(server) -> APIRouter:
             ref_set, members = server.vault.db.run_immediate_read_task(
                 get_reference_set_and_members, char.reference_picture_set_id
             )
-            if not (best_pic and best_face) and ref_set and ref_set.members:
+            if scope_allowed is not None:
+                members = [pic for pic in members if pic.id in scope_allowed]
+            if not (best_pic and best_face) and ref_set and members:
                 pics = sorted(members, key=lambda p: p.score or 0, reverse=True)
                 for pic in pics:
                     faces = server.vault.db.run_immediate_read_task(
@@ -1626,6 +1665,11 @@ def create_router(server) -> APIRouter:
             if not best_pic or not best_face:
                 for face in char.faces:
                     if not _on_frame_0(face):
+                        continue
+                    if (
+                        scope_allowed is not None
+                        and face.picture_id not in scope_allowed
+                    ):
                         continue
                     pic = server.vault.db.run_immediate_read_task(
                         Picture.find,
@@ -1707,6 +1751,7 @@ def create_router(server) -> APIRouter:
                     with open(meta_path, "w", encoding="utf-8") as handle:
                         meta_payload = dict(best_picture)
                         meta_payload["version"] = thumbnail_cache_version
+                        meta_payload["crop_picture_id"] = int(best_pic.id)
                         json.dump(meta_payload, handle)
                 except Exception as exc:
                     logger.debug(
@@ -1812,6 +1857,9 @@ def create_router(server) -> APIRouter:
     ):
         token_scope = getattr(request.state, "token_scope", None)
         visible_projects = visible_project_ids(server, request)
+        scope_allowed = (
+            fetch_scope_allowed_picture_ids(server, request) if include_counts else None
+        )
         try:
             logger.debug(
                 f"Fetching characters with name: {name}, project_id: {project_id}"
@@ -1896,7 +1944,11 @@ def create_router(server) -> APIRouter:
                 project_counts: dict[int, int] | None = {}
                 if include_counts:
                     global_counts, project_counts = _inline_character_counts(
-                        session, characters, narrowed_by_char, visible_projects
+                        session,
+                        characters,
+                        narrowed_by_char,
+                        visible_projects,
+                        scope_allowed,
                     )
 
                 rows = []

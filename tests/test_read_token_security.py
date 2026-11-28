@@ -1977,6 +1977,249 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_unseed)
 
+    def test_a_project_link_reads_only_the_person_s_pictures_in_its_project(self, env):
+        """A project link reads a person of its project without the pictures it
+        may not open: the person's count in the list and the summary, the faces,
+        the reference pictures and the thumbnail's pixels.
+
+        The person and pic_a are in the project; pic_b carries the person's face
+        and is in no project. The owner pins the thumbnail to pic_b, and each
+        later choice the crop falls back on, the person's reference set (Set B)
+        and their first face, is pic_b's too. The fixture pictures are one flat
+        colour, so pic_b is repainted for its crop to differ from pic_a's.
+        """
+        both = {env.pic_a, env.pic_b}
+        features = np.ones(8, np.float32).tobytes()
+
+        def _seed(session: Session):
+            person = Character(name="Person", reference_picture_set_id=env.set_b)
+            session.add(person)
+            session.flush()
+            faces = [
+                Face(
+                    picture_id=pid,
+                    character_id=person.id,
+                    features=features,
+                    bbox=[8, 8, 56, 56],
+                )
+                for pid in (env.pic_b, env.pic_a)
+            ]
+            session.add_all(faces)
+            session.flush()
+            person.thumbnail_picture_id = env.pic_b
+            session.add(
+                CharacterProjectMember(character_id=person.id, project_id=env.project)
+            )
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.commit()
+            path = session.exec(
+                select(Picture.file_path).where(Picture.id == env.pic_b)
+            ).one()
+            return int(person.id), [int(face.id) for face in faces], path
+
+        def _pin(session: Session, picture_id: int):
+            session.exec(
+                update(Character)
+                .where(Character.id == person_id)
+                .values(thumbnail_picture_id=picture_id)
+            )
+            session.commit()
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.id.in_(face_ids)))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def read(client, path, **params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, r.text
+            return r
+
+        def pictures(client):
+            listed = read(client, "/characters", include_counts="true").json()
+            summary = read(client, f"/characters/{person_id}/summary").json()
+            faces = read(client, f"/characters/{person_id}/faces").json()["faces"]
+            refs = read(client, f"/characters/{person_id}/reference_pictures").json()
+            return {
+                "list count": {row["id"]: row["image_count"] for row in listed}[
+                    person_id
+                ],
+                "count": summary["image_count"],
+                "faces": {face["picture_id"] for face in faces},
+                "references": set(refs["reference_picture_ids"]),
+            }
+
+        def thumbnail(client):
+            return read(client, f"/characters/{person_id}/thumbnail").content
+
+        person_id, face_ids, path = env.server.vault.db.run_task(_seed)
+        pic_b_file = Path(env.server.vault.image_root) / path
+        pic_b_bytes = pic_b_file.read_bytes()
+        try:
+            repainted = io.BytesIO()
+            Image.new("RGB", Image.open(pic_b_file).size, (200, 40, 40)).save(
+                repainted, format="PNG"
+            )
+            pic_b_file.write_bytes(repainted.getvalue())
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            link = TestClient(
+                env.server.api, headers={"Authorization": f"Bearer {token}"}
+            )
+            for pid, status in ((env.pic_a, 200), (env.pic_b, 403)):
+                r = link.get(f"{API}/pictures/{pid}/metadata")
+                assert r.status_code == status, (pid, r.status_code, r.text)
+            assert pictures(env.owner_client) == {
+                "list count": 2,
+                "count": 2,
+                "faces": both,
+                "references": both,
+            }, (
+                "the owner does not read pic_b through the person, so the cut proves nothing"
+            )
+            assert pictures(link) == {
+                "list count": 1,
+                "count": 1,
+                "faces": {env.pic_a},
+                "references": {env.pic_a},
+            }, "the project link reads pic_b through the person"
+            owner_thumbnail = thumbnail(env.owner_client)
+            link_thumbnail = thumbnail(link)
+            assert link_thumbnail != owner_thumbnail, "the link's thumbnail is pic_b's"
+            env.server.vault.db.run_task(_pin, env.pic_a)
+            assert link_thumbnail == thumbnail(env.owner_client), (
+                "the link's thumbnail is not pic_a's"
+            )
+        finally:
+            pic_b_file.write_bytes(pic_b_bytes)
+            env.server.vault.db.run_task(_unseed)
+
+    def test_a_project_link_s_avatar_drops_a_picture_taken_out_of_its_project(
+        self, env
+    ):
+        """A project link's cached avatar is not served once the picture it was
+        cropped from leaves the project.
+
+        The person and both pictures are in the project. pic_a outscores pic_b,
+        so it is the thumbnail query's winner, while the crop is cut from the
+        person's first face, on pic_b (repainted to differ from pic_a). Taking
+        pic_b out of the project leaves that winner, and the absent pin, as they
+        were.
+        """
+        pictures = (env.pic_a, env.pic_b)
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            faces = [
+                Face(picture_id=pid, character_id=person.id, bbox=[8, 8, 56, 56])
+                for pid in (env.pic_b, env.pic_a)
+            ]
+            session.add_all(faces)
+            session.add(
+                CharacterProjectMember(character_id=person.id, project_id=env.project)
+            )
+            for pid in pictures:
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            scores = dict(
+                session.exec(
+                    select(Picture.id, Picture.score).where(Picture.id.in_(pictures))
+                ).all()
+            )
+            for pid, score in ((env.pic_a, 5), (env.pic_b, 1)):
+                session.exec(
+                    update(Picture).where(Picture.id == pid).values(score=score)
+                )
+            session.commit()
+            path = session.exec(
+                select(Picture.file_path).where(Picture.id == env.pic_b)
+            ).one()
+            return int(person.id), [int(face.id) for face in faces], scores, path
+
+        def _take_out(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.picture_id == picture_id
+                )
+            )
+            session.commit()
+
+        def _pin(session: Session, picture_id: int):
+            session.exec(
+                update(Character)
+                .where(Character.id == person_id)
+                .values(thumbnail_picture_id=picture_id)
+            )
+            session.commit()
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.id.in_(face_ids)))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            for pid, score in scores.items():
+                session.exec(
+                    update(Picture).where(Picture.id == pid).values(score=score)
+                )
+            session.commit()
+
+        def thumbnail(client):
+            r = client.get(f"{API}/characters/{person_id}/thumbnail")
+            assert r.status_code == 200, r.text
+            return r.content
+
+        person_id, face_ids, scores, path = env.server.vault.db.run_task(_seed)
+        pic_b_file = Path(env.server.vault.image_root) / path
+        pic_b_bytes = pic_b_file.read_bytes()
+        try:
+            repainted = io.BytesIO()
+            Image.new("RGB", Image.open(pic_b_file).size, (200, 40, 40)).save(
+                repainted, format="PNG"
+            )
+            pic_b_file.write_bytes(repainted.getvalue())
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            link = TestClient(
+                env.server.api, headers={"Authorization": f"Bearer {token}"}
+            )
+            before = thumbnail(link)
+            assert before == thumbnail(env.owner_client), (
+                "the link's avatar is not cut from pic_b, so the removal proves nothing"
+            )
+            env.server.vault.db.run_task(_take_out, env.pic_b)
+            r = link.get(f"{API}/pictures/{env.pic_b}/metadata")
+            assert r.status_code == 403, (r.status_code, r.text)
+            after = thumbnail(link)
+            assert after != before, (
+                "the link is served pic_b's crop after pic_b left the project"
+            )
+            env.server.vault.db.run_task(_pin, env.pic_a)
+            assert after == thumbnail(env.owner_client), (
+                "the link's avatar is not cut from pic_a"
+            )
+        finally:
+            pic_b_file.write_bytes(pic_b_bytes)
+            env.server.vault.db.run_task(_unseed)
+
     def test_the_scrapheap_listing_stays_inside_the_token(self, env):
         """A share token's Scrapheap listing holds only its own binned pictures,
         on every listing surface, the deprecated alias and the likeness sort.
