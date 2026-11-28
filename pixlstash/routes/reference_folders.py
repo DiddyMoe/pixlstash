@@ -25,6 +25,7 @@ from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
 )
+from pixlstash.tasks.watch_folder_import_task import _caption_reader
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -32,7 +33,6 @@ from pixlstash.utils.caption_file_utils import (
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
     parse_caption_tags,
-    read_caption_text,
     resolve_typed_sidecar,
     suffixes_collide,
     write_sidecar,
@@ -1590,6 +1590,7 @@ def create_router(server) -> APIRouter:
             retagged: list[int] = []
             exclusions = session_tag_exclusions(session)
             left_out = 0
+            read_caption = _caption_reader(rf.folder)
             # A sidecar import deletes+rewrites confirmed Tag rows and overwrites
             # the description on EXISTING pictures - frozen for anything in a
             # locked set. Skip those (counted as skipped) instead of overwriting.
@@ -1615,7 +1616,7 @@ def create_router(server) -> APIRouter:
                     tags_path = resolve_typed_sidecar(
                         pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix
                     )
-                    raw_tags = read_caption_text(tags_path) if tags_path else None
+                    raw_tags = read_caption(tags_path) if tags_path else None
                     # Only after a successful read: the `[]` an unreadable file
                     # would parse to deletes the picture's tags.
                     if raw_tags is not None:
@@ -1646,9 +1647,7 @@ def create_router(server) -> APIRouter:
                         rf.description_suffix,
                     )
                     raw_description = (
-                        read_caption_text(description_path)
-                        if description_path
-                        else None
+                        read_caption(description_path) if description_path else None
                     )
                     if raw_description is not None:
                         pic.description = raw_description.strip() or None

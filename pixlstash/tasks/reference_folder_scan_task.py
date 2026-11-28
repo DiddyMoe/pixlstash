@@ -23,6 +23,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+from pixlstash.tasks.watch_folder_import_task import _caption_reader
 from pixlstash.services.folder_structure_commit_service import root_import_answered
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
@@ -34,7 +35,6 @@ from pixlstash.utils.caption_file_utils import (
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
     parse_caption_tags,
-    read_caption_text,
     recorded_sidecar,
     resolve_typed_sidecar,
     suffixes_collide,
@@ -159,6 +159,7 @@ class ReferenceFolderScanTask(BaseTask):
         self._folder_id = folder_id
         self._folder_path = folder_path
         self._resolved_path = resolved_path
+        self._read_caption = _caption_reader(resolved_path)
         self._other_resolved_paths = other_resolved_paths
         # ``None`` is the library's own picture root (see the class docstring).
         self._is_root = folder_id is None
@@ -1186,7 +1187,7 @@ class ReferenceFolderScanTask(BaseTask):
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
-                raw = read_caption_text(current_path)
+                raw = self._read_caption(current_path)
                 if raw is None:
                     return
                 content = raw.strip()
@@ -1596,6 +1597,7 @@ class ReferenceFolderScanTask(BaseTask):
             file_path,
             [self._tags_suffix] if self._tags_suffix else None,
             [self._description_suffix] if self._description_suffix else None,
+            read_text=self._read_caption,
         )
 
         return pic

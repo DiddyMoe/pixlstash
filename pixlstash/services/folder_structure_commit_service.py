@@ -804,7 +804,16 @@ def _build_managed_picture(
     # A caption file the owner already has beside the picture beats the
     # tagger's guess: the same read the reference-folder scan does, at the
     # suffixes the owner confirmed (or the known conventions, unanswered).
-    attach_sidecars(pic, abs_path, tags_suffixes, description_suffixes)
+    # Imported here: the tasks package imports this module.
+    from pixlstash.tasks.watch_folder_import_task import _caption_reader
+
+    attach_sidecars(
+        pic,
+        abs_path,
+        tags_suffixes,
+        description_suffixes,
+        read_text=_caption_reader(image_root),
+    )
     return pic
 
 

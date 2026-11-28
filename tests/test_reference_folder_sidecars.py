@@ -656,6 +656,107 @@ def test_scan_does_not_read_a_sidecar_linked_into_a_system_directory(server, tmp
     assert pic.tags_file == stem + "_tags.txt"
 
 
+def _config_dir_file(server, *parts):
+    """A secret beside the server's config, where its TLS key and hub.db live."""
+    path = os.path.join(os.path.dirname(server.server_config_path), *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write(path, "SECRET, hunter2")
+    return path
+
+
+def test_scan_does_not_read_a_sidecar_linked_out_of_its_folder(server, tmp_path):
+    """A new picture's sidecar that is a link to a file outside the folder is
+    not read into its tags or description; a link inside the folder still is."""
+    key = _config_dir_file(server, "ssl", "key.pem")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(
+        server,
+        folder_dir,
+        tags_suffix="_tags.txt",
+        description_suffix="_description.txt",
+    )
+    stem = os.path.splitext(_make_image(folder_dir, "cat.png"))[0]
+    os.symlink(key, stem + "_description.txt")
+    os.makedirs(os.path.join(folder_dir, "captions"))
+    shared = os.path.join(folder_dir, "captions", "cat.txt")
+    _write(shared, "cat, whiskers")
+    os.symlink(shared, stem + "_tags.txt")
+
+    assert _run_scan(server, folder_id, folder_dir)["new_count"] == 1
+
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(Picture.reference_folder_id == folder_id)
+        ).first()
+    )
+    pic = _picture(server, pic_id)
+    assert (pic.description, pic.description_file) == (None, None)
+    assert _picture_tags(server, pic_id) == ["cat", "whiskers"]
+    assert pic.tags_file == stem + "_tags.txt"
+
+
+def test_scan_does_not_reread_a_sidecar_linked_out_of_its_folder(server, tmp_path):
+    """A recorded sidecar replaced by a link to a file outside the folder is
+    not read in by the next scan; one rewritten in place still is."""
+    secrets = _config_dir_file(server, "secrets.txt")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    linked = _make_image(folder_dir, "cat.png")
+    edited = _make_image(folder_dir, "dog.png")
+    linked_id = _index_picture(server, folder_id, linked, tags=["cat"])
+    edited_id = _index_picture(server, folder_id, edited, tags=["dog"])
+    linked_tags = os.path.splitext(linked)[0] + "_tags.txt"
+    edited_tags = os.path.splitext(edited)[0] + "_tags.txt"
+    then = time.time() - 100
+    for path, content in ((linked_tags, "cat"), (edited_tags, "dog")):
+        _write(path, content)
+        os.utime(path, (then, then))
+    _set_picture_sidecars(server, linked_id, tags_file=linked_tags)
+    _set_picture_sidecars(server, edited_id, tags_file=edited_tags)
+    os.remove(linked_tags)
+    os.symlink(secrets, linked_tags)
+    _write(edited_tags, "dog, puppy")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture_tags(server, linked_id) == ["cat"]
+    assert _picture_tags(server, edited_id) == ["dog", "puppy"]
+
+
+def test_metadata_import_does_not_read_a_sidecar_linked_out_of_its_folder(
+    server, tmp_path
+):
+    """The metadata import route does not read a sidecar that is a link to a
+    file outside the folder; a sidecar in the folder still is read."""
+    client = _login_client(server)
+    key = _config_dir_file(server, "ssl", "key.pem")
+    secrets = _config_dir_file(server, "secrets.txt")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    linked = _make_image(folder_dir, "cat.png")
+    genuine = _make_image(folder_dir, "dog.png")
+    linked_id = _index_picture(server, folder_id, linked, tags=["old"])
+    genuine_id = _index_picture(server, folder_id, genuine, tags=["old"])
+    os.symlink(secrets, os.path.splitext(linked)[0] + "_tags.txt")
+    os.symlink(key, os.path.splitext(linked)[0] + "_description.txt")
+    _write(os.path.splitext(genuine)[0] + "_tags.txt", "dog")
+    _write(os.path.splitext(genuine)[0] + "_description.txt", "A dog.")
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["tags", "description"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    refused = (
+        _picture_tags(server, linked_id),
+        _picture(server, linked_id).description,
+    )
+    assert refused == (["old"], None)
+    assert _picture_tags(server, genuine_id) == ["dog"]
+    assert _picture(server, genuine_id).description == "A dog."
+
+
 def test_scan_exports_missing_sidecars_when_sync_enabled(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)

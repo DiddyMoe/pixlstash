@@ -119,7 +119,7 @@ def _delete_imported_source(file_path: str, read: os.stat_result) -> str | None:
 
 
 def _open_watched(path: str, root: str) -> int:
-    """Open *path*, found in the watch folder *root*, to read in binary.
+    """Open *path*, found in the folder *root*, to read in binary.
 
     Returns the descriptor, which the caller closes. The file opened is the
     one checked: *path* must resolve, through any link on it, inside *root*,
@@ -164,8 +164,11 @@ def _open_watched(path: str, root: str) -> int:
 
 def _caption_reader(root: str):
     """A caption reader for `attach_sidecars` that reads a caption file
-    through `_open_watched`, so never one leading outside the watch folder
-    *root*."""
+    through `_open_watched`, so never one leading outside the folder *root*.
+
+    A caption is text, so unlike a picture no check of its content can tell a
+    caption from any other file a link may lead to; the folder is the bound.
+    """
 
     def read_text(path: str) -> str | None:
         try:
