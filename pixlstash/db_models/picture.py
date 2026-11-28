@@ -39,7 +39,7 @@ from .tag import Tag
 from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.sql_chunking import chunked, in_json
 
 if TYPE_CHECKING:
     from .character import Character
@@ -1904,7 +1904,9 @@ class Picture(SQLModel, table=True):
         Returns:
             faces_by_pic: dict[picture_id, list[Face]]
         """
-        faces = session.exec(select(Face).where(Face.picture_id.in_(picture_ids))).all()
+        faces = session.exec(
+            select(Face).where(in_json(Face.picture_id, picture_ids))
+        ).all()
 
         faces_by_pic = {}
         for face in faces:

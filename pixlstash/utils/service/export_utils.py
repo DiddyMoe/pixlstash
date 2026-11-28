@@ -30,6 +30,8 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     request_targets_scrapheap,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sql_chunking import in_json
 from sqlmodel import select
 
 
@@ -719,7 +721,9 @@ class ExportUtils:
                 pic.id: pic
                 for pic in Picture.find(
                     session,
-                    id=ordered,
+                    id=scope_id_subquery(
+                        session, ordered, name="_pixlstash_export_ids"
+                    ),
                     select_fields=select_fields,
                     include_deleted=include_deleted,
                 )
@@ -750,7 +754,7 @@ class ExportUtils:
                 return []
             rows = session.exec(
                 select(Picture.id).where(
-                    Picture.id.in_(face_pic_ids),
+                    in_json(Picture.id, face_pic_ids),
                     Picture.deleted.is_(bool(only_deleted)),
                 )
             ).all()
@@ -827,7 +831,9 @@ class ExportUtils:
                     return []
                 return Picture.find(
                     session,
-                    id=picture_ids,
+                    id=scope_id_subquery(
+                        session, picture_ids, name="_pixlstash_export_ids"
+                    ),
                     select_fields=select_fields,
                 )
 
@@ -839,9 +845,9 @@ class ExportUtils:
                 server, character_id, only_deleted
             )
             if char_pic_ids:
-                pics = server.vault.db.run_task(
-                    Picture.find,
-                    id=char_pic_ids,
+                pics = ExportUtils._find_pictures_in_order(
+                    server,
+                    char_pic_ids,
                     select_fields=select_fields,
                     include_deleted=only_deleted,
                 )
@@ -872,14 +878,12 @@ class ExportUtils:
                 },
             )
             if ordered_ids:
-                pics = server.vault.db.run_task(
-                    Picture.find,
-                    id=ordered_ids,
+                pics = ExportUtils._find_pictures_in_order(
+                    server,
+                    ordered_ids,
                     select_fields=select_fields,
                     include_deleted=only_deleted,
                 )
-                pic_map = {pic.id: pic for pic in pics}
-                pics = [pic_map.get(pid) for pid in ordered_ids if pid in pic_map]
 
         # Enforce token scope: remove any pictures the token is not
         # authorised to access before packaging the export.
@@ -924,7 +928,7 @@ class ExportUtils:
 
             def fetch_detections(session, ids):
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(in_json(Detection.picture_id, ids))
                 ).all()
                 grouped: dict = {}
                 for det in rows:

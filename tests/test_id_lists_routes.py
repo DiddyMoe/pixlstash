@@ -10,6 +10,7 @@ its site went back to one plain ``IN``.
 import json
 import os
 import tempfile
+import time
 from datetime import datetime, timezone
 
 import numpy as np
@@ -29,6 +30,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.server import Server
+from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.utils.sql_chunking import in_json
 from tests.test_keep_cover_only import _sqlite_variable_ceiling
 from tests.utils import API_PREFIX
@@ -367,6 +369,92 @@ def test_the_add_to_menus_read_a_selection_past_the_ceiling(env):
         "unassigned_picture_ids": pool_ids[:-1],
     }
     assert people["character_assignments"] == {str(person_id): [last]}
+
+
+def _finished_export(client, task_id):
+    """Poll an export task until it completes or fails."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        r = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+        )
+        assert r.status_code == 200, r.text
+        if r.json()["status"] in {"completed", "failed"}:
+            return r.json()
+        time.sleep(0.1)
+    raise AssertionError(f"export {task_id} did not finish")
+
+
+def test_an_export_past_the_ceiling_reads_every_picture(env):
+    """A selection, a set view and a set's or a person's training pictures of
+    OVER pictures are read whole, with their boxes or their faces.
+
+    A full export's total is the number of pictures it read. The pool's files
+    do not exist, so a face export's total and the training counts, which
+    skip a missing file, are 0 once the reads succeed.
+    """
+    server, owner, pool_ids, set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def seed(session):
+        person = Character(name="idlist-training")
+        session.add(person)
+        session.flush()
+        session.add_all(
+            Face(
+                picture_id=pid,
+                frame_index=0,
+                face_index=8,
+                character_id=person.id,
+                bbox=[0, 0, 4, 4],
+            )
+            for pid in pool_ids
+        )
+        session.commit()
+        return int(person.id)
+
+    def unseed(session, person_id):
+        session.exec(delete(Face).where(Face.character_id == person_id))
+        session.exec(delete(Character).where(Character.id == person_id))
+        session.commit()
+
+    person_id = server.vault.db.run_task(seed)
+    try:
+        with _sqlite_variable_ceiling(server):
+            view = {"set_id": set_id, "caption_mode": "none"}
+            started = [
+                client.post(
+                    f"{API_PREFIX}/pictures/export",
+                    json={
+                        "picture_ids": pool_ids,
+                        "caption_mode": "none",
+                        "bbox_mode": "coco-json",
+                    },
+                ),
+                client.get(f"{API_PREFIX}/pictures/export", params=view),
+                client.get(
+                    f"{API_PREFIX}/pictures/export",
+                    params={**view, "export_type": "face"},
+                ),
+            ]
+            assert [r.status_code for r in started] == [200] * 3, [
+                r.text for r in started
+            ]
+            exports = [_finished_export(client, r.json()["task_id"]) for r in started]
+            training = [
+                ExportUtils.count_training_pictures(server, set_id=set_id),
+                ExportUtils.count_training_pictures(server, character_id=person_id),
+            ]
+    finally:
+        server.vault.db.run_task(unseed, person_id)
+    assert [(e["status"], e["total"]) for e in exports] == [
+        ("completed", OVER),
+        ("completed", OVER),
+        ("completed", 0),
+    ], exports
+    assert training == [0, 0]
 
 
 def test_a_set_past_the_ceiling_sorts_by_likeness(env):
