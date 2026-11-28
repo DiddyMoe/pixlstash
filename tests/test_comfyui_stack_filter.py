@@ -141,6 +141,17 @@ def test_stack_expansion_does_not_leak_deleted_pictures(session):
     )
 
 
+def test_a_binned_member_does_not_make_its_live_stack_match(session):
+    """Only a live member stands in for its stack: the collapsed grid shows
+    live pictures, so a model only a binned member carries matches nothing.
+    """
+    stack = _new_stack(session)
+    _add_picture(session, stack_id=stack, stack_position=0, models=["other"])
+    _add_picture(session, stack_id=stack, stack_position=1, models=["m1"], deleted=True)
+
+    _assert_found(session, set(), stack_leaders_only=True, comfyui_models_filter=["m1"])
+
+
 def test_stack_expansion_does_not_leak_outside_an_id_scope(session):
     """A picture set / share-token scope is an ``id IN (...)`` narrowing.
 

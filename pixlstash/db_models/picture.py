@@ -1687,8 +1687,8 @@ class Picture(SQLModel, table=True):
         the only useful reading of two. Both list-reading paths (`find` and
         `find_unassigned`) take them from here, so a scope cannot drop them.
 
-        With ``stack_leaders_only`` a leader also matches when *any* member of
-        its stack does, not only when the leader row itself does. Given
+        With ``stack_leaders_only`` a leader also matches when *any* live member
+        of its stack does, not only when the leader row itself does. Given
         ``stack_scope_ids`` (a share link's pictures), only those members count,
         so the filter tells a link nothing about a sibling it cannot read.
         """
@@ -1729,6 +1729,7 @@ class Picture(SQLModel, table=True):
                     f" AND EXISTS ("
                     f"SELECT 1 FROM picture AS _m"
                     f" WHERE _m.stack_id = picture.stack_id"
+                    f" AND _m.deleted IS 0"
                     f" AND ({member_where})"
                     f")))"
                 ).bindparams(**bind_params)
