@@ -76,6 +76,7 @@ from pixlstash.utils.media_files import (
     is_pixlstash_thumbnail,
     is_supported_media_file,
 )
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_path,
 )
@@ -1424,7 +1425,10 @@ def _load_sample(path: str, decode: bool):
     if not os.path.isfile(path):
         return None, None
     try:
-        with Image.open(path) as img:
+        with (
+            open(path, "rb", opener=regular_file_opener) as handle,
+            Image.open(handle) as img,
+        ):
             try:
                 day = _capture_day(img.getexif())
             except Exception as exc:  # noqa: BLE001 - bad EXIF must not cost the face

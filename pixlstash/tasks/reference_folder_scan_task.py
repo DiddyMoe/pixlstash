@@ -57,7 +57,7 @@ from pixlstash.services.move_reconciliation_service import record_pending_review
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, regular_file_opener
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
     is_excluded,
@@ -1542,7 +1542,10 @@ class ReferenceFolderScanTask(BaseTask):
         # A video is not PIL's to open; the thumbnail finder renders its frame.
         if not VideoUtils.is_video_file(file_path):
             try:
-                with Image.open(file_path) as img:
+                with (
+                    open(file_path, "rb", opener=regular_file_opener) as handle,
+                    Image.open(handle) as img,
+                ):
                     img_format = img.format or "PNG"
                     width, height = ImageUtils.stored_size(img)
                     rendered = ImageUtils.render_thumbnail(img)

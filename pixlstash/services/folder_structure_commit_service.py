@@ -106,7 +106,7 @@ from pixlstash.utils.library_roots import (
     refuse_overlapping_folder,
 )
 from pixlstash.utils.links import is_link_or_missing
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, regular_file_opener
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
     is_excluded,
@@ -759,7 +759,10 @@ def _build_managed_picture(
     # later. Trying anyway logged a WARNING per clip that read as a failure.
     if not is_video:
         try:
-            with Image.open(abs_path) as img:
+            with (
+                open(abs_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 img_format = img.format or "PNG"
                 width, height = ImageUtils.stored_size(img)
                 rendered = ImageUtils.render_thumbnail(img)

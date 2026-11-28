@@ -46,6 +46,8 @@ from pixlstash.routes import share as share_routes
 from pixlstash.routes.pictures import _export, _serving
 from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.server import Server
+from pixlstash.services import folder_structure_service
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.services.scrapheap_service import (
     remove_picture_files,
@@ -54,6 +56,7 @@ from pixlstash.services.scrapheap_service import (
 from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
+from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1645,3 +1648,39 @@ def test_a_picture_is_not_described_or_read_from_a_named_pipe(tmp_path):
         {pipe: None, real: "(8, 8)"},
         [],
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_put_in_after_the_check_is_not_decoded_for_a_new_picture(
+    server, tmp_path, monkeypatch
+):
+    """The scan and an import hash a new file before they decode it, and the
+    import's folder read checks that a sample is a file first: a named pipe
+    put in after that is not opened, and the picture beside it is still
+    decoded."""
+    folder = tmp_path / "refs"
+    kept = str(folder / "kept.png")
+    _write_png(kept)
+    pipe = str(folder / "piped.png")
+    folder_id = _add_reference_folder(server, str(folder))
+    scan = ReferenceFolderScanTask(server.vault.db, folder_id, str(folder), str(folder))
+    # Each check passed on the file the pipe replaced.
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", lambda _p: "sha")
+    is_file = os.path.isfile
+    monkeypatch.setattr(
+        folder_structure_service.os.path,
+        "isfile",
+        lambda path: path == pipe or is_file(path),
+    )
+
+    with named_pipe(pipe) as freed:
+        built = [
+            scan._build_picture(pipe, "sha", folder_id),
+            _build_managed_picture(pipe, "piped.png", str(folder)),
+            scan._build_picture(kept, "sha", folder_id),
+        ]
+        sampled = [folder_structure_service._load_sample(p, True) for p in (pipe, kept)]
+
+    sizes = [picture.width for picture in built]
+    shapes = [None if bgr is None else bgr.shape for bgr, _ in sampled]
+    assert (sizes, shapes, freed) == ([None, None, 8], [None, (8, 8, 3)], [])
