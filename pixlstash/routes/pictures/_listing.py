@@ -60,6 +60,7 @@ from ._helpers import (
     _enrich_stack_counts,
     _face_cluster_ids,
     _get_hidden_tags_from_request,
+    _query_int,
 )
 
 
@@ -781,9 +782,13 @@ def select_pictures_for_listing(
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    min_score = (
+        _query_int(min_score_raw, "min_score") if min_score_raw is not None else None
+    )
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    max_score = (
+        _query_int(max_score_raw, "max_score") if max_score_raw is not None else None
+    )
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.

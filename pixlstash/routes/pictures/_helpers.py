@@ -53,6 +53,23 @@ MEDIA_TYPE_BY_FORMAT = {
 }
 
 
+def _query_int(value, name: str) -> int:
+    """*value*, read from the query string, as an integer SQLite can bind.
+
+    A route that types the parameter accepts text such as "1.0", which
+    ``int`` refuses.
+
+    Raises:
+        HTTPException: 422 when *value* is not such an integer.
+    """
+    try:
+        return parse_sqlite_int(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail=f"Invalid {name}: must be an integer"
+        ) from None
+
+
 def _face_cluster_ids(
     server, request: Request, character_id, cluster_raw, threshold_raw
 ):

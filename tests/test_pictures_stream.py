@@ -383,6 +383,38 @@ def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
         gc.collect()
 
 
+def test_a_score_or_search_page_the_route_types_but_int_refuses_is_a_422():
+    """``1.0`` passes the routes' integer parameters but not ``int``: the
+    listing's score range and the search's page answer 422 for it, and an
+    integer score still filters."""
+    tmp, client, server = _setup_server()
+    try:
+        ids, _ = _seed_pictures(server, total=3)
+
+        def _score_first(session):
+            session.get(Picture, ids[0]).score = 4
+            session.commit()
+
+        server.vault.db.run_task(_score_first, priority=DBPriority.IMMEDIATE)
+        for url in (
+            "/pictures?min_score=1.0",
+            "/pictures/count?max_score=1.0",
+            "/pictures/stream?min_score=1.0",
+            "/pictures/search?query=x&offset=5.0",
+            "/pictures/search?query=x&limit=5.0",
+        ):
+            resp = client.get(url)
+            assert resp.status_code == 422, (url, resp.text)
+
+        resp = client.get("/pictures/count?min_score=3&max_score=5")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == 1
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def test_pictures_endpoint_paginates_correctly():
     """The non-stream /pictures endpoint must return all pictures when the
     caller advances offset by limit until fewer than limit results come back.
