@@ -57,6 +57,7 @@ from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import _enrich_stack_counts
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
@@ -1023,6 +1024,9 @@ def create_router(server) -> APIRouter:
             picture_ids = [pid for pid in picture_ids if pid in scope_allowed]
             if not picture_ids:
                 return {}
+        # The stack expansion below reaches past the requested ids, and a picture
+        # the token may read can sit in sets it may not learn about.
+        visible_sets = fetch_scope_allowed_set_ids(server, request)
 
         def fetch_membership(session, ids: list[int], include_deleted: bool):
             # Expand stacks: include all stack siblings of requested pictures.
@@ -1046,6 +1050,8 @@ def create_router(server) -> APIRouter:
                     select(Picture.id).where(in_json(Picture.stack_id, stack_ids))
                 ).all()
                 expanded_ids |= {e for e in extra if e is not None}
+                if scope_allowed is not None:
+                    expanded_ids &= scope_allowed
 
             # Find all set memberships for the expanded id set.
             filters = [in_json(PictureSetMember.picture_id, expanded_ids)]
@@ -1059,7 +1065,8 @@ def create_router(server) -> APIRouter:
 
             result: dict[int, list[int]] = {}
             for set_id, pid in rows:
-                result.setdefault(int(set_id), []).append(int(pid))
+                if visible_sets is None or set_id in visible_sets:
+                    result.setdefault(int(set_id), []).append(int(pid))
             return result
 
         return server.vault.db.run_immediate_read_task(

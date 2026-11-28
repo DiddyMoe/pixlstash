@@ -76,9 +76,13 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    Face,
     Picture,
     PictureLikeness,
+    PictureProjectMember,
+    PictureSet,
     PictureSetMember,
+    PictureSetProjectMember,
     PictureStack,
     Tag,
     UserToken,
@@ -1826,6 +1830,111 @@ class TestResourceScopedReadTokenIsolation:
         assert env.pic_b not in leaked, (
             "set membership leaked out-of-scope picture B to a set-A token"
         )
+
+    def test_set_membership_names_no_stack_sibling_or_set_outside_the_token(self, env):
+        """The stack expansion and the set ids it answers stay inside the token.
+
+        pic_b is stacked under pic_a and both sit in a private set, written in
+        the DB so pic_b stays out of set A. The project holds pic_a and the
+        private set but not pic_b. Every token asks about pic_a only, which each
+        of them can see.
+        """
+
+        def _seed(session: Session):
+            stack = PictureStack()
+            private = PictureSet(name="private")
+            person = Character(name="Person")
+            session.add_all([stack, private, person])
+            session.flush()
+            for position, pid in enumerate((env.pic_a, env.pic_b)):
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pid)
+                    .values(stack_id=stack.id, stack_position=position)
+                )
+            session.add_all(
+                [
+                    PictureSetMember(set_id=private.id, picture_id=env.pic_a),
+                    PictureSetMember(set_id=private.id, picture_id=env.pic_b),
+                    Face(picture_id=env.pic_a, character_id=person.id),
+                    PictureProjectMember(picture_id=env.pic_a, project_id=env.project),
+                    PictureSetProjectMember(set_id=private.id, project_id=env.project),
+                ]
+            )
+            session.commit()
+            return int(private.id), int(person.id)
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.character_id == person_id))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureSetProjectMember).where(
+                    PictureSetProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.set_id == private_id)
+            )
+            session.exec(delete(PictureSet).where(PictureSet.id == private_id))
+            session.commit()
+
+        private_id, person_id = env.server.vault.db.run_task(_seed)
+        try:
+            tokens = {
+                "set A": env.token_a,
+                "picture A": mint_read_token(
+                    env.owner_client,
+                    "picture A token",
+                    resource_type="picture",
+                    resource_id=env.pic_a,
+                ),
+                "person": mint_read_token(
+                    env.owner_client,
+                    "person token",
+                    resource_type="character",
+                    resource_id=person_id,
+                ),
+                "project": mint_read_token(
+                    env.owner_client,
+                    "project token",
+                    resource_type="project",
+                    resource_id=env.project,
+                ),
+            }
+            body = {"picture_ids": [env.pic_a]}
+            r = env.owner_client.post(f"{API}/picture_sets/membership", json=body)
+            assert r.status_code == 200, r.text
+            assert {k: sorted(v) for k, v in r.json().items()} == {
+                str(env.set_a): [env.pic_a],
+                str(env.set_b): [env.pic_b],
+                str(private_id): sorted([env.pic_a, env.pic_b]),
+            }, "the owner no longer sees the stack sibling's sets"
+
+            # A set token learns only its own set and a project token only the
+            # project's sets; neither learns of pic_b.
+            expected = {
+                "set A": {str(env.set_a): [env.pic_a]},
+                "picture A": {},
+                "person": {},
+                "project": {str(private_id): [env.pic_a]},
+            }
+            for name, token in tokens.items():
+                r = TestClient(env.server.api).post(
+                    f"{API}/picture_sets/membership",
+                    json=body,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json() == expected[name], (
+                    f"set membership told the {name} token about pictures or "
+                    f"sets outside its scope: {r.json()}"
+                )
+        finally:
+            env.server.vault.db.run_task(_unseed)
 
     def test_project_membership_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
