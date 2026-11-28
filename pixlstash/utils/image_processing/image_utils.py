@@ -964,7 +964,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        with open(file_path, "rb") as f:
+        with open(file_path, "rb", opener=regular_file_opener) as f:
             return ImageUtils.calculate_hash_from_file(f, source_label=file_path)
 
     @staticmethod
@@ -992,7 +992,7 @@ class ImageUtils:
         Import de-duplication calls this method only after ``(sampled hash,
         size)`` has selected a small candidate set.
         """
-        with open(file_path, "rb") as file_handle:
+        with open(file_path, "rb", opener=regular_file_opener) as file_handle:
             return ImageUtils.calculate_full_hash_from_file(file_handle)
 
     @staticmethod

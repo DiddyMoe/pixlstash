@@ -51,8 +51,10 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
 )
+from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils import open_with, path_utils, reference_folder_validator
@@ -1555,3 +1557,28 @@ def test_an_anomaly_region_is_not_read_from_a_named_pipe_put_in_after_the_check(
         status = reader.get(url, params=params).status_code
 
     assert freed == [[]] and status != 200, (freed, status)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_picture_is_not_hashed_from_a_named_pipe(server, tmp_path):
+    """The fingerprint backfill hashes each picture's file in the background,
+    and an import hashes a file in full to tell it from a duplicate: a named
+    pipe put in for a reference picture is not opened by either, and the
+    picture beside it is still hashed."""
+    folder = tmp_path / "refs"
+    kept = folder / "kept.png"
+    _write_png(str(kept))
+    piped = folder / "piped.png"
+    folder_id = _add_reference_folder(server, str(folder))
+    ids = [_add_picture(server, str(path), folder_id) for path in (kept, piped)]
+    pictures = server.vault.db.run_task(
+        lambda session: session.exec(select(Picture).where(Picture.id.in_(ids))).all()
+    )
+
+    with named_pipe(str(piped)) as freed:
+        backfill = PixelShaTask(server.vault.db, pictures)._run_task()
+        with pytest.raises(OSError):
+            ImageUtils.calculate_full_hash_from_file_path(str(piped))
+
+    hashed = [picture_id for _, picture_id, _, _ in backfill["changed"]]
+    assert (hashed, backfill["deferred"], freed) == ([ids[0]], [ids[1]], [])
