@@ -60,6 +60,7 @@ import io
 import json
 import tempfile
 import time
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -85,7 +86,7 @@ from pixlstash.db_models import (
 from pixlstash.auth import COMFYUI_SCOPE, COMFYUI_SCOPE_REFUSAL, READ_SAFE_POST_MAX_IDS
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
-from pixlstash.server import Server
+from pixlstash.server import MAX_REQUEST_BODY_BYTES, Server
 from pixlstash.services.workflow_hash import asset_reference, normalized_filename
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
@@ -872,6 +873,41 @@ class TestReadSafePostBodiesAreBounded(_SharedPictureLibrary):
             f"{path} took {len(too_many)} ids from a READ token: "
             f"{r.status_code} {r.text[:200]}"
         )
+
+    def test_an_id_list_body_past_the_request_cap_is_refused_unread(self, library_env):
+        """The id cap above runs only once the body is read and parsed; a body
+        past the request cap is refused before either."""
+        client = TestClient(library_env.server.api)
+        headers = {
+            "Authorization": f"Bearer {library_env.read_token}",
+            "Content-Type": "application/json",
+        }
+        body = b'{"picture_ids": [' + b"1," * (MAX_REQUEST_BODY_BYTES // 2) + b"1]}"
+        tracemalloc.start()
+        try:
+            r = client.post(
+                f"{API}/pictures/tags/bulk_fetch", content=body, headers=headers
+            )
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert r.status_code == 413, r.text[:200]
+        assert peak < len(body), f"{peak} bytes allocated for a {len(body)}-byte body"
+
+    def test_a_body_past_the_request_cap_is_refused_before_the_scope_check(
+        self, library_env
+    ):
+        """Refused before the READ-token check: no credential is looked at for
+        a body the server will not read."""
+        r = TestClient(library_env.server.api).post(
+            f"{API}/picture_sets",
+            content=b"x" * (MAX_REQUEST_BODY_BYTES + 1),
+            headers={
+                "Authorization": f"Bearer {library_env.read_token}",
+                "Content-Type": "application/json",
+            },
+        )
+        assert r.status_code == 413, r.text[:200]
 
 
 # ---------------------------------------------------------------------------

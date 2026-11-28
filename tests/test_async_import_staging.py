@@ -35,7 +35,7 @@ from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.routes.pictures import _import as import_mod
-from pixlstash.server import Server
+from pixlstash.server import MAX_REQUEST_BODY_BYTES, Server
 from pixlstash.tasks.picture_import_task import PictureImportTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -1242,6 +1242,21 @@ def test_the_file_cap_counts_batches_uploaded_at_the_same_time(shared, monkeypat
     assert r.json()["detail"]["staged"] == 3
     assert _staged_names(srv, staging_id) == ["h1.png", "h2.png", "h3.png"]
     assert _files_on_disk(staging_dir) == set(_staged_paths(srv, staging_id))
+
+
+def test_a_file_past_the_request_body_cap_is_staged(shared):
+    """An upload keeps the route's own limit: the server's request body cap is
+    for bodies read whole into memory, and this route's limit is far above it."""
+    srv, client = shared
+    staging_id = _open_session(client)
+    big = b"\x89PNG\r\n\x1a\n" + bytes(MAX_REQUEST_BODY_BYTES)
+    try:
+        r = _stage(client, staging_id, [("file", ("big.png", big, "image/png"))])
+        assert r.status_code == 200, r.text[:200]
+        assert r.json()["staged"] == 1
+        assert os.path.getsize(_staged_paths(srv, staging_id)[0]) == len(big)
+    finally:
+        client.delete(f"{_STAGING}/{staging_id}")
 
 
 def _fail_second_write_with_enospc(patch, staging_dir):

@@ -23,12 +23,14 @@ from fastapi import (
     FastAPI,
     Request,
     HTTPException,
+    params,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from starlette.datastructures import Headers
 from pillow_heif import register_heif_opener
 
 
@@ -117,6 +119,7 @@ from pixlstash.routes.pictures import (
     create_router as create_pictures_router,
 )
 from pixlstash.routes.comfyui import (
+    MAX_WORKFLOW_FILE_BYTES,
     create_router as create_comfyui_router,
     list_builtin_workflows,
     store_inbox_workflow,
@@ -454,6 +457,107 @@ class RegistrationStatusResponse(BaseModel):
 
 
 API_V1_PREFIX = "/api/v1"
+
+# The largest body a route takes is a workflow graph save: an API graph and an
+# editor document of up to MAX_WORKFLOW_FILE_BYTES each, in one JSON body, with
+# room for the whitespace a client may serialise them with.
+MAX_REQUEST_BODY_BYTES = 3 * MAX_WORKFLOW_FILE_BYTES
+
+
+async def _refuse_body(scope, receive, send) -> None:
+    response = JSONResponse(
+        status_code=413,
+        content={
+            "detail": (
+                f"The request body is over the {MAX_REQUEST_BODY_BYTES // 2**20} "
+                "MB this server accepts."
+            )
+        },
+    )
+    await response(scope, receive, send)
+
+
+def _takes_a_form(route) -> bool:
+    """Whether FastAPI reads *route*'s body as a form (its ``is_body_form``).
+
+    *route* is ``None`` until the router has matched the request.
+    """
+    body_field = getattr(route, "body_field", None)
+    return body_field is not None and isinstance(body_field.field_info, params.Form)
+
+
+class _BodyPastTheCap(Exception):
+    """Raised into the app by a receive that would pass the cap."""
+
+
+class RequestBodyCapMiddleware:
+    """Refuse a request body past :data:`MAX_REQUEST_BODY_BYTES` unread.
+
+    FastAPI reads the whole body of a route that takes no form into memory,
+    whatever its content type, and parses it before a model's length limits
+    run. A body that declares a length past the cap is answered with 413
+    before authentication sees the request, unless it is multipart: an upload
+    is told apart only once the router has matched its route. Any other body
+    is counted as it arrives and refused once it passes the cap, or at once
+    when its declared length is past it. A multipart body is exempt once it
+    reaches a route that takes a form: Starlette spools its files to disk and
+    the route keeps its own size limit.
+
+    A refusal raised into the app may not come back out as itself: FastAPI
+    answers a failed body read with its own 400, a handler may catch it, and a
+    ``BaseHTTPMiddleware`` between here and the route wraps it in an
+    ``ExceptionGroup``. So once the body is refused, whatever response the app
+    starts is replaced with the 413.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        length = headers.get("content-length", "")
+        too_long = length.isdigit() and int(length) > MAX_REQUEST_BODY_BYTES
+        multipart = (
+            headers.get("content-type", "").partition(";")[0].strip().lower()
+            == "multipart/form-data"
+        )
+        if too_long and not multipart:
+            await _refuse_body(scope, receive, send)
+            return
+        received = 0
+        refused = started = replaced = False
+
+        async def capped_receive():
+            nonlocal received, refused
+            if multipart and _takes_a_form(scope.get("route")):
+                return await receive()
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if too_long or received > MAX_REQUEST_BODY_BYTES:
+                    refused = True
+                    raise _BodyPastTheCap
+            return message
+
+        async def send_unless_refused(message):
+            nonlocal started, replaced
+            if message["type"] == "http.response.start":
+                started = True
+                if refused:
+                    replaced = True
+                    await _refuse_body(scope, receive, send)
+            if not replaced:
+                await send(message)
+
+        try:
+            await self.app(scope, capped_receive, send_unless_refused)
+        except* _BodyPastTheCap:
+            if started:
+                raise
+            await _refuse_body(scope, receive, send)
 
 
 class Server(
@@ -1074,6 +1178,9 @@ class Server(
         self.authz.enforce_startup(self.api)
         from pixlstash.middleware.library_admission import LibraryAdmissionMiddleware
 
+        # Outside authentication and the rate limiter, so a declared length
+        # past the cap is refused before either runs.
+        self.api.add_middleware(RequestBodyCapMiddleware)
         # Added last so Starlette makes it outermost: its lease begins before
         # authentication and ends only after the final ASGI body frame.
         self.api.add_middleware(LibraryAdmissionMiddleware, server=self)

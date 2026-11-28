@@ -1,14 +1,17 @@
+import asyncio
 import logging
 import tempfile
 import time
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash import auth as auth_module
-from pixlstash.server import Server
+from pixlstash.server import MAX_REQUEST_BODY_BYTES, Server
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
 from tests.utils import reset_owner_auth
 
@@ -1017,6 +1020,56 @@ def test_secure_required_rejects_remote_plaintext(server, monkeypatch):
     # https from the same remote client is allowed (it's over TLS).
     remote_https = SimpleNamespace(url=SimpleNamespace(scheme="https"))
     server.auth.ensure_secure_when_required(remote_https)  # no raise
+
+
+@pytest.mark.parametrize(
+    "content_type", ["application/json", "multipart/form-data; boundary=x"]
+)
+def test_a_login_body_past_the_cap_is_refused_before_it_is_read(server, content_type):
+    """/login reads its body before anyone is authenticated. One past the cap
+    is refused without being buffered or parsed, multipart included: /login
+    takes no form, so FastAPI would read that whole too."""
+    body = b'{"username": "x", "password": "' + b"y" * MAX_REQUEST_BODY_BYTES + b'"}'
+    client = TestClient(server.api)
+    tracemalloc.start()
+    try:
+        response = client.post(
+            f"{API_PREFIX}/login", content=body, headers={"Content-Type": content_type}
+        )
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert response.status_code == 413, response.text[:200]
+    assert "request body" in response.json()["detail"]
+    assert peak < len(body), f"{peak} bytes allocated for a {len(body)}-byte body"
+
+
+def test_a_login_body_sent_without_a_length_stops_being_read_at_the_cap(server):
+    """A chunked body declares no length, so the cap counts what arrives."""
+    piece = b"y" * 2**20
+    pieces = MAX_REQUEST_BODY_BYTES // len(piece) + 4
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        for chunk in [b'{"username": "x", "password": "', *[piece] * pieces, b'"}']:
+            sent += len(chunk)
+            yield chunk
+
+    async def post():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.api),
+            base_url="http://testserver",
+        ) as client:
+            return await client.post(
+                f"{API_PREFIX}/login",
+                content=body(),
+                headers={"Content-Type": "application/json"},
+            )
+
+    response = asyncio.run(post())
+    assert response.status_code == 413, response.text[:200]
+    assert sent <= MAX_REQUEST_BODY_BYTES + 2 * len(piece), f"{sent} bytes were read"
 
 
 def test_login_lockout_response_carries_retry_after(server):

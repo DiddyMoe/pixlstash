@@ -5380,6 +5380,7 @@ Where a picture belongs on disk, and the engine that moves files to match, is
     - Instantiates `Vault` (opens `VaultDatabase` and runs Alembic), then stamps/validates `library_settings.library_uuid` and completes crash-safe legacy blanking before authentication starts.
     - Applies user-configured model/runtime settings (`keep_models_in_memory`, VRAM cap, tagger toggles/thresholds) to `Vault`.
    - Builds the FastAPI app, attaches middleware (CORS, rate limiter, auth), mounts routers and the SPA.
+     Outside auth and the rate limiter, inside the library lease below, `RequestBodyCapMiddleware` answers 413 to a request body past `MAX_REQUEST_BODY_BYTES` (96 MiB, three times the workflow file cap, so the largest graph save fits) before it is read: at once when the declared length is past it, otherwise once the bytes received pass it. A multipart body that reaches a route taking a form keeps that route's own limit.
 **Every interactive start-up question holds the log while it is on screen**
 (`pixl_logging.hold_log_output`). Three of the four are asked from inside
 `Server.__init__` and the fourth (`_prompt_bootstrap_credentials`) after it

@@ -28355,6 +28355,18 @@ def test_a_layout_saved_from_comfyui_opens_again_and_is_never_a_version(saving):
     assert _opened(saving, saving.manual, all_stages="true")["editor"] is None
 
 
+def test_a_graph_and_layout_each_near_the_workflow_cap_save_in_one_body(saving):
+    """The largest body any route takes: both documents just inside
+    MAX_WORKFLOW_FILE_BYTES. Wrong if the server's request body cap refuses
+    what the workflow cap admits."""
+    room = comfyui_module.MAX_WORKFLOW_FILE_BYTES - 4096
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["4"]["_meta"] = {"title": "x" * room}
+    wide = _editor(nodes=[{"id": 50, "type": "Note", "widgets_values": ["y" * room]}])
+    r = _put_graph(saving, saving.manual, graph, editor=wide)
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text[:200]
+
+
 def test_an_imported_editor_file_opens_as_its_own_layout(saving):
     """A layout is kept only by a save from ComfyUI, so until one is, a
     workflow imported from an editor file opens with that file: its subgraphs
