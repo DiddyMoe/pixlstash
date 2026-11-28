@@ -45,6 +45,7 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.test_keep_cover_only import _sqlite_variable_ceiling
 from tests.utils import wipe_tables
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
@@ -2246,6 +2247,34 @@ def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path):
     assert os.path.isfile(frozen_thumb)
     assert _get_picture(server, gone_id) is None
     assert not os.path.isfile(gone_thumb)
+
+
+def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server, tmp_path):
+    """``--cleanup-missing-pictures`` removes every stale record when there are
+    more of them than SQLite binds in one statement."""
+    folder = tmp_path / "present"
+    folder.mkdir()
+
+    def _insert(session: Session):
+        session.add_all(
+            Picture(
+                file_path=str(folder / f"gone-{n}.png"),
+                pixel_sha=f"gone-{n}",
+                format="PNG",
+            )
+            for n in range(1000)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+    with _sqlite_variable_ceiling(server):
+        server._cleanup_missing_pictures()
+
+    remaining = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(select(Picture.id)).all()
+    )
+    assert remaining == []
 
 
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────

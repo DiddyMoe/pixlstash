@@ -18,6 +18,7 @@ from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.missing_file_purge_task import file_is_present
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.sql_chunking import in_json
 
 logger = get_logger(__name__)
 
@@ -147,7 +148,9 @@ class MaintenanceMixin:
                     sorted(locked),
                 )
             deleted_paths = []
-            pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
+            pictures = session.exec(
+                select(Picture).where(in_json(Picture.id, ids))
+            ).all()
             for pic in pictures:
                 if pic.id in locked:
                     continue
