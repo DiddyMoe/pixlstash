@@ -27,6 +27,7 @@ from pixlstash.db_models.tag_prediction import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.image_processing.face_utils import expand_bbox_to_square
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.smart_score_invalidation import (
     anomaly_state_signature,
     invalidate_changed_anomaly_scores,
@@ -115,7 +116,7 @@ def _file_is_readable(file_path: str) -> bool:
     descriptor exhaustion. Without this, that path marks a good video.
     """
     try:
-        with open(file_path, "rb") as handle:
+        with open(file_path, "rb", opener=regular_file_opener) as handle:
             handle.read(1)
         return True
     except OSError as exc:
@@ -299,13 +300,14 @@ class TagTask(BaseTask):
                 # out of the wrong part of a sideways picture - and the
                 # whole-image tagging pass ran on that same sideways image, for
                 # every rotated photo in the library.
-                return (
-                    file_path,
-                    ImageUtils.apply_exif_orientation(PILImage.open(file_path)).convert(
-                        "RGB"
-                    ),
-                    False,
-                )
+                with open(file_path, "rb", opener=regular_file_opener) as handle:
+                    return (
+                        file_path,
+                        ImageUtils.apply_exif_orientation(
+                            PILImage.open(handle)
+                        ).convert("RGB"),
+                        False,
+                    )
         except Exception as exc:
             if _is_transient_load_error(exc):
                 logger.warning(

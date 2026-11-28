@@ -1,3 +1,4 @@
+import os
 import threading
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.tag_task import TagTask
+from tests.utils import named_pipe
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -281,6 +283,22 @@ def test_a_transient_load_error_is_never_marked(tmp_path, monkeypatch):
 
     assert img is None
     assert undecodable is False, "EMFILE is the machine failing, not the file"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["pic.png", "clip.mp4"])
+def test_a_named_pipe_holds_up_no_tag_load_and_is_not_marked(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and anyone who can
+    write a reference folder can put one at a picture's name. A still's decode
+    and a video's read probe refuse it unread, and nothing was decoded, so it
+    is not marked."""
+    path = str(tmp_path / name)
+    task = _task_for(_FakeDb(str(tmp_path), _RecordingRegistry()))
+
+    with named_pipe(path) as freed:
+        _file_path, img, undecodable = task._load_pic(Picture(id=4, file_path=path))
+
+    assert (freed, img, undecodable) == ([], None, False)
 
 
 def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
