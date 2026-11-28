@@ -852,8 +852,21 @@ class ReferenceFolderScanTask(BaseTask):
                 # read, so the path is looked at again too. Checked on the
                 # writer, where nothing else can change the row before this
                 # transaction commits.
+                locked = locked_picture_ids(
+                    session, [pic_id for pic_id, _ in decisions]
+                )
+                if locked:
+                    logger.info(
+                        "Reference folder %s: keeping %d vanished picture(s) a "
+                        "locked set holds %s",
+                        self._folder_path,
+                        len(locked),
+                        sorted(locked),
+                    )
                 deleted: list[int] = []
                 for pic_id, seen in decisions:
+                    if pic_id in locked:
+                        continue
                     pic = session.get(Picture, pic_id)
                     if pic is None:
                         continue

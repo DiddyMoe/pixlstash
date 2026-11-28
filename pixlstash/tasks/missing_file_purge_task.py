@@ -10,6 +10,7 @@ from pixlstash.services.move_reconciliation_service import (
     record_pending_reviews_in_laid_out_roots,
 )
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import chunked
@@ -353,12 +354,24 @@ class MissingFilePurgeTask(BaseTask):
         would bar its old path from ever being imported again - and is left for
         the next pass to judge as it is. The same goes for a row whose file is
         back at its path, resolved against *image_root* as :meth:`_run_task`
-        resolved it: the purge rested on that file being absent.
+        resolved it: the purge rested on that file being absent. A picture a
+        locked set holds is neither deleted nor logged, since the set's
+        membership cannot change.
         """
         purged: list[int] = []
         now = datetime.now(timezone.utc)
+        locked = locked_picture_ids(session, [pic.id for pic in pictures])
+        if locked:
+            logger.info(
+                "MissingFilePurgeTask: keeping %d vanished picture(s) a locked "
+                "set holds %s",
+                len(locked),
+                sorted(locked),
+            )
 
         for pic in pictures:
+            if pic.id in locked:
+                continue
             db_pic = session.get(Picture, pic.id)
             if db_pic is not None and (
                 db_pic.file_path,

@@ -432,6 +432,43 @@ def test_a_removed_picture_leaves_no_unreachable_hold(server, tmp_path):
     assert not registry.is_suppressed(picture.id)
 
 
+def test_a_removal_keeps_a_picture_a_locked_set_holds(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row; one in an unlocked set beside it is still removed."""
+    folder_dir = str(tmp_path / "refs-locked-removal")
+    folder_id = _make_folder(server, folder_dir)
+    subfolder = os.path.join(folder_dir, "shoot")
+    frozen = _make_image(os.path.join(subfolder, "frozen.png"), (10, 20, 30))
+    _make_image(os.path.join(subfolder, "loose.png"), (90, 160, 40))
+    # A folder left with no files at all reads as unmounted and keeps its rows.
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {os.path.basename(p.file_path): p.id for p in _pictures(server, folder_dir)}
+    frozen_set = _curate(server, ids["frozen.png"], "Frozen removal set")
+    _curate(server, ids["loose.png"], "Open removal set")
+
+    def _lock(session: Session):
+        picture_set = session.get(PictureSet, frozen_set)
+        picture_set.locked = True
+        session.add(picture_set)
+        session.commit()
+
+    server.vault.db.run_task(_lock)
+
+    shutil.rmtree(subfolder)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert _curation(server, ids["frozen.png"]) == {
+        "file_path": frozen,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [frozen_set],
+        "tags": ["mira"],
+    }
+    assert _curation(server, ids["loose.png"]) is None
+    assert result["removed_count"] == 1
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     """A named pipe named like a picture is not read: opening one waits for a
