@@ -430,10 +430,11 @@ def test_a_set_past_the_ceiling_sorts_by_likeness(env):
 
 
 def test_a_person_past_the_ceiling_counts_and_pages_by_likeness(env):
-    """A person on OVER pictures counts and pages under the likeness sort.
+    """A person on OVER pictures counts, pages and lists by likeness.
 
     The person's pictures are the sort's candidates, which the count, the
-    page and the stack collapse each read.
+    page and the stack collapse each read; an unpaged listing reads every
+    ranked row back.
     """
     server, owner, pool_ids, _set_id, _person_id = env
     client = TestClient(
@@ -478,12 +479,15 @@ def test_a_person_past_the_ceiling_counts_and_pages_by_likeness(env):
             page = client.get(
                 f"{API_PREFIX}/pictures", params={**view, "limit": 10, "fields": "grid"}
             )
+            unpaged = client.get(f"{API_PREFIX}/pictures", params=view)
     finally:
         server.vault.db.run_task(unseed, person_id)
     assert (count.status_code, page.status_code) == (200, 200), (count.text, page.text)
     assert count.json()["count"] == OVER
     assert len(page.json()) == 10
     assert {pic["id"] for pic in page.json()} <= set(pool_ids)
+    assert unpaged.status_code == 200, unpaged.text
+    assert sorted(pic["id"] for pic in unpaged.json()) == pool_ids
 
 
 def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):

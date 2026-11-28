@@ -723,12 +723,15 @@ def find_pictures_by_character_likeness_sql(
     selected_ids = [row[0] for row in rows]
     likeness_by_pic = {row[0]: float(row[1]) for row in rows}
 
-    candidate_pics = server.vault.db.run_task(
-        Picture.find,
-        id=selected_ids,
-        select_fields=Picture.metadata_fields(),
-        only_deleted=deleted_only,
-    )
+    def fetch_selected(session: Session):
+        return Picture.find(
+            session,
+            id=scope_id_subquery(session, selected_ids, name="_pixlstash_likeness_ids"),
+            select_fields=Picture.metadata_fields(),
+            only_deleted=deleted_only,
+        )
+
+    candidate_pics = server.vault.db.run_task(fetch_selected)
     timing_after_fetch = time.perf_counter()
 
     logger.debug(
