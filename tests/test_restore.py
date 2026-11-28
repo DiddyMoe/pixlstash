@@ -2167,7 +2167,8 @@ def test_restore_batch_refuses_a_locked_sets_members_but_not_a_set_it_restores(
     server,
 ):
     """A batch item that would change a locked set's members fails alone; a
-    locked set the batch brings back from the snapshot gets its members."""
+    locked set the batch brings back from the snapshot is the batch's own, so
+    its members and its own row are restored."""
     _create_file(server, "batch_locked_a.jpg")
     _create_file(server, "batch_locked_b.jpg")
     pa = _add_picture(server, filename="batch_locked_a.jpg")
@@ -2199,7 +2200,11 @@ def test_restore_batch_refuses_a_locked_sets_members_but_not_a_set_it_restores(
 
     report = server.vault.restore_service.restore_batch(
         cp.id,
-        [{"type": "picture", "id": pa.id}, {"type": "picture", "id": pb.id}],
+        [
+            {"type": "picture", "id": pa.id},
+            {"type": "picture", "id": pb.id},
+            {"type": "picture_set", "id": gone_id},
+        ],
         confirm_restore_dependencies=True,
     )
 
@@ -2207,6 +2212,90 @@ def test_restore_batch_refuses_a_locked_sets_members_but_not_a_set_it_restores(
     assert report.errors[0].startswith(f"picture/{pb.id}: 423"), report.errors
     assert _set_members(server, kept_id) == set()
     assert _set_members(server, gone_id) == {pa.id}
+
+
+def test_restore_resource_refuses_to_relabel_a_locked_picture(server):
+    """Restoring a picture a locked set freezes would rewrite its tags: the
+    restore refuses with the pictures' 423, and restores once unlocked."""
+    from fastapi import HTTPException
+
+    _create_file(server, "locked_labels.jpg")
+    pic = _add_picture(server, filename="locked_labels.jpg")
+
+    def _setup(session):
+        ps = PictureSet(name="frozen labels")
+        session.add(ps)
+        session.commit()
+        session.refresh(ps)
+        session.add(PictureSetMember(set_id=ps.id, picture_id=pic.id))
+        session.add(Tag(picture_id=pic.id, tag="snapshot_tag"))
+        session.commit()
+        return ps.id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _retag(session):
+        session.exec(delete(Tag).where(Tag.picture_id == pic.id))
+        session.add(Tag(picture_id=pic.id, tag="live_tag"))
+        session.commit()
+
+    server.vault.db.run_task(_retag)
+    _lock_set(server, set_id, True)
+
+    def _tags():
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
+        )
+
+    with pytest.raises(HTTPException) as refused:
+        server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert refused.value.status_code == 423
+    assert refused.value.detail["code"] == "pictures_locked"
+    assert _tags() == ["live_tag"]
+
+    _lock_set(server, set_id, False)
+    server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert _tags() == ["snapshot_tag"]
+
+
+def test_restore_resource_refuses_to_overwrite_a_locked_set(server):
+    """Restoring a set locked since would copy the snapshot's row over it: the
+    restore refuses with the set's 423, and restores once unlocked."""
+    from fastapi import HTTPException
+
+    def _setup(session):
+        ps = PictureSet(name="snapshot name")
+        session.add(ps)
+        session.commit()
+        session.refresh(ps)
+        return ps.id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _rename(session):
+        session.get(PictureSet, set_id).name = "live name"
+        session.commit()
+
+    server.vault.db.run_task(_rename)
+    _lock_set(server, set_id, True)
+
+    def _live_set():
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(PictureSet, set_id)
+        )
+
+    with pytest.raises(HTTPException) as refused:
+        server.vault.restore_service.restore_resource(cp.id, "picture_set", set_id)
+    assert refused.value.status_code == 423
+    assert refused.value.detail["code"] == "set_locked"
+    live = _live_set()
+    assert (live.name, live.locked) == ("live name", True)
+
+    _lock_set(server, set_id, False)
+    server.vault.restore_service.restore_resource(cp.id, "picture_set", set_id)
+    assert _live_set().name == "snapshot name"
 
 
 def test_restore_resource_picture_with_missing_project_raises_without_confirm(

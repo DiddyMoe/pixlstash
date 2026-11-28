@@ -33,7 +33,12 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.set_lock_service import enforce_set_not_locked, locked_set_ids
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    enforce_set_not_locked,
+    locked_set_ids,
+    locked_sets_for_pictures,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.quality.tag_exclusion import is_excluded, session_tag_exclusions
 from pixlstash.utils.sql_chunking import in_json
@@ -340,8 +345,9 @@ class ResourceRestoreMixin:
             RestoreReport with counts.
 
         Raises:
-            HTTPException: ``423`` when the restore would change the members
-                of a locked set; nothing is written.
+            HTTPException: ``423`` when the restore would change a locked
+                set's row or members, or the pictures a locked set freezes;
+                nothing is written.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -455,9 +461,29 @@ class ResourceRestoreMixin:
         # mid-flight failure rolls back both the parent inserts and the
         # subsequent upsert.
         def _check_deps_and_upsert(session):
-            # A locked set's members are frozen until it is unlocked, as for its
-            # delete. Checked before missing parents come back, since a set
-            # restored here is the restore's own.
+            # A locked set's row and members, and its pictures' labels, are
+            # frozen until it is unlocked, as for its delete. Checked before
+            # missing parents come back, since a set restored here, or by the
+            # batch pre-flight, is the restore's own.
+            restored = set(restored_set_ids)
+            root_set = snap_rows["picture_set"]
+            if root_set is not None and root_set.id not in restored:
+                enforce_set_not_locked(
+                    session,
+                    session.get(PictureSet, root_set.id),
+                    "restore a locked set",
+                )
+            enforce_pictures_not_locked(
+                session,
+                [
+                    picture_id
+                    for picture_id, sets in locked_sets_for_pictures(
+                        session, valid_picture_ids
+                    ).items()
+                    if any(s["id"] not in restored for s in sets)
+                ],
+                "restore a locked picture",
+            )
             live_pairs = {
                 (int(picture_id), int(set_id))
                 for picture_id, set_id in session.execute(
@@ -472,7 +498,7 @@ class ResourceRestoreMixin:
             }
             changed_set_ids = {
                 set_id for _picture_id, set_id in live_pairs ^ snap_pairs
-            } - set(restored_set_ids)
+            } - restored
             for set_id in sorted(locked_set_ids(session, changed_set_ids)):
                 enforce_set_not_locked(
                     session,
