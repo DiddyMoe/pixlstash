@@ -26,6 +26,7 @@ from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionTask,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.quality.tag_exclusion import TagExcludedError, is_excluded
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.sqlite_ints import parse_sqlite_int
@@ -178,7 +179,10 @@ def register_routes(router, server):
             )
 
         try:
-            with Image.open(file_path) as pil_img:
+            with (
+                open(file_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as pil_img,
+            ):
                 rgb_image = pil_img.convert("RGB")
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that

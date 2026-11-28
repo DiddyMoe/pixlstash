@@ -148,7 +148,10 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
-            with Image.open(file_path) as img:
+            with (
+                open(file_path, "rb", opener=regular_file_opener) as handle,
+                Image.open(handle) as img,
+            ):
                 info = img.info or {}
                 png_text = {}
                 for key, value in info.items():
@@ -223,15 +226,16 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
-            if VideoUtils.is_video_file(file_path):
-                cap = cv2.VideoCapture(file_path)
-                try:
-                    count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                finally:
-                    cap.release()
-            else:
-                with Image.open(file_path) as img:
-                    count = int(getattr(img, "n_frames", 1))
+            with open(file_path, "rb", opener=regular_file_opener) as handle:
+                if VideoUtils.is_video_file(file_path):
+                    cap = VideoUtils._capture(handle)
+                    try:
+                        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    finally:
+                        cap.release()
+                else:
+                    with Image.open(handle) as img:
+                        count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
             return None

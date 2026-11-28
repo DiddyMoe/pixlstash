@@ -70,7 +70,7 @@ from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import regular_file_opener, resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
@@ -1272,7 +1272,11 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = Image.open(resolved_path).convert("RGB")
+                with (
+                    open(resolved_path, "rb", opener=regular_file_opener) as handle,
+                    Image.open(handle) as opened,
+                ):
+                    img = opened.convert("RGB")
             except Exception:
                 img = None
             cards.append(build_card(img))

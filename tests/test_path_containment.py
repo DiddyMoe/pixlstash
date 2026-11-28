@@ -19,6 +19,7 @@ reference picture that leads into a system directory or PixlStash's own data is
 the exception: whoever can write the reference folder can make it a link.
 """
 
+import contextlib
 import io
 import json
 import ntpath
@@ -33,7 +34,7 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from sqlmodel import delete, select
 
 from pixlstash.db_models import Face, Picture
@@ -1440,3 +1441,117 @@ def test_a_person_thumbnail_is_not_cropped_from_a_named_pipe(server, tmp_path):
         status = owner.get(f"{API_PREFIX}/characters/{char_id}/thumbnail").status_code
 
     assert (status, freed) == (404, [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_picture_info_panel_does_not_read_a_named_pipe(server, tmp_path):
+    """The picture's info, open to any READ or share token, reads the file's
+    embedded metadata and frame count: a named pipe put in for a reference
+    picture or video is not opened, and the picture it replaced had both
+    read."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    path = folder / "pic.png"
+    text = PngImagePlugin.PngInfo()
+    text.add_text("prompt", "a lighthouse at dusk")
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(path, format="PNG", pnginfo=text)
+    video = folder / "clip.mp4"
+    folder_id = _add_reference_folder(server, str(folder))
+    pid = _add_picture(server, str(path), folder_id)
+    vid = _add_picture(server, str(video), folder_id)
+    owner = _owner(server)
+    info = owner.get(f"{API_PREFIX}/pictures/{pid}/metadata").json()
+    assert (info["frame_count"], info["metadata"]["png"]["prompt"]) == (
+        1,
+        "a lighthouse at dusk",
+    )
+
+    path.unlink()
+    reader = bearer_client(server, mint_read_token(owner, "read", watermark=False))
+    with named_pipe(str(path)) as freed, named_pipe(str(video)) as freed_video:
+        # Newer than the read above, which is cached by modification time.
+        later = time.time() + 30
+        os.utime(path, (later, later))
+        statuses = [
+            reader.get(f"{API_PREFIX}/pictures/{pic_id}/metadata").status_code
+            for pic_id in (pid, vid)
+        ]
+
+    assert (statuses, freed, freed_video) == ([200, 200], [], [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_set_thumbnail_is_not_built_from_a_named_pipe(server, tmp_path):
+    """A token shared for a set reads the set's thumbnail, built from its top
+    pictures: a named pipe put in for one is not opened, and the picture it
+    replaced was drawn into the thumbnail."""
+    folder = tmp_path / "refs"
+    path = folder / "pic.png"
+    _write_png(str(path))
+    pid = _add_picture(server, str(path), _add_reference_folder(server, str(folder)))
+    owner = _owner(server)
+    made = owner.post(f"{API_PREFIX}/picture_sets", json={"name": "Fan"})
+    set_id = made.json()["picture_set"]["id"]
+    added = owner.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+    assert added.status_code == 200, added.text
+    url = f"{API_PREFIX}/picture_sets/{set_id}/thumbnail"
+    fan = Image.open(io.BytesIO(owner.get(url).content)).convert("RGB")
+    assert (200, 30, 30) in set(fan.getdata())
+
+    cache = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
+    os.remove(os.path.join(cache, f"picture_set_{set_id}.png"))
+    path.unlink()
+    token = mint_read_token(
+        owner, "set", resource_type="picture_set", resource_id=set_id
+    )
+    with named_pipe(str(path)) as freed:
+        status = bearer_client(server, token).get(url).status_code
+
+    assert (status, freed) == (200, [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_an_anomaly_region_is_not_read_from_a_named_pipe_put_in_after_the_check(
+    server, tmp_path, monkeypatch
+):
+    """The anomaly route checks that the picture is a file, then reads it: a
+    named pipe put in between is not opened, and the picture still is read."""
+    from pixlstash.routes.pictures import _anomaly
+    from tests.test_anomaly_region_scope import _FakeEngine
+
+    folder = tmp_path / "refs"
+    path = folder / "pic.png"
+    _write_png(str(path))
+    pid = _add_picture(server, str(path), _add_reference_folder(server, str(folder)))
+    monkeypatch.setattr(server.vault, "_engine", _FakeEngine())
+    # This module's server runs no workers: the localising task runs inline.
+    inline = SimpleNamespace(submit_and_wait=lambda task, _timeout: task._run_task())
+    monkeypatch.setattr(server.vault, "_task_runner", inline)
+    url = f"{API_PREFIX}/pictures/{pid}/anomaly_region"
+    params = {"tag": "malformed hand"}
+    owner = _owner(server)
+    _anomaly._anomaly_region_cache.clear()
+    answer = owner.get(url, params=params)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["diffuse"] is False, answer.text
+    _anomaly._anomaly_region_cache.clear()
+
+    pipes = contextlib.ExitStack()
+    freed = []
+    is_file = os.path.isfile
+
+    def checked_then_piped(candidate):
+        found = is_file(candidate)
+        if candidate == str(path) and not freed:
+            os.unlink(candidate)
+            freed.append(pipes.enter_context(named_pipe(candidate)))
+        return found
+
+    monkeypatch.setattr(_anomaly.os.path, "isfile", checked_then_piped)
+    reader = TestClient(server.api, raise_server_exceptions=False)
+    token = mint_read_token(owner, "read", watermark=False)
+    reader.headers.update({"Authorization": f"Bearer {token}"})
+    with pipes:
+        status = reader.get(url, params=params).status_code
+
+    assert freed == [[]] and status != 200, (freed, status)
