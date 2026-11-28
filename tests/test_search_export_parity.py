@@ -190,6 +190,25 @@ def test_a_search_export_packages_the_search_views_pictures_in_its_order(
     assert _exported_names(client, {**SEARCH, **params}) == _file_names(server, shown)
 
 
+def test_a_search_applies_the_listings_filters(library):
+    """A search shows what the listing lists for the same filters, in a set too.
+
+    ``max_score=4`` leaves out the live pictures scored 5 and keeps those
+    within it.
+    """
+    server, client, set_id = library
+    for params, expected in (
+        ({"max_score": 4}, {"Bad2.png", "Changed1.png"}),
+        ({"max_score": 4, "set_id": set_id}, {"Changed1.png"}),
+    ):
+        resp = client.get("/pictures", params=params)
+        assert resp.status_code == 200, resp.text
+        listed = set(_file_names(server, [row["id"] for row in resp.json()]))
+        assert listed == expected
+
+        assert set(_file_names(server, _searched(client, params))) == listed, params
+
+
 def test_a_set_export_packages_the_set_views_pictures(library):
     """A set view with a filter exports what the view lists, not the whole set."""
     server, client, set_id = library

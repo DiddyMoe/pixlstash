@@ -39,6 +39,7 @@ from ._helpers import (
     _fetch_hidden_picture_ids,
     _query_int,
 )
+from ._listing import select_pictures_for_listing
 
 
 logger = get_logger(__name__)
@@ -384,6 +385,30 @@ def search_results(
             if candidate_ids is None
             else candidate_ids & project_candidate_ids
         )
+
+    # The grid's other filters (score range, buckets, folder, faces, workflow
+    # and the rest) are the listing's: search only what it lists for the query.
+    listed_ids = set(
+        select_pictures_for_listing(
+            server=server,
+            request=request,
+            sort=None,
+            descending=True,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            return_ids_only=True,
+            exclude_query_params={
+                "query",
+                "threshold",
+                "sort",
+                "descending",
+                "offset",
+                "limit",
+            },
+        )
+    )
+    candidate_ids = listed_ids if candidate_ids is None else candidate_ids & listed_ids
 
     # Token scope enforcement: restrict candidate_ids to the pictures
     # allowed by the token's resource scope.  This prevents a scoped

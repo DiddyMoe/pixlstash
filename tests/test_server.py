@@ -2507,6 +2507,19 @@ def _record_query_encoding(server, monkeypatch):
     return encodes, searches, writer
 
 
+def _seed_a_searchable_picture(server):
+    """Add one file-less picture, so a search has a row to search."""
+
+    def seed(session):
+        session.execute(
+            sa_insert(Picture),
+            [{"deleted": False, "file_path": "/home/me/pictures/fake-1.png"}],
+        )
+        session.commit()
+
+    server.vault.db.run_task(seed)
+
+
 def test_text_search_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
@@ -2515,6 +2528,7 @@ def test_text_search_encodes_the_query_off_the_db_writer_thread(
     The search runs on the single DB writer thread, so an encode there holds
     every database write for the length of a model call.
     """
+    _seed_a_searchable_picture(server)
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
     resp = client.get(
@@ -2543,6 +2557,7 @@ def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     Export by query runs the search route's search, so it encodes the query
     as the search does.
     """
+    _seed_a_searchable_picture(server)
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
     _run_export(server, client, "a red bicycle")
@@ -2587,6 +2602,7 @@ def test_text_search_answers_503_when_its_encoders_failed_to_load(
 
     The warning names the reason and leaves the search text out of the log.
     """
+    _seed_a_searchable_picture(server)
     reason = LOAD_FAILED_DETAIL
 
     def not_ready(text):
