@@ -633,7 +633,7 @@ def create_router(server) -> APIRouter:
         description=(
             "Returns all unique tag values with their usage count, sorted by "
             "count descending then alphabetically. Tags the owner removed from "
-            "tagging are left out."
+            "tagging, and pictures in the Scrapheap, are left out."
         ),
         response_model=list[TagCountResponse],
     )
@@ -652,11 +652,16 @@ def create_router(server) -> APIRouter:
             allowed_ids = list(scope_allowed) if scope_allowed is not None else None
 
             def fetch(session: Session):
-                query = select(Tag.tag, func.count(Tag.id).label("count")).where(
-                    Tag.tag.is_not(None),
-                    ~Tag.tag.like(
-                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                    ),
+                query = (
+                    select(Tag.tag, func.count(Tag.id).label("count"))
+                    .join(Picture, Picture.id == Tag.picture_id)
+                    .where(
+                        Picture.deleted.is_(False),
+                        Tag.tag.is_not(None),
+                        ~Tag.tag.like(
+                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                        ),
+                    )
                 )
                 if allowed_ids is not None:
                     query = query.where(in_json(Tag.picture_id, allowed_ids))
