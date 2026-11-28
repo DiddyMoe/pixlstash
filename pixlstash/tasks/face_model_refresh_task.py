@@ -50,7 +50,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
+from pixlstash.utils.path_utils import regular_file_opener
 
 logger = get_logger(__name__)
 
@@ -211,28 +213,41 @@ class FaceModelRefreshTask(BaseTask):
                 return []
             units.append((0, img, inv_scale))
         elif is_multiframe:
-            cap = cv2.VideoCapture(file_path)
-            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
+            try:
+                handle = open(file_path, "rb", opener=regular_file_opener)
+            except OSError as exc:
                 logger.warning(
-                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                    "FaceModelRefreshTask: could not open video %s (picture %s): %s",
                     file_path,
                     pic.id,
+                    exc,
                 )
-                cap.release()
                 return []
-            sampled = [0] + list(
-                range(max(1, frame_count // 3), frame_count, max(1, frame_count // 3))
-            )
-            for frame_index in sampled:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    continue
-                # Video frames are read at native resolution (no reduction), so
-                # bboxes are already in original-pixel space: inv_scale == 1.0.
-                units.append((frame_index, frame, 1.0))
-            cap.release()
+            with handle:
+                cap = VideoUtils._capture(handle)
+                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if frame_count < 1:
+                    logger.warning(
+                        "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                        file_path,
+                        pic.id,
+                    )
+                    cap.release()
+                    return []
+                sampled = [0] + list(
+                    range(
+                        max(1, frame_count // 3), frame_count, max(1, frame_count // 3)
+                    )
+                )
+                for frame_index in sampled:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+                    ret, frame = cap.read()
+                    if not ret or frame is None:
+                        continue
+                    # Video frames are read at native resolution (no reduction), so
+                    # bboxes are already in original-pixel space: inv_scale == 1.0.
+                    units.append((frame_index, frame, 1.0))
+                cap.release()
         else:
             logger.warning(
                 "FaceModelRefreshTask: unsupported extension for %s (picture %s).",

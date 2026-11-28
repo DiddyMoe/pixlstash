@@ -21,6 +21,7 @@ from sqlmodel import select
 from pixlstash.server import Server
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
@@ -329,6 +330,31 @@ def test_a_named_pipe_holds_up_no_face_preload(tmp_path):
         )
         task._preload_images()
     assert freed == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_holds_up_no_face_video_read(tmp_path):
+    """A clip swapped for a named pipe is refused by both face video readers.
+
+    The extractor's preload and the model refresh's loader each read a clip's
+    frames by its path; the real clip beside the pipe is still read by both.
+    """
+    _write_video(str(tmp_path / "real.mp4"), [(0, 0, 0)] * 3)
+    database = SimpleNamespace(image_root=str(tmp_path))
+    pictures = [
+        SimpleNamespace(id=1, file_path="clip.mp4"),
+        SimpleNamespace(id=2, file_path="real.mp4"),
+    ]
+    with named_pipe(str(tmp_path / "clip.mp4")) as freed:
+        extractor = FaceExtractionTask(database, None, pictures)
+        extractor._preload_images()
+        refresh = FaceModelRefreshTask(database, None, pictures)
+        units = [len(refresh._load_detection_units(pic)) for pic in pictures]
+    preloaded = {
+        os.path.basename(path): len(frames)
+        for path, (frames, _) in extractor._preloaded_images.items()
+    }
+    assert (freed, preloaded, units) == ([], {"clip.mp4": 0, "real.mp4": 3}, [0, 3])
 
 
 def test_video_face_rows_identical_with_and_without_preload():

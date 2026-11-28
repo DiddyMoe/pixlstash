@@ -26,6 +26,7 @@ from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -655,49 +656,57 @@ class FaceExtractionTask(BaseTask):
         returns different pixels on HEVC than the seek does. Seeking keeps the
         frames the detector has always received.
         """
-        cap = cv2.VideoCapture(file_path)
         try:
-            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
-            frames: list[tuple[int, np.ndarray]] = []
-            inv_scale = 1.0
+            handle = open(file_path, "rb", opener=regular_file_opener)
+        except OSError as exc:
+            logger.warning("Could not open video %s: %s", file_path, exc)
+            return [], 1.0
+        with handle:
+            cap = VideoUtils._capture(handle)
+            try:
+                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if frame_count < 1:
+                    logger.warning("No frames found in video: %s", file_path)
+                    return [], 1.0
+                frames: list[tuple[int, np.ndarray]] = []
+                inv_scale = 1.0
 
-            def reduced(frame: np.ndarray) -> np.ndarray:
-                nonlocal inv_scale
-                h, w = frame.shape[:2]
-                if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
-                    return frame
-                scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
-                new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
-                inv_scale = w / float(new_w)
-                return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ret, frame = cap.read()
-            if ret and frame is not None:
-                frames.append((0, reduced(frame)))
-            step = max(1, frame_count // 3)
-            for frame_index in range(step, frame_count, step):
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    # DEBUG, not WARNING: CAP_PROP_FRAME_COUNT is an estimate
-                    # for HEVC - a 47-frame iPhone clip reports 47 and cannot
-                    # read frame 45 - so the last sample often lands past the
-                    # end. The clip still gets its other frames.
-                    logger.debug(
-                        "Could not read frame %s of %s from video %s",
-                        frame_index,
-                        frame_count,
-                        file_path,
+                def reduced(frame: np.ndarray) -> np.ndarray:
+                    nonlocal inv_scale
+                    h, w = frame.shape[:2]
+                    if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
+                        return frame
+                    scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
+                    new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
+                    inv_scale = w / float(new_w)
+                    return cv2.resize(
+                        frame, (new_w, new_h), interpolation=cv2.INTER_AREA
                     )
-                    continue
-                frames.append((frame_index, reduced(frame)))
-            return frames, inv_scale
-        finally:
-            cap.release()
+
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    frames.append((0, reduced(frame)))
+                step = max(1, frame_count // 3)
+                for frame_index in range(step, frame_count, step):
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+                    ret, frame = cap.read()
+                    if not ret or frame is None:
+                        # DEBUG, not WARNING: CAP_PROP_FRAME_COUNT is an estimate
+                        # for HEVC - a 47-frame iPhone clip reports 47 and cannot
+                        # read frame 45 - so the last sample often lands past the
+                        # end. The clip still gets its other frames.
+                        logger.debug(
+                            "Could not read frame %s of %s from video %s",
+                            frame_index,
+                            frame_count,
+                            file_path,
+                        )
+                        continue
+                    frames.append((frame_index, reduced(frame)))
+                return frames, inv_scale
+            finally:
+                cap.release()
 
     def _extract_features(
         self, pics, *, semaphore_wait_s: float = 0.0, preload_wait_s: float = 0.0
