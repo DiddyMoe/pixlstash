@@ -28,6 +28,7 @@ from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     request_targets_scrapheap,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -1593,8 +1594,11 @@ class ExportUtils:
             set_id = background_data.get("set_id")
             query = background_data.get("query")
 
+            readable_set_ids = fetch_scope_allowed_set_ids(server, request)
             filename_parts = []
-            if set_id is not None:
+            if set_id is not None and (
+                readable_set_ids is None or set_id in readable_set_ids
+            ):
 
                 def get_set(session, set_id):
                     return session.get(PictureSet, set_id)

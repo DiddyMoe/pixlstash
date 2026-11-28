@@ -2138,6 +2138,44 @@ class TestResourceScopedReadTokenIsolation:
             f"total={status['total']} for a set-A token"
         )
 
+    def test_an_export_is_named_only_after_a_set_the_token_can_read(self, env):
+        """The archive takes the name of the set the export names only when
+        the token can read that set; set B's name never reaches a set-A token.
+        """
+
+        def archive_name(client, set_id, headers=None):
+            r = client.get(
+                f"{API}/pictures/export",
+                params={"id": env.pic_a, "set_id": set_id},
+                headers=headers,
+            )
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            status = None
+            while time.monotonic() < deadline:
+                sr = client.get(
+                    f"{API}/pictures/export/status",
+                    params={"task_id": task_id},
+                    headers=headers,
+                )
+                assert sr.status_code == 200, sr.text
+                status = sr.json()
+                if status["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert status and status["status"] == "completed", status
+            r = client.get(f"{API}/pictures/export/download/{task_id}", headers=headers)
+            assert r.status_code == 200, r.text
+            return r.headers["content-disposition"]
+
+        scoped = TestClient(env.server.api)
+        headers = {"Authorization": f"Bearer {env.token_a}"}
+        assert "Set_B" in archive_name(env.owner_client, env.set_b)
+        assert "Set_A" in archive_name(scoped, env.set_a, headers)
+        name = archive_name(scoped, env.set_b, headers)
+        assert "Set_B" not in name, name
+
     # -- Batch POST endpoints (READ_SAFE_POST_PATHS) must scope-filter -------
     #
     # These endpoints take a client-supplied picture-id list and are exempt
