@@ -24,6 +24,7 @@ from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import parse_sqlite_int
 
 
@@ -397,7 +398,7 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
     def fetch_stack_info(session: Session, ids: list[int]):
         id_stack_rows = session.exec(
             select(Picture.id, Picture.stack_id).where(
-                Picture.id.in_(ids),
+                in_json(Picture.id, ids),
                 Picture.deleted.is_(False),
             )
         ).all()
@@ -413,7 +414,7 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
         stack_count_rows = session.exec(
             select(Picture.stack_id, func.count(Picture.id))
             .where(
-                Picture.stack_id.in_(stack_ids),
+                in_json(Picture.stack_id, stack_ids),
                 # Not ``IS 0``, which beats the stack index from one id ("Probe cost").
                 Picture.deleted.is_not(True),
             )

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import select
+from sqlmodel import delete, select, update
 
 from pixlstash.db_models import (
     Character,
@@ -24,6 +24,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureProjectMember,
     PictureSetMember,
+    PictureStack,
     Project,
     Tag,
 )
@@ -215,6 +216,47 @@ def test_a_listing_scoped_past_the_ceiling_reads_the_scope_whole(env):
         "no person": (OVER, 5, True),
         "scrapheap": (0, 0, True),
     }
+
+
+def test_an_unpaged_listing_past_the_ceiling_counts_every_stack(env):
+    """An unpaged listing of OVER pictures counts each one's stack.
+
+    The listing is not paged by default, so the page itself is past the
+    ceiling, and so are its stacks: each picture here leads a stack of its own.
+    """
+    server, owner, pool_ids, set_id, _person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+
+    def stack_each(session):
+        stacks = [PictureStack() for _ in pool_ids]
+        session.add_all(stacks)
+        session.flush()
+        for pid, stack in zip(pool_ids, stacks):
+            session.exec(
+                update(Picture)
+                .where(Picture.id == pid)
+                .values(stack_id=stack.id, stack_position=0)
+            )
+        session.commit()
+
+    def unstack(session):
+        session.exec(update(Picture).values(stack_id=None, stack_position=None))
+        session.exec(delete(PictureStack))
+        session.commit()
+
+    server.vault.db.run_task(stack_each)
+    try:
+        with _sqlite_variable_ceiling(server):
+            r = client.get(
+                f"{API_PREFIX}/pictures", params={"set_id": set_id, "fields": "grid"}
+            )
+    finally:
+        server.vault.db.run_task(unstack)
+    assert r.status_code == 200, r.text
+    assert sorted(pic["id"] for pic in r.json()) == pool_ids
+    assert {pic["stack_count"] for pic in r.json()} == {1}
 
 
 def test_a_people_filter_past_the_ceiling_reads_every_person(env, monkeypatch):
