@@ -2098,6 +2098,117 @@ def test_restore_resource_picture_confirm_restores_missing_picture_set(server):
     assert member_after is not None and member_after.picture_id == pic.id
 
 
+def _set_members(server, set_id) -> set[int]:
+    return set(
+        server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+        )
+    )
+
+
+def _lock_set(server, set_id, locked: bool):
+    def _do(session):
+        session.get(PictureSet, set_id).locked = locked
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def test_restore_resource_refuses_to_change_a_locked_sets_members(server):
+    """Restoring a picture would put it back into a set locked since: the
+    route refuses with the set's 423, and restores once the set is unlocked."""
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    _create_file(server, "locked_member.jpg")
+    pic = _add_picture(server, filename="locked_member.jpg")
+
+    def _setup(session):
+        ps = PictureSet(name="frozen")
+        session.add(ps)
+        session.commit()
+        session.refresh(ps)
+        session.add(PictureSetMember(set_id=ps.id, picture_id=pic.id))
+        session.commit()
+        return ps.id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _remove_member(session):
+        session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+        session.commit()
+
+    server.vault.db.run_task(_remove_member)
+    _lock_set(server, set_id, True)
+    url = f"/api/v1/snapshots/{cp.id}/restore/picture/{pic.id}"
+
+    refused = owner.post(url, json={})
+    assert refused.status_code == 423, refused.text
+    assert refused.json()["detail"]["code"] == "set_locked"
+    assert _set_members(server, set_id) == set()
+
+    _lock_set(server, set_id, False)
+    restored = owner.post(url, json={})
+    assert restored.status_code == 200, restored.text
+    assert _set_members(server, set_id) == {pic.id}
+
+
+def test_restore_batch_refuses_a_locked_sets_members_but_not_a_set_it_restores(
+    server,
+):
+    """A batch item that would change a locked set's members fails alone; a
+    locked set the batch brings back from the snapshot gets its members."""
+    _create_file(server, "batch_locked_a.jpg")
+    _create_file(server, "batch_locked_b.jpg")
+    pa = _add_picture(server, filename="batch_locked_a.jpg")
+    pb = _add_picture(server, filename="batch_locked_b.jpg")
+
+    def _setup(session):
+        gone = PictureSet(name="deleted since", locked=True)
+        kept = PictureSet(name="locked since")
+        session.add(gone)
+        session.add(kept)
+        session.commit()
+        session.refresh(gone)
+        session.refresh(kept)
+        session.add(PictureSetMember(set_id=gone.id, picture_id=pa.id))
+        session.add(PictureSetMember(set_id=kept.id, picture_id=pb.id))
+        session.commit()
+        return gone.id, kept.id
+
+    gone_id, kept_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _mutate(session):
+        session.exec(delete(PictureSetMember))
+        session.exec(delete(PictureSet).where(PictureSet.id == gone_id))
+        session.commit()
+
+    server.vault.db.run_task(_mutate)
+    _lock_set(server, kept_id, True)
+
+    report = server.vault.restore_service.restore_batch(
+        cp.id,
+        [{"type": "picture", "id": pa.id}, {"type": "picture", "id": pb.id}],
+        confirm_restore_dependencies=True,
+    )
+
+    assert len(report.errors) == 1, report.errors
+    assert report.errors[0].startswith(f"picture/{pb.id}: 423"), report.errors
+    assert _set_members(server, kept_id) == set()
+    assert _set_members(server, gone_id) == {pa.id}
+
+
 def test_restore_resource_picture_with_missing_project_raises_without_confirm(
     server,
 ):

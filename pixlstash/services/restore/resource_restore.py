@@ -9,6 +9,7 @@ transaction (restoring missing parents first when the caller confirms).
 
 import os
 import shutil
+from collections.abc import Collection
 from datetime import datetime, timezone
 
 from sqlmodel import Session, select
@@ -32,8 +33,10 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import enforce_set_not_locked, locked_set_ids
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.quality.tag_exclusion import is_excluded, session_tag_exclusions
+from pixlstash.utils.sql_chunking import in_json
 
 from ._models import (
     MissingDependenciesError,
@@ -268,6 +271,7 @@ class ResourceRestoreMixin:
                                 rtype,
                                 rid,
                                 vault_root,
+                                restored_set_ids=batch_missing.get("picture_sets", ()),
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -319,6 +323,7 @@ class ResourceRestoreMixin:
         resource_id: int,
         vault_root: str,
         confirm_restore_dependencies: bool = False,
+        restored_set_ids: Collection[int] = (),
     ) -> RestoreReport:
         """Upsert resource rows from the snapshot into the live database.
 
@@ -328,9 +333,15 @@ class ResourceRestoreMixin:
             resource_type: Resource type string.
             resource_id: Primary key.
             vault_root: Vault root directory for file existence checks.
+            restored_set_ids: Sets the batch pre-flight has just brought back
+                from this snapshot; their members are the restore's to add.
 
         Returns:
             RestoreReport with counts.
+
+        Raises:
+            HTTPException: ``423`` when the restore would change the members
+                of a locked set; nothing is written.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -444,6 +455,30 @@ class ResourceRestoreMixin:
         # mid-flight failure rolls back both the parent inserts and the
         # subsequent upsert.
         def _check_deps_and_upsert(session):
+            # A locked set's members are frozen until it is unlocked, as for its
+            # delete. Checked before missing parents come back, since a set
+            # restored here is the restore's own.
+            live_pairs = {
+                (int(picture_id), int(set_id))
+                for picture_id, set_id in session.execute(
+                    sa_select(
+                        PictureSetMember.picture_id, PictureSetMember.set_id
+                    ).where(in_json(PictureSetMember.picture_id, valid_picture_ids))
+                )
+            }
+            snap_pairs = {
+                (int(m.picture_id), int(m.set_id))
+                for m in snap_rows["picture_set_members"]
+            }
+            changed_set_ids = {
+                set_id for _picture_id, set_id in live_pairs ^ snap_pairs
+            } - set(restored_set_ids)
+            for set_id in sorted(locked_set_ids(session, changed_set_ids)):
+                enforce_set_not_locked(
+                    session,
+                    session.get(PictureSet, set_id),
+                    "restore the members of a locked set",
+                )
             missing = self._find_missing_parent_ids(session, candidate_parents)
             if missing:
                 if not confirm_restore_dependencies:

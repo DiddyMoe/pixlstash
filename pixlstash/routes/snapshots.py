@@ -635,6 +635,8 @@ def create_router(server) -> APIRouter:
                     "missing": exc.missing,
                 },
             ) from exc
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Per-resource restore of snapshot %d (%s/%s) failed: %s",
