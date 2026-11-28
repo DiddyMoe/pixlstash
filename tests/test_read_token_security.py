@@ -73,6 +73,7 @@ from sqlmodel import Session, delete, select, update
 
 import pixlstash.routes.pictures._character_likeness as likeness_module
 import pixlstash.routes.pictures._listing as listing_module
+import pixlstash.scoring.character_likeness as likeness_scoring
 import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
@@ -1459,6 +1460,122 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             _set_binned(env.server, both, False)
             env.server.vault.db.run_task(_write_likeness, False)
+
+    def test_the_scrapheap_listing_stays_inside_the_token(self, env):
+        """A share token's Scrapheap listing holds only its own binned pictures,
+        on every listing surface, the deprecated alias and the likeness sort.
+
+        Both pictures are binned and carry a face; pic_a is in set A, its face
+        is the person's and it is in the project, pic_b none of them. Every
+        reference-face rule wants a live picture, so the likeness sort's
+        reference is stubbed; its face query runs for real.
+        """
+        features = np.ones(8, np.float32).tobytes()
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            faces = [
+                Face(picture_id=env.pic_a, character_id=person.id, features=features),
+                Face(picture_id=env.pic_b, features=features),
+            ]
+            session.add_all(faces)
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.commit()
+            return int(person.id), [int(face.id) for face in faces]
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.id.in_(face_ids)))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def heap(client, path, params, headers=None):
+            r = client.get(f"{API}{path}", params=params, headers=headers)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            if path == "/pictures/count":
+                return body["count"]
+            if isinstance(body, dict):
+                body = body["pictures"]
+            return {row["id"] for row in body}
+
+        both = (env.pic_a, env.pic_b)
+        person_id, face_ids = env.server.vault.db.run_task(_seed)
+        _set_binned(env.server, both, True)
+        try:
+            tokens = {
+                "set A": env.token_a,
+                "person": mint_read_token(
+                    env.owner_client,
+                    "person token",
+                    resource_type="character",
+                    resource_id=person_id,
+                ),
+                "project": mint_read_token(
+                    env.owner_client,
+                    "project token",
+                    resource_type="project",
+                    resource_id=env.project,
+                ),
+            }
+            likeness = {
+                "only_deleted": "true",
+                "sort": "CHARACTER_LIKENESS",
+                "reference_character_id": person_id,
+            }
+            views = {
+                "list": ("/pictures", {"only_deleted": "true"}),
+                "grid": ("/pictures", {"only_deleted": "true", "fields": "grid"}),
+                "stream": ("/pictures/stream", {"only_deleted": "true"}),
+                "alias": ("/pictures", {"character_id": "SCRAPHEAP"}),
+                "likeness": ("/pictures", likeness),
+            }
+            reference = patch.object(
+                likeness_scoring,
+                "select_reference_faces_for_character",
+                lambda *_: [Face(features=features)],
+            )
+            for view, (path, params) in views.items():
+                with reference:
+                    owner_seen = heap(env.owner_client, path, params)
+                assert owner_seen == set(both), (
+                    f"the owner does not see both binned pictures in {view}, so "
+                    "the token checks below would prove nothing"
+                )
+                for name, token in tokens.items():
+                    if view == "alias" and name == "person":
+                        # A person token's character_id is always its own
+                        # person, so the alias never reaches the Scrapheap.
+                        continue
+                    with reference:
+                        seen = heap(
+                            TestClient(env.server.api),
+                            path,
+                            params,
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                    # Exactly pic_a: pic_b is the leak, nothing is over-blocking.
+                    assert seen == {env.pic_a}, (
+                        f"the {name} token's Scrapheap {view} listed {seen}"
+                    )
+            for name, token in tokens.items():
+                count = heap(
+                    TestClient(env.server.api),
+                    "/pictures/count",
+                    {"only_deleted": "true"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert count == 1, f"the {name} token's Scrapheap count is {count}"
+        finally:
+            _set_binned(env.server, both, False)
+            env.server.vault.db.run_task(_unseed)
 
     def test_picture_scoped_token_cannot_list_whole_library(self, env):
         """A single-picture share token must only ever resolve its own picture.

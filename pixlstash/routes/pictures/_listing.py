@@ -1143,6 +1143,31 @@ def select_pictures_for_listing(
 
     logger.info("Getting pictures with project id = %s", project_id_raw)
 
+    if character_id == "UNASSIGNED" or only_deleted:
+        # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap queries,
+        # likeness sort included, bypass the set/character/project scope filters
+        # applied to the main query path, so constrain them explicitly.
+        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
+        # token and the allowed id set otherwise; fail closed when nothing is in
+        # scope rather than falling through to an unfiltered query.
+        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+        if scope_allowed_ids is not None:
+            requested = query_params.get("id")
+            # `requested` may be `[]` -- already narrowed to "nothing matches"
+            # by scope_picture_id/shared_only/split above -- which is falsy
+            # but distinct from "no id filter was ever set" (None). Checking
+            # `is not None` preserves that distinction instead of treating an
+            # already-empty scope intersection as unset.
+            if requested is not None:
+                allowed = [
+                    str(i) for i in requested if _picture_id(i) in scope_allowed_ids
+                ]
+            else:
+                allowed = [str(i) for i in scope_allowed_ids]
+            if not allowed:
+                return _empty_result()
+            query_params["id"] = allowed
+
     if sort_mech and sort_mech.key == SortMechanism.Keys.CHARACTER_LIKENESS:
         # Counting does not need the likeness reference (it only counts the
         # candidate/character filter), so the reference is required for the
@@ -1192,8 +1217,8 @@ def select_pictures_for_listing(
                 else set(candidate_ids) & set_candidate_ids
             )
         # The id scopes (``id``, a picture share token, a face cluster,
-        # "Shared only") all narrow ``query_params["id"]`` above: None is no
-        # scope, ``[]`` an empty one.
+        # "Shared only", the UNASSIGNED and Scrapheap token scope) all narrow
+        # ``query_params["id"]`` above: None is no scope, ``[]`` an empty one.
         if query_params.get("id") is not None:
             scope_ids = {
                 pid for pid in map(_picture_id, query_params["id"]) if pid is not None
@@ -1233,28 +1258,6 @@ def select_pictures_for_listing(
             pics = _enrich_scrapheap_retention(server, pics)
         return pics
     if character_id == "UNASSIGNED":
-        # Token scope enforcement (BOLA): this branch bypasses the set/character/
-        # picture scope filters applied to the main query path, so constrain it
-        # explicitly.  fetch_scope_allowed_picture_ids returns None for an
-        # owner/unscoped token and the allowed id set otherwise; fail closed when
-        # nothing is in scope rather than falling through to an unfiltered query.
-        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
-        if scope_allowed_ids is not None:
-            requested = query_params.get("id")
-            # `requested` may be `[]` -- already narrowed to "nothing matches"
-            # by scope_picture_id/shared_only/split above -- which is falsy
-            # but distinct from "no id filter was ever set" (None). Checking
-            # `is not None` preserves that distinction instead of treating an
-            # already-empty scope intersection as unset.
-            if requested is not None:
-                allowed = [
-                    str(i) for i in requested if _picture_id(i) in scope_allowed_ids
-                ]
-            else:
-                allowed = [str(i) for i in scope_allowed_ids]
-            if not allowed:
-                return _empty_result()
-            query_params["id"] = allowed
         unassigned_project_id = None
         unassigned_project_only = False
         if project_id_raw == "UNASSIGNED":
