@@ -304,6 +304,71 @@ def test_a_set_past_the_ceiling_is_read_whole(env):
     assert sorted(members.json()["picture_ids"]) == pool_ids
 
 
+def test_the_add_to_menus_read_a_selection_past_the_ceiling(env):
+    """The set, project and person menus' membership reads take a selection of
+    OVER pictures.
+
+    Each picture leads a stack of its own, so the set read's stack expansion
+    reads past the ceiling as well. The last picture is the only one in the
+    project and the only one with the person's face, so a read that dropped
+    part of the selection would miss it.
+    """
+    server, owner, pool_ids, set_id, person_id = env
+    client = TestClient(
+        server.api, raise_server_exceptions=False, cookies=owner.cookies
+    )
+    last = pool_ids[-1]
+
+    def seed(session):
+        project = Project(name="idlist-menu")
+        face = Face(
+            picture_id=last,
+            frame_index=0,
+            face_index=7,
+            character_id=person_id,
+            bbox=[0, 0, 4, 4],
+        )
+        session.add_all([project, face])
+        session.flush()
+        session.add(PictureProjectMember(project_id=project.id, picture_id=last))
+        session.commit()
+        return int(project.id)
+
+    def unseed(session, project_id):
+        session.exec(delete(Face).where(Face.face_index == 7))
+        session.exec(
+            delete(PictureProjectMember).where(
+                PictureProjectMember.project_id == project_id
+            )
+        )
+        session.exec(delete(Project).where(Project.id == project_id))
+        session.commit()
+
+    project_id = server.vault.db.run_task(seed)
+    server.vault.db.run_task(_stack_each, pool_ids)
+    try:
+        with _sqlite_variable_ceiling(server):
+            answers = [
+                client.post(
+                    f"{API_PREFIX}/{kind}/membership", json={"picture_ids": pool_ids}
+                )
+                for kind in ("picture_sets", "projects", "characters")
+            ]
+    finally:
+        server.vault.db.run_task(_unstack)
+        server.vault.db.run_task(unseed, project_id)
+    assert [r.status_code for r in answers] == [200, 200, 200], [
+        r.text for r in answers
+    ]
+    sets, projects, people = (r.json() for r in answers)
+    assert sorted(sets[str(set_id)]) == pool_ids
+    assert projects == {
+        "project_assignments": {str(project_id): [last]},
+        "unassigned_picture_ids": pool_ids[:-1],
+    }
+    assert people["character_assignments"] == {str(person_id): [last]}
+
+
 def test_a_set_past_the_ceiling_sorts_by_likeness(env):
     """The set view's likeness sort reads its OVER members' faces and pictures.
 

@@ -1311,7 +1311,7 @@ def create_router(server) -> APIRouter:
         def fetch(session, ids: list[int]):
             rows = session.exec(
                 select(Face.character_id, Face.picture_id).where(
-                    Face.picture_id.in_(ids),
+                    in_json(Face.picture_id, ids),
                     Face.face_index != -1,
                 )
             ).all()

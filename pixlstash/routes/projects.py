@@ -53,6 +53,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
 logger = get_logger(__name__)
@@ -333,7 +334,7 @@ def create_router(server) -> APIRouter:
                 select(
                     PictureProjectMember.project_id, PictureProjectMember.picture_id
                 ).where(
-                    PictureProjectMember.picture_id.in_(ids),
+                    in_json(PictureProjectMember.picture_id, ids),
                 )
             ).all()
             assignments: dict[int, list[int]] = {}

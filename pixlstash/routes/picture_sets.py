@@ -1028,7 +1028,7 @@ def create_router(server) -> APIRouter:
             # Expand stacks: include all stack siblings of requested pictures.
             id_stack_rows = session.exec(
                 select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    in_json(Picture.id, ids),
                     Picture.deleted.is_(False),
                 )
             ).all()
@@ -1043,12 +1043,12 @@ def create_router(server) -> APIRouter:
                 # kept picture; alone, the ids search ``ix_picture_stack_id``
                 # (backend_architecture.md, "Probe cost").
                 extra = session.exec(
-                    select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+                    select(Picture.id).where(in_json(Picture.stack_id, stack_ids))
                 ).all()
                 expanded_ids |= {e for e in extra if e is not None}
 
             # Find all set memberships for the expanded id set.
-            filters = [PictureSetMember.picture_id.in_(expanded_ids)]
+            filters = [in_json(PictureSetMember.picture_id, expanded_ids)]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
             rows = session.exec(
