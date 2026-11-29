@@ -2698,7 +2698,16 @@ already running instead of reporting a failure. Other refusals keep the string
 files and archives the client will send, captions not counted. A `total_files`
 over 50,000 is refused before any session exists: 413
 `{code: "staging_file_limit", message, limit, staged: 0}`. A zip counts as one
-file there; its members count against the cap as they are staged.
+file there; its members count against the cap as they are staged. An optional
+`total_bytes`, the size of the files the client will send with a zip at its
+own size, has the open check the library volume: with less free space than
+`total_bytes` and a tenth more (the staged files, then the commit's headroom
+for thumbnails and the database) it is refused with 507
+`{code: "insufficient_storage", message, free_bytes}`, and when the free space
+cannot be read with 503 and a string `detail`. Neither opens a session, and
+without `total_bytes` the open reads no free space. A zip can unpack to more
+than its own size, so an import that passes the check can still run out of
+room while staging (the 507 below) or at commit.
 
 **Uploading a batch: `POST /pictures/import/staging/{id}/files`.** An optional
 `Idempotency-Key` request header (IETF httpapi draft *The Idempotency-Key HTTP

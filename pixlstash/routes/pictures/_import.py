@@ -89,6 +89,11 @@ _STAGING_MAX_FILE_BYTES = 20 * 1024**3  # 20 GB per streamed file / zip
 _STAGING_MAX_ZIP_ENTRIES = 50_000  # max files inside a single zip
 _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 
+# Free space a staged import asks for beyond its files, as a percentage of
+# them, for thumbnails and the database. The import moves the staged files
+# into the library, so once staged they need no room of their own.
+_IMPORT_HEADROOM_PERCENT = 10
+
 # A caption file larger than this is left out of an import, by both import
 # paths. Captions are a short tag list and their text is held in memory until
 # the import runs.
@@ -576,6 +581,17 @@ def _staging_file_limit(staged: int) -> HTTPException:
     )
 
 
+def _free_space_unknown(exc: OSError) -> HTTPException:
+    """The 503 for an import whose room on the library volume cannot be read."""
+    return HTTPException(
+        status_code=503,
+        detail=(
+            "Cannot import: could not check free space on the "
+            f"library volume ({exc.strerror or exc})."
+        ),
+    )
+
+
 def _remove_import_staging(task_id: str, staging_dir: str) -> None:
     """Remove a one-shot import's staging directory. One that cannot be
     removed is left to the orphan sweep."""
@@ -646,6 +662,12 @@ class StagingOpenRequest(BaseModel):
     caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
     refused (413); otherwise a hint for the progress UI / safe threshold, and
     the actual import uses whatever was streamed before commit."""
+
+    total_bytes: Optional[int] = None
+    """Client-declared size in bytes of the files it will stream, a zip at its
+    own size. When the library volume has less free space than these bytes
+    plus the commit's headroom, the open is refused (507). Without it the
+    open reads no free space."""
 
 
 class StagingOpenResponse(BaseModel):
@@ -1878,6 +1900,32 @@ def register_routes(router, server):
         )
         if (payload.total_files or 0) > _STAGING_MAX_FILES:
             raise _staging_file_limit(0)
+        if payload.total_bytes is not None:
+            # Staging writes the files onto the library volume, and the commit
+            # then asks for its headroom on top of them.
+            needed_bytes = payload.total_bytes * (100 + _IMPORT_HEADROOM_PERCENT) // 100
+            try:
+                free_bytes = shutil.disk_usage(server.vault.image_root).free
+            except OSError as exc:
+                logger.error(
+                    "Cannot check free space for an import of %d bytes: %s",
+                    payload.total_bytes,
+                    exc,
+                )
+                raise _free_space_unknown(exc) from exc
+            if needed_bytes > free_bytes:
+                raise HTTPException(
+                    status_code=507,
+                    detail={
+                        "code": "insufficient_storage",
+                        "message": (
+                            "Not enough disk space for this import: it needs "
+                            f"{needed_bytes / 1024**3:.2f} GB on the library "
+                            f"volume and {free_bytes / 1024**3:.2f} GB is free."
+                        ),
+                        "free_bytes": free_bytes,
+                    },
+                )
 
         staging_id = str(uuid.uuid4())
         staging_dir = os.path.join(_staging_base_dir(), staging_id)
@@ -2515,12 +2563,10 @@ def register_routes(router, server):
                     if parsed:
                         sidecar_tags_by_key[sidecar_key] = parsed
 
-            # Guard against committing more than the vault can hold. The
-            # background import moves each staged file into the library, so the
-            # files take no more room than they do already; the 10% is headroom
-            # for thumbnails and the database. A volume whose free space cannot
-            # be read is refused too: starting an import that may not fit is
-            # not a safe default.
+            # Guard against committing more than the vault can hold: the staged
+            # files are already on the volume, so the import needs only its
+            # headroom. A volume whose free space cannot be read is refused
+            # too: starting an import that may not fit is not a safe default.
             try:
                 staged_bytes = sum(
                     os.path.getsize(entry["file_path"])
@@ -2534,14 +2580,8 @@ def register_routes(router, server):
                     staging_id,
                     exc,
                 )
-                raise HTTPException(
-                    status_code=503,
-                    detail=(
-                        "Cannot import: could not check free space on the "
-                        f"library volume ({exc.strerror or exc})."
-                    ),
-                ) from exc
-            if int(staged_bytes * 0.1) > free_bytes:
+                raise _free_space_unknown(exc) from exc
+            if staged_bytes * _IMPORT_HEADROOM_PERCENT // 100 > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(

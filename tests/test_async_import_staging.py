@@ -1299,6 +1299,47 @@ def test_an_open_declaring_more_files_than_the_cap_is_refused(shared, monkeypatc
     client.delete(f"{_STAGING}/{r.json()['staging_id']}")
 
 
+def test_an_open_declaring_more_bytes_than_the_library_volume_holds_is_refused(
+    shared, monkeypatch
+):
+    """The files and the commit's tenth on top must fit, and a refusal opens
+    nothing."""
+    srv, client = shared
+    real_disk_usage = import_mod.shutil.disk_usage
+
+    def free_1100_bytes(path):
+        usage = real_disk_usage(path)
+        return usage._replace(free=1100) if path == srv.vault.image_root else usage
+
+    monkeypatch.setattr(import_mod.shutil, "disk_usage", free_1100_bytes)
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(_STAGING, json={"total_bytes": 1001})
+
+    assert r.status_code == 507, r.text
+    assert _detail_code(r) == "insufficient_storage"
+    assert r.json()["detail"]["free_bytes"] == 1100
+    assert set(srv.staging_sessions) == sessions_before
+    r = client.post(_STAGING, json={"total_bytes": 1000})
+    assert r.status_code == 200, r.text
+    client.delete(f"{_STAGING}/{r.json()['staging_id']}")
+
+
+def test_an_open_reads_free_space_only_when_it_declares_a_size(shared, monkeypatch):
+    srv, client = shared
+    _free_space_unreadable(srv, monkeypatch)
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(_STAGING, json={"total_bytes": 1})
+
+    assert r.status_code == 503, r.text
+    assert "could not check free space" in r.json()["detail"]
+    assert set(srv.staging_sessions) == sessions_before
+    r = client.post(_STAGING, json={"total_files": 1})
+    assert r.status_code == 200, r.text
+    client.delete(f"{_STAGING}/{r.json()['staging_id']}")
+
+
 def test_a_file_past_the_request_body_cap_is_staged(shared):
     """An upload keeps the route's own limit: the server's request body cap is
     for bodies read whole into memory, and this route's limit is far above it."""
