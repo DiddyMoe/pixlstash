@@ -100,6 +100,37 @@ describe("useImportArrivalsStore (#2512)", () => {
     expect(run.counts.unsupported).toBe(1);
   });
 
+  it("names the files an upload gave up on, unless the server had them after all", () => {
+    const store = useImportArrivalsStore();
+    const [a, b, c] = store.begin("r1", [
+      file("a.png"),
+      file("b.png"),
+      file("c.png"),
+    ]);
+    store.markFailed("r1", [b, c]);
+    const run = store.runs[0];
+    expect(run.tiles.map((t) => t.state)).toEqual([
+      "uploading",
+      "failed",
+      "failed",
+    ]);
+    expect(run.counts.failed).toBe(2);
+
+    // b's batch was staged although its reply never came.
+    store.markChecking("r1");
+    store.applyOutcomes("r1", [
+      { key: a, outcome: "new", picture_id: null },
+      { key: b, outcome: "duplicate", picture_id: 4 },
+    ]);
+
+    expect(run.tiles.map((t) => t.state)).toEqual([
+      "new",
+      "duplicate",
+      "failed",
+    ]);
+    expect(run.counts).toMatchObject({ added: 1, duplicate: 1, failed: 1 });
+  });
+
   it("keeps a running import on navigation and lets a receipt go", () => {
     const store = useImportArrivalsStore();
     store.begin("running", [file("a.png")]);

@@ -26,6 +26,8 @@ import {
   openStagingSession,
   stageFiles,
 } from "../../api/pictureImport";
+import { useImportArrivalsStore } from "../../stores/useImportArrivalsStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { extractSupportedImportFilesFromDataTransfer } from "../../utils/media";
 import ImageImporter from "./ImageImporter.vue";
@@ -228,6 +230,12 @@ function onlyRun(store) {
   return rows[0];
 }
 
+/** The names on the import's tiles that say the file did not get in. */
+function failedTileNames() {
+  const [run] = useImportArrivalsStore().runs;
+  return run.tiles.filter((t) => t.state === "failed").map((t) => t.name);
+}
+
 let wrapper = null;
 
 function mountImporter() {
@@ -316,36 +324,79 @@ describe("ImageImporter upload", () => {
     expect(importer.emitted("import-error")).toBeUndefined();
   });
 
-  it("sends a stalled batch again under the same key, then discards the staging", async () => {
-    stageFiles.mockImplementation(stalledUpload);
+  it("sends a stalled batch again under the same key, then commits the batches already staged", async () => {
+    stageFiles
+      .mockImplementationOnce(uploadAnsweringAfter(10))
+      .mockImplementation(stalledUpload);
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     const importer = mountImporter();
-    const store = useTasksStore();
 
-    const run = importer.vm.startImport(pictures(2));
-    // Three 15 s stalls and two waits (1 s, 2 s) end at 48 s; the failed row
-    // stays 8 s after that.
+    const run = importer.vm.startImport(pictures(150));
+    // The first batch of 100 is staged; the second's three 15 s stalls and
+    // two waits (1 s, 2 s) end at 48 s.
     await vi.advanceTimersByTimeAsync(50000);
-
-    expect(stageFiles).toHaveBeenCalledTimes(3);
-    const keys = stageFiles.mock.calls.map(([args]) => args.idempotencyKey);
-    expect(keys[0]).toEqual(expect.any(String));
-    expect(keys[0]).not.toBe("");
-    expect(new Set(keys).size).toBe(1);
-    // Its staged files are discarded, not left for the reaper.
-    expect(cancelStaging).toHaveBeenCalledTimes(1);
-    expect(cancelStaging).toHaveBeenCalledWith(
-      expect.objectContaining({ stagingId: "staging-1" }),
-    );
-    expect(commitStaging).not.toHaveBeenCalled();
     await run;
+
+    expect(stageFiles).toHaveBeenCalledTimes(4);
+    const keys = stageFiles.mock.calls.map(([args]) => args.idempotencyKey);
+    expect(keys[1]).toEqual(expect.any(String));
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(new Set(keys.slice(1)).size).toBe(1);
+    // The 100 the server took are imported, not discarded.
+    expect(cancelStaging).not.toHaveBeenCalled();
+    expect(commitStaging).toHaveBeenCalledTimes(1);
+    expect(importer.emitted("import-error")).toBeUndefined();
+    // The 50 that did not get there are named.
+    expect(failedTileNames()).toEqual(
+      pictures(150)
+        .slice(100)
+        .map((f) => f.name),
+    );
+  });
+
+  it("names every file when the staging session is gone, and discards it", async () => {
+    stageFiles
+      .mockImplementationOnce(uploadAnsweringAfter(10))
+      .mockRejectedValue(httpError(404));
+    const importer = mountImporter();
+
+    const run = importer.vm.startImport(pictures(150));
+    await vi.advanceTimersByTimeAsync(5000);
+    await run;
+
+    expect(stageFiles).toHaveBeenCalledTimes(2);
+    expect(commitStaging).not.toHaveBeenCalled();
+    expect(cancelStaging).toHaveBeenCalledTimes(1);
     expect(importer.emitted("import-error")).toEqual([
-      [{ message: "Upload stalled (no progress)" }],
+      [{ message: "Staging session not found" }],
     ]);
-    expect(onlyRun(store)).toMatchObject({
-      status: "failed",
-      message: "Import failed: Upload stalled (no progress)",
-    });
+    expect(failedTileNames()).toHaveLength(150);
+  });
+
+  it("says why an upload stopped partway, and how many files it did not send", async () => {
+    stageFiles
+      .mockImplementationOnce(uploadAnsweringAfter(10))
+      .mockRejectedValue(
+        refusal(
+          507,
+          "insufficient_storage",
+          "Not enough free disk space to stage these.",
+        ),
+      );
+    const importer = mountImporter();
+
+    const run = importer.vm.startImport(pictures(150));
+    await vi.advanceTimersByTimeAsync(5000);
+    await run;
+
+    expect(commitStaging).toHaveBeenCalledTimes(1);
+    expect(
+      useNoticeStore()
+        .notices.filter((n) => n.key === "import-not-sent")
+        .map((n) => n.text),
+    ).toEqual([
+      "50 of those files were not sent: Not enough free disk space to stage these.",
+    ]);
   });
 
   it("sends a batch again under its own key, and the next batch under a new one", async () => {
@@ -441,6 +492,7 @@ describe("ImageImporter upload", () => {
         status: "failed",
         message: `Import failed: ${message}`,
       });
+      expect(failedTileNames()).toEqual(["fake-0.png", "fake-1.png"]);
     },
   );
 

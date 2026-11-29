@@ -33,7 +33,10 @@ import {
 //     batch whose reply was lost is answered from the first copy instead of
 //     being staged twice. Only what a resend can outlast is sent again (no
 //     reply, a timeout, a 5xx, the server still taking the same batch); a
-//     refusal is final, and the staged files are discarded at once.
+//     refusal is final. A batch that cannot be sent ends the upload: the
+//     batches already staged are committed and every file not sent is marked
+//     failed. Only a session that is gone (404), or holds nothing yet, is
+//     discarded.
 //   Safe transition:  once every byte is staged, commit hands off to a
 //     background PictureImportTask; the guard drops and the tiles turn from
 //     "uploading" to "checking". A commit whose reply is lost is not cancelled:
@@ -584,6 +587,7 @@ async function startImport(files, options = {}) {
 
       let ok = false;
       let lastMessage = null;
+      let sessionGone = false;
 
       for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
         if (cancelImport.value) {
@@ -690,6 +694,7 @@ async function startImport(files, options = {}) {
           } else {
             resend = canResendBatch(err);
             lastMessage = refusalMessage(err, "Upload failed.");
+            sessionGone = err?.response?.status === 404;
             console.warn(
               `[IMPORT] Batch ${batchIndex} failed (attempt ${attempt}${
                 resend ? "" : ", not resent"
@@ -712,8 +717,27 @@ async function startImport(files, options = {}) {
       }
 
       if (!ok) {
-        await failBeforeCommit(lastMessage ?? "Upload failed.");
-        return;
+        // What the server already took is imported, not thrown away. A
+        // session that is gone took nothing that can still be committed.
+        arrivals.markFailed(
+          importRunId,
+          sessionGone ? fileKeys : fileKeys.slice(i),
+        );
+        if (sessionGone || i === 0) {
+          await failBeforeCommit(lastMessage ?? "Upload failed.");
+          return;
+        }
+        logImportTrace("Upload stopped; committing the batches staged", {
+          staged: i,
+          notSent: files.length - i,
+          reason: lastMessage,
+        });
+        const notSent = files.length - i;
+        noticeStore.warning(
+          `${notSent === 1 ? "1 of those files was" : `${notSent} of those files were`} not sent: ${lastMessage}`,
+          { key: "import-not-sent" },
+        );
+        break;
       }
 
       uploadedBytesAccum += batchBytes;

@@ -16,7 +16,8 @@
 //   scrapheaped matched a picture in the Scrapheap, which the import restores
 //               (`pictureId` names it)
 //   unsupported refused by name before upload, or by the server's staging
-//   failed      the server could not read or ingest it
+//   failed      the server could not read or ingest it, or the upload gave up
+//               before the server had it
 
 import { defineStore } from "pinia";
 import { onScopeDispose, reactive } from "vue";
@@ -163,6 +164,22 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
     });
   }
 
+  /**
+   * The upload gave up on these files. A batch can be staged although its
+   * reply never came, so its outcomes may still arrive and take a tile back.
+   */
+  function markFailed(runId, keys) {
+    const run = runById(runId);
+    if (!run) return;
+    const giving = new Set(keys);
+    for (const tile of run.tiles) {
+      if (tile.state !== "uploading" || !giving.has(tile.key)) continue;
+      tile.state = "failed";
+      tile.unsent = true;
+      run.counts.failed += 1;
+    }
+  }
+
   /** Every byte is staged and handed off: what is left is being checked. */
   function markChecking(runId) {
     const run = runById(runId);
@@ -199,6 +216,10 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
       else if (outcome === "scrapheaped") run.counts.scrapheaped += 1;
       else run.counts.failed += 1;
       const tile = byKey.get(key);
+      if (tile?.unsent) {
+        tile.unsent = false;
+        run.counts.failed -= 1;
+      }
       if (!tile || tile.state === "new") continue;
       tile.state = outcome === "failed" ? "failed" : outcome;
       tile.pictureId = pictureId ?? null;
@@ -264,6 +285,7 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
     begin,
     setBytesSent,
     markSkipped,
+    markFailed,
     markChecking,
     setProgress,
     applyOutcomes,
