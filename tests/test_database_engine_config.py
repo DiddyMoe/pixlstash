@@ -20,6 +20,7 @@ from contextlib import closing
 import pytest
 from alembic import command
 from fastapi import HTTPException
+from sqlalchemy.exc import OperationalError
 
 import pixlstash.database as database
 from pixlstash.database import (
@@ -731,6 +732,42 @@ def test_close_with_a_stuck_immediate_read_is_bounded(guarded_db, monkeypatch):
     assert results == ["test-read"]
     assert db._engine is None
     assert guard.closed is True
+
+
+def test_close_interrupts_an_immediate_read_inside_a_statement(vault_db):
+    """close() ends a read still running SQL instead of waiting for it."""
+    running = threading.Event()
+    raw_connections = []
+
+    def endless_read(session):
+        connection = session.connection()
+        raw = connection.connection.dbapi_connection
+        raw_connections.append(raw)
+        raw.set_progress_handler(lambda: running.set() or 0, 1000)
+        try:
+            return connection.exec_driver_sql(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) "
+                "SELECT count(*) FROM n"
+            ).scalar()
+        finally:
+            raw.set_progress_handler(None, 0)
+
+    def read():
+        try:
+            vault_db.run_immediate_read_task(endless_read)
+        except OperationalError as exc:
+            logging.getLogger(__name__).info("The endless read ended: %s", exc)
+
+    reader = _start(read)
+    try:
+        assert running.wait(timeout=5), "the read never started its statement"
+        _start(vault_db.close).join(timeout=15)
+        reader.join(timeout=5)
+        assert not reader.is_alive(), "close() left the read inside its statement"
+    finally:
+        if reader.is_alive():
+            for raw in raw_connections:
+                raw.interrupt()
 
 
 def test_nested_immediate_read_does_not_deadlock_close(guarded_db):

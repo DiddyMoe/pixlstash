@@ -1379,6 +1379,10 @@ class VaultDatabase:
         # exclusive_engine_access / run_immediate_read_task) and against the
         # engine release in close().
         self._engine_rwlock = _EngineRWLock()
+        # The raw SQLite connection of each immediate read in flight, for
+        # close() to interrupt.
+        self._read_connections: set = set()
+        self._read_connections_lock = threading.Lock()
         # Extra per-session listeners from layers above the database (see
         # add_session_hook). Must exist before the worker starts reading it.
         self._session_hooks: tuple = ()
@@ -1475,6 +1479,14 @@ class VaultDatabase:
                 self._state = WriterState.CLOSED
                 writer_running = self._writer_running
                 self._release_pending = True
+
+            # A read still inside a statement ends with "interrupted" rather
+            # than holding shutdown until it finishes. Immediate reads never
+            # write, so this interrupts no write.
+            with self._read_connections_lock:
+                in_flight = tuple(self._read_connections)
+            for connection in in_flight:
+                connection.interrupt()
 
             if writer_running:
                 label, started = self._current_task or ("<between tasks>", None)
@@ -1599,7 +1611,14 @@ class VaultDatabase:
         with self.engine_read_access():
             with Session(self._engine) as session:
                 session.info[TAG_EXCLUSIONS_INFO_KEY] = self.tag_exclusions
-                return func(session, *args, **kwargs)
+                connection = session.connection().connection.dbapi_connection
+                with self._read_connections_lock:
+                    self._read_connections.add(connection)
+                try:
+                    return func(session, *args, **kwargs)
+                finally:
+                    with self._read_connections_lock:
+                        self._read_connections.discard(connection)
 
     @contextmanager
     def exclusive_engine_access(self):

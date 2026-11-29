@@ -17,6 +17,12 @@ from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 
 logger = get_logger(__name__)
 
+# How long a stopping server waits for open requests before it cancels them and
+# closes the vault. Below the 10 s that ``docker stop`` allows before SIGKILL,
+# with room for the vault's own shutdown (about 1 s idle, 3 s while tasks run),
+# so the vault still closes cleanly there.
+GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
 
 def _get_lan_ip() -> str | None:
     """Return the machine's primary LAN IP by probing an outbound UDP route.
@@ -108,6 +114,7 @@ class ListenersMixin:
                 host=loop_host,
                 port=loop_port,
                 log_config=uvicorn_log_config,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
         ]
         banner = [("Window", f"http://{loop_host}:{loop_port}")]
@@ -128,6 +135,7 @@ class ListenersMixin:
                 port=ext_port,
                 log_config=uvicorn_log_config,
                 lifespan="off",
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
             scheme = "http"
             if self._server_config.get("require_ssl", False):

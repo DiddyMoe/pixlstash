@@ -40,7 +40,11 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import (
+    GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    ListenersMixin,
+    _get_lan_ip,
+)
 from pixlstash.maintenance import MaintenanceMixin
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
@@ -1662,6 +1666,7 @@ class Server(
             host=host,
             port=port,
             log_config=uvicorn_log_config,
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
