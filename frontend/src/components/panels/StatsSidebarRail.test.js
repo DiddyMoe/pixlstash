@@ -373,6 +373,21 @@ describe("the view's stats", () => {
       cooc.value = true;
     }
   });
+
+  it("are read only while the rail is open, once for the view it opens on", async () => {
+    const sidebar = useSidebarStore();
+    sidebar.statsOpen = false;
+    mountRail();
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(getPictureStats).not.toHaveBeenCalled();
+    sidebar.statsOpen = true;
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "favourite=1",
+    ]);
+  });
 });
 
 describe("the head's title and the description", () => {
