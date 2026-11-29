@@ -1162,6 +1162,40 @@ def test_a_refused_commit_leaves_the_session_open_and_the_library_free(
     _wait_for_readers(srv, baseline)
 
 
+def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
+    shared, monkeypatch
+):
+    srv, client = shared
+    staging_id = _open_session(client)
+    r = _stage(client, staging_id, [_png_part("moved-in.png", (223, 101, 17))])
+    assert r.status_code == 200, r.text
+    (staged_path,) = _staged_paths(srv, staging_id)
+    staged = os.stat(staged_path)
+    real_disk_usage = import_mod.shutil.disk_usage
+
+    def room_for_one_copy(path):
+        usage = real_disk_usage(path)
+        if path != srv.vault.image_root:
+            return usage
+        return usage._replace(free=staged.st_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_mod.shutil, "disk_usage", room_for_one_copy)
+        r = client.post(f"{_STAGING}/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+
+    (file_path,) = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.file_path).where(
+                Picture.original_file_name == "moved-in.png"
+            )
+        ).all()
+    )
+    published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
+    assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
+
+
 def test_a_commit_racing_shutdown_leaves_the_session_open_and_the_library_free(
     shared, monkeypatch
 ):

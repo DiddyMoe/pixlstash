@@ -1104,16 +1104,18 @@ class ImageUtils:
         reference_folder_id: Optional[int] = None,
         record_source_name: bool = True,
         source_file: Optional[BinaryIO] = None,
+        move_source: bool = False,
     ) -> Picture:
-        """Create a Picture from a file on disk, copying it into the library.
+        """Create a Picture from a file on disk, copying or moving it into the library.
 
         The source is copied in chunks, never read whole into memory, and
-        never moved: it belongs to whoever handed it over (a staging folder, a
-        watch folder, a ComfyUI run's fetch folder), who removes it when they
-        are done. Everything recorded is derived from the copy, so it
-        describes exactly the bytes that are published - except the mtime
-        fallback for ``created_at``, which is read from the source, because
-        the copy's own mtime is now.
+        left where it is unless *move_source* is set: it belongs to whoever
+        handed it over (a watch folder, a ComfyUI run's fetch folder), who
+        removes it when they are done. Everything recorded is derived from the
+        file in the library, so it describes exactly the bytes that are
+        published - except, for a copy, the mtime fallback for
+        ``created_at``, which is read from the source, because the copy's own
+        mtime is now.
 
         Args:
             subfolder: Relative folder under ``image_root_path`` to write into,
@@ -1129,15 +1131,26 @@ class ImageUtils:
                 and the mtime are then read from it, from its start, and
                 ``source_file_path`` only names it, so what the caller checked
                 about the file it opened holds for the bytes published.
+            move_source: Move the file at ``source_file_path`` into the
+                library instead of copying it, for a source nothing reads
+                afterwards, such as a staged import's file: a rename on one
+                volume, a copy and delete across volumes, keeping its mtime
+                either way. The source is gone afterwards even when the import
+                fails.
         """
         if source_file is None:
             if not os.path.exists(source_file_path):
                 raise ValueError(f"Source file path does not exist: {source_file_path}")
 
             def write_part(part_path: str) -> None:
-                shutil.copyfile(source_file_path, part_path)
+                if move_source:
+                    shutil.move(source_file_path, part_path)
+                else:
+                    shutil.copyfile(source_file_path, part_path)
 
-            mtime_source: str | int = source_file_path
+            mtime_source: Optional[str | int] = (
+                None if move_source else source_file_path
+            )
         else:
 
             def write_part(part_path: str) -> None:

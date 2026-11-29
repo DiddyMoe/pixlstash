@@ -656,6 +656,7 @@ class PictureImportTask(BaseTask):
                 source_file_path=file_path,
                 pixel_sha=pixel_sha,
                 subfolder=subfolder,
+                move_source=True,
             )
         except Exception as exc:
             logger.warning(

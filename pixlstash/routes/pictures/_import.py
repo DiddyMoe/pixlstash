@@ -2515,11 +2515,12 @@ def register_routes(router, server):
                     if parsed:
                         sidecar_tags_by_key[sidecar_key] = parsed
 
-            # Guard against committing more than the vault can hold: the
-            # background import copies each staged file into the canonical vault
-            # location before the staging dir is removed, so it briefly needs
-            # room for both. A volume whose free space cannot be read is refused
-            # too: starting an import that may not fit is not a safe default.
+            # Guard against committing more than the vault can hold. The
+            # background import moves each staged file into the library, so the
+            # files take no more room than they do already; the 10% is headroom
+            # for thumbnails and the database. A volume whose free space cannot
+            # be read is refused too: starting an import that may not fit is
+            # not a safe default.
             try:
                 staged_bytes = sum(
                     os.path.getsize(entry["file_path"])
@@ -2540,7 +2541,7 @@ def register_routes(router, server):
                         f"library volume ({exc.strerror or exc})."
                     ),
                 ) from exc
-            if int(staged_bytes * 1.1) > free_bytes:
+            if int(staged_bytes * 0.1) > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(
