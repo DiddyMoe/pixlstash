@@ -413,6 +413,9 @@ function buildQueryParams() {
 // answer and the panel shows its tiles and "Failed to load stats" at once.
 let statsReadSeq = 0;
 
+// Resolves to whether this was still the newest read. The section reads that
+// follow it build the current query, so a superseded read's caller must not
+// start them: the newest read's caller already does.
 async function fetchStats() {
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
@@ -421,15 +424,16 @@ async function fetchStats() {
   error.value = null;
   try {
     const body = await getPictureStats(qs);
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     stats.value = { ...body, regular_tags: prevRegularTags };
   } catch {
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     error.value = "Failed to load stats";
     stats.value = null;
   } finally {
     if (seq === statsReadSeq) loading.value = false;
   }
+  return true;
 }
 
 // Lazy data for heavy sections
@@ -505,7 +509,8 @@ watch(
     confLoaded.value = false;
     picStatsLoaded.value = false;
     picStats.value = null;
-    fetchStats().then(() => {
+    fetchStats().then((current) => {
+      if (!current) return;
       if (coocOpen.value) fetchCooc();
       if (confHistOpen.value) fetchConf();
       if (activeTab.value === "pictures") fetchPicStats();
@@ -540,7 +545,8 @@ onMounted(() => {
 // Read the view's stats again, then every section that is showing: after a
 // tag change, and from the head's refresh button.
 function refreshStats() {
-  fetchStats().then(() => {
+  fetchStats().then((current) => {
+    if (!current) return;
     if (coocOpen.value) fetchCooc();
     if (confHistOpen.value) fetchConf();
     if (activeTab.value === "pictures") fetchPicStats();

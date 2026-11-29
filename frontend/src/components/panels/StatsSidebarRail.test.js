@@ -57,6 +57,7 @@ import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { useWsStore } from "../../stores/useWsStore";
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
@@ -67,6 +68,7 @@ import {
   normalizedSetIds,
 } from "../../utils/viewQueryParams.js";
 import { useSelectionTags } from "../../composables/useSelectionTags";
+import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { sessionContext } from "../../utils/apiClient";
@@ -329,6 +331,47 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+
+  it("read an open section once, for the newest of overlapping reads", async () => {
+    const cooc = useSectionCollapse("cooccurrences", { scope: "rail" });
+    cooc.value = false;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const answers = [];
+      getPictureStats.mockImplementation((qs, extra) =>
+        extra
+          ? Promise.resolve({ top_cooccurrences: [] })
+          : new Promise((resolve) => answers.push(resolve)),
+      );
+      mountRail();
+      await vi.advanceTimersByTimeAsync(0);
+      // A tag change's refresh, then a view change, over the mount's read.
+      useWsStore().wsTagUpdate = { key: 1, pictureIds: [] };
+      await vi.advanceTimersByTimeAsync(2000);
+      useFilterStore().favouriteOnlyFilter = true;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answers).toHaveLength(3);
+      for (const answer of answers) {
+        answer({
+          total: 111,
+          tagged: 109,
+          untagged: 2,
+          total_tags: 1987,
+          avg_tags_per_image: 17.9,
+          top_tags: [],
+        });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      const reads = (pick) =>
+        getPictureStats.mock.calls.filter(pick).map(([qs]) => qs);
+      expect(reads(([, extra]) => extra?.include === "cooc")).toEqual([
+        reads(([, extra]) => !extra).at(-1),
+      ]);
+    } finally {
+      vi.useRealTimers();
+      cooc.value = true;
+    }
   });
 });
 
