@@ -2705,9 +2705,11 @@ into other folders under a reused key are a mismatch. Without the header every
 request stages its files.
 
 **Where each file sat: `relpath`.** An optional `relpath` form field per `file`
-part, in the same order, holds the path the drop gave the file (the entries
-API's `fullPath`, `/holiday/beach/x.png`); a part with no place in a drop (a
-picked file) sends `""`, and a request may leave the field out. The server
+part, in the same order, holds the path the drop or the chosen folder gave
+the file (the entries API's `fullPath`, `/holiday/beach/x.png`, or the folder
+picker's `webkitRelativePath` with a leading `/`); a part with no place in
+either (a file chosen on its own) sends `""`, and a request may leave the field
+out. The server
 keeps only the folder, `holiday/beach`, as a label: leading `/` removed, `//`
 and `./` tidied, a backslash read as part of a name. A caption `.txt` pairs
 with the media of the same basename stem **in the same folder**, so `a/x.txt`

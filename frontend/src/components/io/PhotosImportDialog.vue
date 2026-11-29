@@ -31,6 +31,7 @@ const dialogOpen = computed({
 
 const activeTab = ref("local");
 const localInputRef = ref(null);
+const folderInputRef = ref(null);
 const localFiles = ref([]);
 const dragActive = ref(false);
 
@@ -90,7 +91,7 @@ async function fetchProjects() {
 const dropMessage = computed(() => {
   const count = localFiles.value.length;
   if (!count) {
-    return "Drop files here or select files with the Choose Files button.";
+    return "Drop files or folders here, or use Choose files or Choose folder.";
   }
   return `${count} file${count === 1 ? "" : "s"} ready to import.`;
 });
@@ -112,11 +113,26 @@ function openLocalPicker() {
   }
 }
 
+// The browser walks the chosen folder and every subfolder in it.
+function openFolderPicker() {
+  if (folderInputRef.value) {
+    folderInputRef.value.click();
+  }
+}
+
 function handleLocalChange(event) {
-  const files = getSupportedFiles(event?.target?.files);
+  const picked = event?.target?.files;
+  const files = getSupportedFiles(picked);
   localFiles.value = files;
   if (files.length) {
     triggerLocalImport(files);
+  } else if (picked?.length) {
+    // A folder is chosen whatever it holds; the file picker's filter does
+    // not apply to it.
+    noticeStore.warning(
+      "None of those files are a supported image, video or archive.",
+      { key: "import-unsupported-files" },
+    );
   }
 }
 
@@ -124,6 +140,9 @@ function clearLocalSelection() {
   localFiles.value = [];
   if (localInputRef.value) {
     localInputRef.value.value = "";
+  }
+  if (folderInputRef.value) {
+    folderInputRef.value.value = "";
   }
 }
 
@@ -222,7 +241,8 @@ watch(dialogOpen, (isOpen) => {
         <div class="google-photos-instructions">
           <div class="google-photos-section-title">Local files</div>
           <p class="google-photos-note">
-            Select images, videos, or ZIP archives to import.
+            Select images, videos, or ZIP archives to import, or a folder
+            with everything in its subfolders.
           </p>
           <div
             class="local-import-dropzone"
@@ -246,8 +266,19 @@ watch(dialogOpen, (isOpen) => {
               :accept="IMPORT_FILE_ACCEPT"
               @change="handleLocalChange"
             />
+            <input
+              ref="folderInputRef"
+              class="local-import-input"
+              type="file"
+              webkitdirectory
+              multiple
+              @change="handleLocalChange"
+            />
             <AppButton @click="openLocalPicker">
               Choose files
+            </AppButton>
+            <AppButton @click="openFolderPicker">
+              Choose folder
             </AppButton>
           </div>
         </div>

@@ -372,6 +372,14 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     expect(importRelativePath(fileOf('x.png'))).toBe('')
   })
 
+  it('takes the path from the chosen folder for a file the folder picker gave', () => {
+    const file = Object.defineProperty(fileOf('x.png'), 'webkitRelativePath', {
+      value: 'holiday/beach/x.png',
+    })
+
+    expect(importRelativePath(file)).toBe('/holiday/beach/x.png')
+  })
+
   it('finishes, and reports the folder, when a folder cannot be listed', async () => {
     const onUnreadable = vi.fn()
     const drop = entriesDrop(

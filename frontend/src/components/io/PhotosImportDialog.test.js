@@ -56,7 +56,7 @@ function fileDrop(path) {
   return event;
 }
 
-async function dropOnZone(event) {
+async function mountDialog() {
   const wrapper = mount(Host, {
     attachTo: document.body,
     global: {
@@ -73,6 +73,11 @@ async function dropOnZone(event) {
     },
   });
   await flushPromises();
+  return wrapper;
+}
+
+async function dropOnZone(event) {
+  const wrapper = await mountDialog();
   wrapper.get(".local-import-dropzone").element.dispatchEvent(event);
   // Both handlers await the DataTransfer walk before importing.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -138,5 +143,58 @@ describe("a file dropped on the Import photos drop zone", () => {
       resetShareDragForTests();
       delete window.pixlstashDesktop;
     }
+  });
+});
+
+describe("a folder chosen with Choose folder", () => {
+  // What the folder picker hands over: every file under the folder, each
+  // naming its path from the folder.
+  function pickFolder(wrapper, paths) {
+    const files = paths.map((path) =>
+      Object.defineProperty(
+        new File(["x"], path.split("/").pop()),
+        "webkitRelativePath",
+        { value: path },
+      ),
+    );
+    const input = wrapper.get("input[webkitdirectory]");
+    Object.defineProperty(input.element, "files", { value: files });
+    return input.trigger("change");
+  }
+
+  it("imports what it and its subfolders hold, into the project the dialog names", async () => {
+    const wrapper = await mountDialog();
+    const folderInput = wrapper.get("input[webkitdirectory]").element;
+    const opened = vi.spyOn(folderInput, "click").mockImplementation(() => {});
+    const chooseFolder = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "Choose folder");
+    await chooseFolder.trigger("click");
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    await pickFolder(wrapper, [
+      "holiday/a.png",
+      "holiday/beach/b.jpg",
+      "holiday/notes.docx",
+    ]);
+    await flushPromises();
+
+    expect(
+      localImport.mock.calls.map(([e]) => [
+        e.files.map((f) => f.name),
+        e.projectId,
+      ]),
+    ).toEqual([[["a.png", "b.jpg"], 3]]);
+    expect(unsupportedNotices()).toEqual([]);
+  });
+
+  it("says once that nothing in it can be imported", async () => {
+    const wrapper = await mountDialog();
+
+    await pickFolder(wrapper, ["papers/a.docx", "papers/old/b.pdf"]);
+    await flushPromises();
+
+    expect(localImport).not.toHaveBeenCalled();
+    expect(unsupportedNotices()).toEqual([1]);
   });
 });

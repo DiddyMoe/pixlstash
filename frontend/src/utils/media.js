@@ -188,8 +188,8 @@ const _dropPaths = new WeakMap();
 const _UNREADABLE_EXAMPLES = 5;
 
 /**
- * The path a dropped file had inside the drop, such as `/holiday/x.png`, or
- * `""` for a file that did not come from a folder walk (a file picker, or a
+ * The path a file had inside the drop or the chosen folder, such as
+ * `/holiday/x.png`, or `""` for a file chosen on its own (or dropped in a
  * browser without the entries API). The import sends it with the file so a
  * caption only tags the picture in its own folder.
  *
@@ -197,7 +197,13 @@ const _UNREADABLE_EXAMPLES = 5;
  * @returns {string}
  */
 export function importRelativePath(file) {
-  return (file && _dropPaths.get(file)) || "";
+  if (!file) return "";
+  // A folder picker (`webkitdirectory`) gives the path from the chosen
+  // folder, `holiday/x.png`, without the walk's leading `/`.
+  return (
+    _dropPaths.get(file) ||
+    (file.webkitRelativePath ? `/${file.webkitRelativePath}` : "")
+  );
 }
 
 function _fileDedupKey(file) {
