@@ -1,11 +1,14 @@
 """Tests for the GET /pictures/stats endpoint."""
 
 import gc
+import itertools
 import json
 import os
+import re
 import tempfile
 import threading
 import time
+from collections import Counter
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -402,6 +405,110 @@ def test_stats_include_cooc():
         pair = cooc[0]
         assert set(pair["tags"]) == {"cooc_a", "cooc_b"}
         assert pair["count"] == 1
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _top_pairs_counted_one_by_one(tags_by_picture, keep=lambda a, b: True):
+    """The ten most frequent tag pairs, ties by name: the response's order."""
+    counts = Counter(
+        pair
+        for tags in tags_by_picture.values()
+        for pair in itertools.combinations(sorted(tags), 2)
+        if keep(*pair)
+    )
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [{"tags": list(pair), "count": n} for pair, n in ranked[:10]]
+
+
+def test_top_cooccurrences_match_a_pair_by_pair_count_without_pairing_every_tag():
+    """The top pairs equal a pair-by-pair count, and no read pairs every tag row.
+
+    Pairing every tag row of a library's pictures took about 35 s. s00-s15 are
+    the most frequent tags, each on its own three of the six pictures, so they
+    pair at most twice; a_x and a_y are rarer but their pair ranks first.
+    """
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        pictures = [
+            _upload_picture(client, name)
+            for name in (
+                "Bad1.png",
+                "Bad2.png",
+                "Changed1.png",
+                "Reference1.png",
+                "TaggerTest.png",
+                "TaggerTest2.png",
+            )
+        ]
+        quiesce_background_work(server)
+        tags = {pid: set() for pid in pictures}
+        trios = itertools.combinations(pictures, 3)
+        for n, trio in enumerate(itertools.islice(trios, 16)):
+            for pid in trio:
+                tags[pid].add(f"s{n:02d}")
+        for pid in pictures[:2]:
+            tags[pid] |= {"a_x", "a_y"}
+        # More tags on one picture than a 64-bit integer has bits.
+        tags[pictures[5]] |= {f"m{n:02d}" for n in range(64)}
+
+        def replace(session):
+            session.exec(delete(Tag).where(Tag.picture_id.in_(pictures)))
+            session.add_all(
+                Tag(picture_id=pid, tag=tag) for pid in pictures for tag in tags[pid]
+            )
+            session.commit()
+
+        server.vault.db.run_task(replace)
+
+        engine = server.vault.db._engine
+
+        def read(query=""):
+            """The top pairs of one stats read, and its statements pairing tag rows."""
+            paired = []
+
+            def watch(_conn, _cursor, statement, _params, _context, _many):
+                if re.search(r"\w+\.tag < \w+\.tag", statement):
+                    paired.append(statement)
+
+            clear_stats_cache()
+            event.listen(engine, "before_cursor_execute", watch)
+            try:
+                data = client.get(f"/pictures/stats?include=cooc{query}").json()
+            finally:
+                event.remove(engine, "before_cursor_execute", watch)
+            return data["top_cooccurrences"], paired
+
+        top, paired = read()
+        assert top == _top_pairs_counted_one_by_one(tags)
+        assert paired == []
+
+        # m00's picture alone: every pair counts once, so every tag can rank.
+        top, _ = read("&tag=m00")
+        assert top == _top_pairs_counted_one_by_one({pictures[5]: tags[pictures[5]]})
+
+        def penalise(*names):
+            resp = client.patch(
+                "/users/me/config", json={"smart_score_penalised_tags": list(names)}
+            )
+            assert resp.status_code == 200, resp.text
+
+        penalise("a_y", "s05")
+        for mode, keep in (
+            ("1", lambda a, b: {a, b} & {"a_y", "s05"}),
+            ("both", lambda a, b: {a, b} <= {"a_y", "s05"}),
+        ):
+            top, _ = read(f"&only_penalised={mode}")
+            assert top == _top_pairs_counted_one_by_one(tags, keep), mode
+
+        # Only a_x's two pictures can hold a pair with a_x; m00-m63 are not on them.
+        penalise("a_x")
+        top, paired = read("&only_penalised=1")
+        assert top == _top_pairs_counted_one_by_one(tags, lambda a, b: "a_x" in (a, b))
+        assert paired == []
     finally:
         server.close()
         temp_dir.cleanup()
