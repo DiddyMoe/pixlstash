@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 import uuid
 
 from fastapi import (
@@ -33,6 +34,11 @@ from pixlstash.utils.sql_chunking import chunked
 
 
 logger = get_logger(__name__)
+
+# An export that ended this long ago and was never collected (a ZIP not
+# downloaded, a folder export's status not read, any failed one) is dropped
+# with its files when the next export starts. The app downloads at once.
+_UNCLAIMED_EXPORT_TTL_S = 3600
 
 
 class _PinnedVaultServer:
@@ -189,6 +195,19 @@ def register_routes(router, server):
         except OSError as exc:
             logger.warning("Could not remove completed export %s: %s", private_dir, exc)
 
+    def run_export(task: dict, generate, *args) -> None:
+        try:
+            generate(*args)
+        finally:
+            task["ended_epoch_ms"] = int(time.time() * 1000)
+
+    def discard_unclaimed_exports() -> None:
+        cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)
+        for task_id, task in list(server.export_tasks.items()):
+            ended_ms = task.get("ended_epoch_ms")
+            if ended_ms is not None and ended_ms < cutoff_ms:
+                discard_export(task_id, task)
+
     def start_zip_export(
         request: Request,
         background_tasks: BackgroundTasks,
@@ -200,6 +219,7 @@ def register_routes(router, server):
         *task_request* is where the export reads its selection: the request
         itself, or the body's ids standing in for its query.
         """
+        discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
         server.export_tasks[task_id] = {
@@ -217,6 +237,8 @@ def register_routes(router, server):
         )
 
         background_tasks.add_task(
+            run_export,
+            server.export_tasks[task_id],
             PictureServiceUtils.generate_zip,
             _PinnedVaultServer(server, lease.vault),
             task_request,
@@ -362,6 +384,7 @@ def register_routes(router, server):
                 detail="Destination folder is not empty. Choose or create an empty folder.",
             )
 
+        discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
         server.export_tasks[task_id] = {
@@ -379,6 +402,8 @@ def register_routes(router, server):
 
         background_data = {"destination": resolved_destination, **background_data}
         background_tasks.add_task(
+            run_export,
+            server.export_tasks[task_id],
             PictureServiceUtils.generate_folder_export,
             _PinnedVaultServer(server, lease.vault),
             task_request,
