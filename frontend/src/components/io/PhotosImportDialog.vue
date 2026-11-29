@@ -266,7 +266,8 @@ watch(dialogOpen, (isOpen) => {
           <div class="google-photos-section-title">Local files</div>
           <p class="google-photos-note">
             Select images, videos, or ZIP archives to import, or a folder
-            with everything in its subfolders.
+            with everything in its subfolders. To import several folders at
+            once, drag them here together.
           </p>
           <div
             class="local-import-dropzone"
