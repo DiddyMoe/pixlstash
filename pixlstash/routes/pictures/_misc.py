@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -1219,6 +1220,15 @@ def register_routes(router, server):
             )
         return {"session": session["session"], "app_name": app.name if app else None}
 
+    # A stats read keeps an immediate-read connection busy for nearly all of
+    # its run and moves every id in scope through Python, so past two at once
+    # they slow each other more than they gain; two also leave all but two of
+    # those connections to the reads every screen makes. The rest wait on the
+    # event loop, not in a worker thread, so a queue of them cannot take the
+    # threads every sync route runs on; the semaphore serves the one loop the
+    # app runs on.
+    stats_reads = asyncio.Semaphore(2)
+
     @router.get(
         "/pictures/stats",
         include_in_schema=False,
@@ -1226,7 +1236,11 @@ def register_routes(router, server):
         description="Returns tag statistics for the current view filter, cached for 60 seconds.",
         response_model=PictureStatsResponse,
     )
-    def get_picture_stats(request: Request):
+    async def get_picture_stats(request: Request):
+        async with stats_reads:
+            return await run_in_threadpool(_finish_get_picture_stats, request)
+
+    def _finish_get_picture_stats(request: Request) -> dict:
         cache_key = str(sorted(request.query_params.multi_items()))
 
         # Include scope identity in the cache key to prevent cross-token cache

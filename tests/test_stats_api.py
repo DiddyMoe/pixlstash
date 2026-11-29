@@ -687,6 +687,64 @@ def test_a_stats_read_after_a_clear_does_not_share_one_begun_before(monkeypatch)
         clear_stats_cache()
 
 
+def test_trivial_reads_answer_while_many_stats_reads_are_in_flight(monkeypatch):
+    """Stats reads at once take neither the connections nor the worker threads
+    a trivial read needs."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    release = threading.Event()
+    holding = []
+    count_basics = picture_stats_module._compute_basic_counts
+
+    def held(session, pic_subq, params):
+        holding.append(params)
+        release.wait(120)
+        return count_basics(session, pic_subq, params)
+
+    threads = []
+    answers = []
+    try:
+        _upload_picture(client, "Bad1.png")
+        quiesce_background_work(server)
+        monkeypatch.setattr(picture_stats_module, "_compute_basic_counts", held)
+        # Inside ``with`` every request shares one event loop and its 40 worker
+        # threads, as under uvicorn; outside it each request gets a loop of its own.
+        with client:
+            try:
+                for i in range(45):
+                    threads.append(
+                        threading.Thread(
+                            target=client.get, args=(f"/pictures/stats?_r={i}",)
+                        )
+                    )
+                    threads[-1].start()
+                deadline = time.monotonic() + 10
+                while len(holding) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                # Time for the other reads to queue behind the first two.
+                time.sleep(1)
+
+                probe = threading.Thread(
+                    target=lambda: answers.append(
+                        client.get("/pictures/count").status_code
+                    )
+                )
+                threads.append(probe)
+                probe.start()
+                probe.join(5)
+                assert answers == [200], len(holding)
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(120)
+    finally:
+        release.set()
+        clear_stats_cache()
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_stats_scrapheap_view_reads_deleted_only():
     """``only_deleted=true`` (what the Scrapheap panel sends) counts the heap."""
     temp_dir, client, server = _setup()
