@@ -246,11 +246,14 @@ describe("the rail's head row", () => {
     const wrapper = mountRail();
     await flush();
     let buttons = wrapper.findAll(".inspector-head button");
-    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([true]);
+    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([false, true]);
+    expect(buttons.at(0).classes()).toContain("rail-refresh");
     await select(wrapper, [7, 8, 9]);
     buttons = wrapper.findAll(".inspector-head button");
     expect(buttons.at(-1).classes()).toContain("rail-close");
     expect(buttons.at(-2).classes()).toContain("rail-clear");
+    // The refresh button reads the view's stats, which a selection replaces.
+    expect(wrapper.find(".rail-refresh").exists()).toBe(false);
   });
 
   it("closes the rail, keeps the selection and focuses the grid's toggle", async () => {
@@ -302,6 +305,23 @@ describe("the view's stats", () => {
       avg_tags_per_image: 17.9,
       top_tags: [],
     });
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(tiles(wrapper)).toEqual([
+      "111Pictures",
+      "1,987Tags",
+      "17.9Tags / picture",
+    ]);
+  });
+
+  it("are read again from the head's refresh button after a failed read", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    expect(wrapper.find(".stats-error").text()).toBe("Failed to load stats");
+    await wrapper.find(".rail-refresh").trigger("click");
     await flush();
     expect(wrapper.find(".stats-error").exists()).toBe(false);
     expect(tiles(wrapper)).toEqual([
