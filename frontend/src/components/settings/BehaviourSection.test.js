@@ -462,6 +462,14 @@ describe("the loaded-state poll runs only while the pane can be seen", () => {
     expect(listTaggers).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for its read to answer before it reads again", async () => {
+    const listTaggers = await openPane({ active: true });
+    listTaggers.mockReturnValueOnce(new Promise(() => {}));
+
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listTaggers).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves no poll and no listener behind once unmounted", async () => {
     const listTaggers = await openPane({ active: true });
 

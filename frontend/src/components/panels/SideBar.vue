@@ -1121,7 +1121,13 @@ function _anyFolderNeedsPolling() {
   );
 }
 
+// One read at a time: a server slower than the interval would otherwise be
+// sent one more read on every tick while the first still waits.
+let _folderStatusPollInFlight = false;
+
 async function _pollFolderStatus() {
+  if (_folderStatusPollInFlight) return;
+  _folderStatusPollInFlight = true;
   try {
     const referenceBody = await listReferenceFolders();
     const folders = referenceBody?.folders ?? [];
@@ -1145,6 +1151,8 @@ async function _pollFolderStatus() {
     }
   } catch {
     // Ignore transient errors - just try again next tick.
+  } finally {
+    _folderStatusPollInFlight = false;
   }
 }
 
