@@ -9,7 +9,10 @@ import { useDedupStore } from "../stores/useDedupStore.js";
 import { useProjectStore } from "../stores/useProjectStore.js";
 import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
-import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore";
+import {
+  ALL_PICTURES_ID,
+  SCRAPHEAP_PICTURES_ID,
+} from "../stores/useViewStore";
 import { filterChips } from "../utils/filterChips.js";
 import { notifySessionReset, sessionContext } from "../utils/apiClient";
 import {
@@ -23,6 +26,7 @@ import {
   searchPictures,
   streamPictures,
 } from "../api/pictures";
+import { getCharacterSummary } from "../api/characters";
 
 // Mock the pictures API module so streaming-path tests can control the count
 // and stream responses. The lightbox-defer test below returns before any
@@ -37,6 +41,12 @@ vi.mock("../api/pictures", () => ({
   likenessSearch: vi.fn(),
   searchPictures: vi.fn(),
   listPicturesByIds: vi.fn(),
+}));
+
+// The summary reads behind the grid's counts; the rest of the module is real.
+vi.mock("../api/characters", async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCharacterSummary: vi.fn(),
 }));
 
 // Each harness runs in its own effect scope, as it would inside ImageGrid's
@@ -1509,5 +1519,34 @@ describe("useGridFetch: a re-read's scroll place stays with its view", () => {
     await nextTick();
 
     expect(view.writes).toEqual([800]);
+  });
+});
+
+describe("useGridFetch: the picture counts", () => {
+  beforeEach(() => {
+    getCharacterSummary.mockReset().mockResolvedValue({ image_count: 42 });
+  });
+
+  it("reads the library's summary once when the view's count is the library's", async () => {
+    const { grid } = makeHarness();
+    useSelectionStore().selectedCharacter = ALL_PICTURES_ID;
+
+    await grid.fetchAllPicturesCount();
+
+    expect(getCharacterSummary).toHaveBeenCalledTimes(1);
+    expect(grid.totalAllPicturesCount.value).toBe(42);
+    expect(grid.totalCurrentCategoryCount.value).toBe(42);
+  });
+
+  it("still reads a person's own summary for a person's view", async () => {
+    const { grid } = makeHarness();
+    useSelectionStore().selectedCharacter = "7";
+
+    await grid.fetchAllPicturesCount();
+
+    expect(getCharacterSummary.mock.calls.map(([id]) => id)).toEqual([
+      ALL_PICTURES_ID,
+      "7",
+    ]);
   });
 });
