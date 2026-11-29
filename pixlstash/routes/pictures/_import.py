@@ -109,7 +109,9 @@ FILE_FAILED_REASON = "The file could not be imported; the server log has the det
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
 _STAGING_SESSION_TTL_S = 3600  # evict a session with no activity for this long
-_STAGING_TERMINAL_GRACE_S = 300  # keep a finished session briefly for a last poll
+# Keep a finished session, or a finished one-shot import's task, briefly for a
+# last poll.
+_STAGING_TERMINAL_GRACE_S = 300
 
 # An ``Idempotency-Key`` longer than this is refused; a UUID needs 36.
 _IDEMPOTENCY_KEY_MAX_LEN = 255
@@ -1109,6 +1111,15 @@ def register_routes(router, server):
                     sidecar_tags_by_key[sidecar_key] = parsed_tags
 
         now_ms = int(time.time() * 1000)
+        # A finished task is kept for its client's last status poll, then
+        # dropped here: this route is the only one that adds tasks.
+        for old_id, old_task in list(server.import_tasks.items()):
+            if (
+                old_task.get("status") != "in_progress"
+                and now_ms - int(old_task.get("last_update_epoch_ms") or 0)
+                > _STAGING_TERMINAL_GRACE_S * 1000
+            ):
+                server.import_tasks.pop(old_id, None)
         server.import_tasks[task_id] = {
             "status": "in_progress",
             "stage": "queued",

@@ -1433,6 +1433,39 @@ def test_a_running_one_shot_import_keeps_its_staging_directory(shared):
         shutil.rmtree(running, ignore_errors=True)
 
 
+def test_a_finished_one_shot_import_is_forgotten_after_its_last_poll(shared):
+    """A one-shot import's status stays readable for a while after it ends,
+    then the next import drops it. A running import is kept however old."""
+    srv, client = shared
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("old.png", _png_bytes((31, 32, 33)), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    ended = r.json()["task_id"]
+    assert wait_for_import_task(client, ended)["status"] == "completed"
+    stale_ms = int((time.time() - import_mod._STAGING_TERMINAL_GRACE_S - 60) * 1000)
+    srv.import_tasks[ended]["last_update_epoch_ms"] = stale_ms
+    srv.import_tasks["test-import-running"] = {
+        "status": "in_progress",
+        "last_update_epoch_ms": stale_ms,
+    }
+    srv.import_tasks["test-import-just-ended"] = {
+        "status": "failed",
+        "last_update_epoch_ms": int(time.time() * 1000),
+    }
+    try:
+        _direct_import(client, {"new.png": _png_bytes((34, 35, 36))})
+
+        r = client.get(f"{API}/pictures/import/status", params={"task_id": ended})
+        assert r.status_code == 404, r.text
+        assert "test-import-running" in srv.import_tasks
+        assert "test-import-just-ended" in srv.import_tasks
+    finally:
+        srv.import_tasks.pop("test-import-running", None)
+        srv.import_tasks.pop("test-import-just-ended", None)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="creating a symlink needs privileges on Windows"
 )
