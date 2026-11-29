@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import tempfile
+import threading
 import time
 
 from fastapi.testclient import TestClient
@@ -17,7 +18,7 @@ from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -190,6 +191,46 @@ def test_untagged_breakdown_says_why_and_each_part_filters_the_grid():
             assert data["total"] == 1, state
 
         assert client.get("/pictures", params={"tag_state": "x"}).status_code == 422
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_stats_reads_its_scope_without_building_a_picture_per_row():
+    """The listing behind the stats scope reads ids, not Picture entities.
+
+    The scope can be the whole library, where one ORM entity per row costs
+    seconds. "No character" is listed by its own finder, so it is read too.
+    """
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        quiesce_background_work(server)
+        loaded = []
+
+        def count(target, _context):
+            # The writer can still be landing the import's face rows, which
+            # load their Picture; the stats read runs on the request thread.
+            if threading.current_thread() is not server.vault.db._task_worker:
+                loaded.append(target.id)
+
+        event.listen(Picture, "load", count)
+        try:
+            for params in ({}, {"character_id": "UNASSIGNED"}):
+                clear_stats_cache()
+                resp = client.get("/pictures/stats", params=params)
+                assert resp.status_code == 200, resp.text
+                assert resp.json()["total"] == 2, params
+        finally:
+            event.remove(Picture, "load", count)
+
+        assert loaded == []
+        # The listing's leftover query parameters reach the finder as keywords.
+        resp = client.get("/pictures", params={"ids_only": "true"})
+        assert resp.status_code == 200, resp.text
     finally:
         server.close()
         temp_dir.cleanup()

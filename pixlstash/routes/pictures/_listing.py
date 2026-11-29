@@ -843,6 +843,7 @@ def select_pictures_for_listing(
     query_params.pop(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
+    query_params.pop("ids_only", None)  # passed explicitly, as above
     _only_deleted_raw = query_params.pop("only_deleted", None)
     only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
     set_mode = normalize_set_mode(set_mode_raw)
@@ -1424,6 +1425,7 @@ def select_pictures_for_listing(
             ),
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
         )
         pics = _record_sql_count(pics)
     elif only_deleted:
@@ -1477,6 +1479,7 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
             **query_params,
         )
         pics = _record_sql_count(pics)
@@ -1765,11 +1768,12 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
             **query_params,
         )
         pics = _record_sql_count(pics)
     if return_ids_only:
-        return [pic.id for pic in pics]
+        return pics
     result = serialize_metadata(pics)
     if sort_mech and sort_mech.key == SortMechanism.Keys.TEXT_CONTENT and result:
         for d in result:
