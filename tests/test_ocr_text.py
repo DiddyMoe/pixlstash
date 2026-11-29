@@ -555,6 +555,31 @@ def test_a_failed_batch_is_deferred_before_its_claims_are_released(server, pictu
     assert eligible_at_release == [False]
 
 
+def test_a_deferral_lapses_when_its_picture_id_is_taken_by_an_import(server, pictures):
+    # Picture ids have no AUTOINCREMENT: purging the newest picture gives its
+    # id to the next import, which must not inherit the purged one's deferral.
+    _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
+    finder = MissingOcrFinder(server.vault.db, engine_getter=object)
+    task = SimpleNamespace(params={"picture_ids": [pictures["unread"]]})
+    finder.on_task_complete(task, RuntimeError("reader returned nothing"))
+    assert finder.find_task() is None, "a deferred picture was handed out again"
+
+    def purge_and_import(session: Session):
+        session.exec(delete(Picture).where(Picture.id == pictures["unread"]))
+        session.commit()
+        newcomer = Picture(
+            file_path="/home/me/newcomer.png", text_score=OCR_MIN_TEXT_SCORE
+        )
+        session.add(newcomer)
+        session.commit()
+        return newcomer.id
+
+    assert server.vault.db.run_task(purge_and_import) == pictures["unread"]
+    task = finder.find_task()
+    assert task is not None, "the import inherited the purged picture's deferral"
+    assert task.params["picture_ids"] == [pictures["unread"]]
+
+
 def test_text_match_flags_are_looked_up_only_for_the_ids_given(server, pictures):
     def lookup(session: Session, ids):
         return Picture.ids_matching_text(session, "coffee", ids)

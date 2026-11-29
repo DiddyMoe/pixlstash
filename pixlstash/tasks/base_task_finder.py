@@ -3,7 +3,11 @@ import time
 from abc import ABC, ABCMeta, abstractmethod
 from typing import TYPE_CHECKING, Callable, Collection, Optional
 
+from sqlmodel import select
+
+from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.worker_config import UNKNOWN_PICTURE_PIXELS
 
 if TYPE_CHECKING:
@@ -11,6 +15,17 @@ if TYPE_CHECKING:
     from pixlstash.tasks.task_type import TaskType
 
 logger = get_logger(__name__)
+
+
+def _file_paths(session, picture_ids) -> dict:
+    """Each existing picture's ``file_path``, by id."""
+    return dict(
+        session.exec(
+            select(Picture.id, Picture.file_path).where(
+                in_json(Picture.id, picture_ids)
+            )
+        ).all()
+    )
 
 
 class TaskFinderRegistry(ABCMeta):
@@ -259,7 +274,10 @@ class BaseDeferringFinder(BaseTaskFinder):
     ``_deferred`` itself, in the query alongside the suppressed ids and ahead
     of the ``LIMIT`` (a deferred set only grows, so dropping it from the rows
     afterwards needs a window that grows with it), and the claims are released
-    after the deferral too.
+    after the deferral too. A deferred picture id holds the file it named and
+    lapses once it names another or none: picture ids have no AUTOINCREMENT,
+    so purging the newest pictures hands their ids to the next import, and a
+    restore keeps these finders while ids come to name other pictures.
     """
 
     _IDS_PARAM: str
@@ -270,6 +288,27 @@ class BaseDeferringFinder(BaseTaskFinder):
         super().__init__()
         self._deferred: set = set()
         self._handed_out: set = set()
+        # Picture finders only: the file each deferred picture id named.
+        self._deferred_files: dict = {}
+
+    def _suppressed_picture_ids(self) -> set[int]:
+        """The base's ids, once every deferral whose id changed picture lapses."""
+        deferred = dict(self._deferred_files)
+        if deferred:
+            current = self._db.run_immediate_read_task(_file_paths, list(deferred))
+            for picture_id, file_path in deferred.items():
+                if picture_id not in current or current[picture_id] != file_path:
+                    self._deferred_files.pop(picture_id, None)
+                    self._deferred.discard(picture_id)
+        return super()._suppressed_picture_ids()
+
+    def _defer(self, ids) -> None:
+        """Defer *ids*; a picture finder keeps only pictures still there."""
+        if ids and isinstance(self, SimpleMissingFinder):
+            files = self._db.run_immediate_read_task(_file_paths, list(ids))
+            self._deferred_files.update(files)
+            ids = files
+        self._deferred.update(ids)
 
     def _take(self, fetch: Callable[[int], list], size: int, key=lambda item: item):
         """Up to *size* of ``fetch(limit)`` neither deferred nor out, now out.
@@ -302,11 +341,9 @@ class BaseDeferringFinder(BaseTaskFinder):
                     ids,
                     error,
                 )
-                self._deferred.update(ids)
+                self._defer(ids)
             else:
-                self._deferred.update(
-                    (getattr(task, "result", None) or {}).get("deferred", [])
-                )
+                self._defer((getattr(task, "result", None) or {}).get("deferred", []))
         finally:
             # Released last: the planner may run `find_task` the moment the
             # batch is let go, and one released before its deferral is
