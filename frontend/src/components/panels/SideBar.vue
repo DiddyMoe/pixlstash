@@ -3653,7 +3653,7 @@ watch(
   { immediate: true },
 );
 
-async function fetchSidebarData() {
+async function readSidebarCounts() {
   const requestEpoch = (sidebarCountEpoch += 1);
   // The per-character counts arrive ON the shared people list
   // (`include_counts`), so this pass has to hold that list before it can read
@@ -3663,9 +3663,11 @@ async function fetchSidebarData() {
   // `refreshSidebar` fires `fetchCharacters()` / `fetchProjects()` unawaited a
   // tick earlier, and `useEntityListsStore.refresh` de-duplicates on the kind
   // while a request is in flight, so awaiting here JOINS those reads rather
-  // than issuing a second pair. (Awaiting them after computing the key instead
-  // would be a bug: a cold list landing mid-flight changes the key and every
-  // count write would be discarded as stale.)
+  // than issuing a second pair; a pass owed behind a running one (see
+  // `fetchSidebarData`) starts later and reads both lists again. (Awaiting
+  // them after computing the key instead would be a bug: a cold list landing
+  // mid-flight changes the key and every count write would be discarded as
+  // stale.)
   const [characterRows] = await Promise.all([
     entityLists.refresh("characters"),
     entityLists.refresh("projects"),
@@ -3747,6 +3749,31 @@ async function fetchSidebarData() {
     }
   }
   if (isCurrentRequest()) flashCountsNextFetch.value = false;
+}
+
+// One count pass at a time. A pass reads its counts one after another, so a
+// slow read holds a browser connection for as long as it takes, and passes run
+// side by side would each hold one. A call during a pass owes one pass after
+// it, shared by every call until it starts; its promise is what those callers
+// await, so each still reads counts taken after its own change. Owing a pass
+// supersedes the running one: that pass writes no more counts and does not
+// clear a flash the owed pass was asked for.
+let sidebarCountPass = null;
+let owedSidebarCountPass = null;
+
+function fetchSidebarData() {
+  if (!sidebarCountPass) {
+    sidebarCountPass = readSidebarCounts().finally(() => {
+      sidebarCountPass = null;
+    });
+    return sidebarCountPass;
+  }
+  sidebarCountEpoch += 1;
+  owedSidebarCountPass ??= sidebarCountPass.then(() => {
+    owedSidebarCountPass = null;
+    return fetchSidebarData();
+  });
+  return owedSidebarCountPass;
 }
 
 async function fetchCharacters() {
