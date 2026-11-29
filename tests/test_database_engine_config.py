@@ -27,6 +27,8 @@ from pixlstash.database import (
     SQLITE_BUSY_TIMEOUT_S,
     SQLITE_CACHE_SIZE_KIB,
     SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+    SQLITE_POOL_MAX_OVERFLOW,
+    SQLITE_POOL_SIZE,
     DatabaseUnavailableError,
     VaultDatabase,
     WriterState,
@@ -604,6 +606,40 @@ def test_loop_failure_fails_closed(writer_db, monkeypatch, caplog):
     writer_db.close()
     assert writer_db.writer_status()["state"] == WriterState.CLOSED
     assert writer_db._engine is None
+
+
+def test_a_write_proceeds_while_immediate_reads_fill_the_pool(writer_db):
+    """Slow reads on every pooled connection still leave the writer one."""
+    capacity = SQLITE_POOL_SIZE + SQLITE_POOL_MAX_OVERFLOW
+    entered, release = threading.Semaphore(0), threading.Event()
+
+    def slow_read(session):
+        session.connection().exec_driver_sql("SELECT 1")
+        entered.release()
+        release.wait(timeout=30)
+
+    def write_row(session):
+        _insert(session, "test-written")
+        session.commit()
+
+    readers = [
+        _start(lambda: writer_db.run_immediate_read_task(slow_read))
+        for _ in range(capacity)
+    ]
+    try:
+        for _ in range(capacity - 1):
+            assert entered.acquire(timeout=10), "a read never took its connection"
+        # Time for the last read to take the last connection, if it may.
+        entered.acquire(timeout=1)
+        write = writer_db.submit_task(write_row)
+        wait([write], timeout=5)
+        assert write.done(), "the write waited on a connection the reads held"
+    finally:
+        release.set()
+        for reader in readers:
+            reader.join(timeout=10)
+    write.result()
+    assert _rows(writer_db) == ["test-written"]
 
 
 def test_close_with_running_task_defers_engine_release(tmp_path, monkeypatch):

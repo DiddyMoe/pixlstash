@@ -25,6 +25,7 @@ from sqlalchemy import (
     update as sa_update,
     select as sa_select,
 )
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, Session
@@ -1060,6 +1061,12 @@ SQLITE_CACHE_SIZE_KIB = -16384
 # file and only a pinned burst is truncated.
 SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
 
+# The engine's QueuePool, at SQLAlchemy's defaults. Named because VaultDatabase
+# lets immediate reads hold one connection fewer than their sum, so the writer
+# always finds one free.
+SQLITE_POOL_SIZE = 5
+SQLITE_POOL_MAX_OVERFLOW = 10
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -1138,6 +1145,8 @@ def create_configured_engine(
         sqlite_url(db_path),
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
+        pool_size=SQLITE_POOL_SIZE,
+        max_overflow=SQLITE_POOL_MAX_OVERFLOW,
     )
     if wal and foreign_keys:
         event.listen(engine, "connect", init_database)
@@ -1383,6 +1392,11 @@ class VaultDatabase:
         # close() to interrupt.
         self._read_connections: set = set()
         self._read_connections_lock = threading.Lock()
+        # Immediate reads may hold every pooled connection but one. The writer
+        # is the pool's only other user, so its checkout never waits on reads.
+        self._read_slots = threading.BoundedSemaphore(
+            SQLITE_POOL_SIZE + SQLITE_POOL_MAX_OVERFLOW - 1
+        )
         # Extra per-session listeners from layers above the database (see
         # add_session_hook). Must exist before the worker starts reading it.
         self._session_hooks: tuple = ()
@@ -1609,16 +1623,24 @@ class VaultDatabase:
         ).all())
         """
         with self.engine_read_access():
-            with Session(self._engine) as session:
-                session.info[TAG_EXCLUSIONS_INFO_KEY] = self.tag_exclusions
-                connection = session.connection().connection.dbapi_connection
-                with self._read_connections_lock:
-                    self._read_connections.add(connection)
-                try:
-                    return func(session, *args, **kwargs)
-                finally:
+            timeout = self._engine.pool.timeout()
+            if not self._read_slots.acquire(timeout=timeout):
+                raise PoolTimeoutError(
+                    f"Every immediate-read connection stayed busy for {timeout} s."
+                )
+            try:
+                with Session(self._engine) as session:
+                    session.info[TAG_EXCLUSIONS_INFO_KEY] = self.tag_exclusions
+                    connection = session.connection().connection.dbapi_connection
                     with self._read_connections_lock:
-                        self._read_connections.discard(connection)
+                        self._read_connections.add(connection)
+                    try:
+                        return func(session, *args, **kwargs)
+                    finally:
+                        with self._read_connections_lock:
+                            self._read_connections.discard(connection)
+            finally:
+                self._read_slots.release()
 
     @contextmanager
     def exclusive_engine_access(self):
