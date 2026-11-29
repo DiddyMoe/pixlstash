@@ -1,5 +1,6 @@
 import logging as logging_
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from urllib.parse import unquote_plus
@@ -75,7 +76,7 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
     *log_level* accepts either an int or name understood by logging_._checkLevel.
     """
     root = logging_.getLogger()
-    handlers = [PixlStashColourisedHandler()]
+    handlers = [PixlStashColourisedHandler(sys.stdout)]
     if log_file:
         # Force UTF-8: on Windows FileHandler would otherwise open with the
         # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
@@ -148,7 +149,10 @@ def get_logger(name=None):
     return logging_.getLogger(name)
 
 
-# For Uvicorn log_config usage:
+# For Uvicorn log_config usage. No "root" entry: uvicorn.Config applies this with
+# dictConfig, which would swap the handlers setup_logging gave the root (the log
+# file's among them) for these and reset its level. dictConfig still closes those
+# handlers; a FileHandler in append mode reopens on its next record.
 uvicorn_log_config = {
     "version": 1,
     "disable_existing_loggers": False,
@@ -185,5 +189,4 @@ uvicorn_log_config = {
         "alembic.runtime.plugins": {"level": "WARNING", "propagate": True},
         "alembic.runtime.migration": {"level": "WARNING", "propagate": True},
     },
-    "root": {"handlers": ["default"], "level": "INFO"},
 }
