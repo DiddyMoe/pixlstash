@@ -482,6 +482,37 @@ async def _copy_upload_off_the_loop(
         raise
 
 
+async def _end_upload_off_the_loop(staging_id: str, end_upload) -> None:
+    """Run *end_upload* on a worker thread and wait for it to return, even if
+    the request is cancelled meanwhile; a cancellation that arrives while it
+    runs is raised once it has returned.
+
+    *end_upload* removes an upload's unstaged files and then drops its upload
+    lease, so it has to run whole. It is handed to the thread before the first
+    ``await``: in a cancelled scope every ``await`` raises again, so a helper
+    that awaits first (``run_in_threadpool``) could skip it and leave the
+    lease held.
+    """
+    future = asyncio.get_running_loop().run_in_executor(
+        None, contextvars.copy_context().run, end_upload
+    )
+    cancelled: Optional[asyncio.CancelledError] = None
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError as exc:
+            if cancelled is None:
+                logger.info(
+                    "Staging %s: an upload was cancelled while removing its "
+                    "files; waiting for the removal before the cancel goes on",
+                    staging_id,
+                )
+            cancelled = exc
+    future.result()
+    if cancelled is not None:
+        raise cancelled
+
+
 def _copy_upload_part(upload: UploadFile, dest_path: str, stop: threading.Event) -> int:
     """Copy an uploaded part into *dest_path* a chunk at a time; return the
     bytes written.
@@ -2159,6 +2190,38 @@ def register_routes(router, server):
                         added += 1
                 return added
 
+        def _end_upload() -> None:
+            """Remove this batch's files if it was not staged, drop the upload
+            lease, and remove a cancelled session's files if this was its last
+            upload. Blocking file I/O, one unlink per file: call it through
+            ``_end_upload_off_the_loop``."""
+            if not published:
+                _remove_batch_files(staging_id, written_paths)
+            with session["lock"]:
+                if (
+                    not published
+                    and record is not None
+                    and session["batches"].get(batch_key) is record
+                ):
+                    # A refused attempt is not remembered: it left nothing
+                    # staged, so the client may simply send it again.
+                    del session["batches"][batch_key]
+                session["inflight"] -= 1
+                finish_cancel = (
+                    session["cleanup_pending"]
+                    and session["inflight"] == 0
+                    and not session["removing"]
+                )
+                if finish_cancel:
+                    session["cleanup_pending"] = False
+                    session["removing"] = True
+            if finish_cancel and _remove_session_dir(server, staging_id, session):
+                logger.info(
+                    "Staging %s: removed the cancelled session's files after its "
+                    "last upload ended",
+                    staging_id,
+                )
+
         try:
             for upload_index, upload in enumerate(file):
                 current_key = keys[upload_index] if upload_index < len(keys) else None
@@ -2310,32 +2373,7 @@ def register_routes(router, server):
                 session["last_update_epoch_ms"] = int(time.time() * 1000)
                 published = True
         finally:
-            if not published:
-                _remove_batch_files(staging_id, written_paths)
-            with session["lock"]:
-                if (
-                    not published
-                    and record is not None
-                    and session["batches"].get(batch_key) is record
-                ):
-                    # A refused attempt is not remembered: it left nothing
-                    # staged, so the client may simply send it again.
-                    del session["batches"][batch_key]
-                session["inflight"] -= 1
-                finish_cancel = (
-                    session["cleanup_pending"]
-                    and session["inflight"] == 0
-                    and not session["removing"]
-                )
-                if finish_cancel:
-                    session["cleanup_pending"] = False
-                    session["removing"] = True
-            if finish_cancel and _remove_session_dir(server, staging_id, session):
-                logger.info(
-                    "Staging %s: removed the cancelled session's files after its "
-                    "last upload ended",
-                    staging_id,
-                )
+            await _end_upload_off_the_loop(staging_id, _end_upload)
 
         logger.debug(
             "Staging %s: received %d, skipped %d, total staged %d, sidecars %d",

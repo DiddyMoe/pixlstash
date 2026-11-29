@@ -965,11 +965,13 @@ def test_a_retry_while_its_batch_is_still_uploading_is_told_to_wait(
 
 
 def test_a_cancel_during_an_upload_leaves_the_files_to_that_upload(shared, monkeypatch):
-    """The upload still writing owns the directory; the last one out removes it."""
+    """The upload still writing owns the directory; the last one out removes it,
+    on a worker thread."""
     srv, client = shared
     staging_id = _open_session(client)
     staging_dir = _staging_dir(srv, staging_id)
     gate = _park_uploads_between_files(monkeypatch)
+    removals = _record_removals_in(monkeypatch, staging_dir)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         upload = pool.submit(
@@ -991,6 +993,7 @@ def test_a_cancel_during_an_upload_leaves_the_files_to_that_upload(shared, monke
     assert r.status_code == 409, r.text
     assert _detail_code(r) == "staging_closed"
     assert r.json()["detail"]["stage"] == "cancelled"
+    assert removals == [("remove", False), ("rmtree", False)]
     assert not os.path.lexists(staging_dir)
     assert staging_id not in srv.staging_sessions
 
@@ -1505,6 +1508,27 @@ def _record_writes_into(patch, directory) -> list:
 
     patch.setattr(import_mod, "open", recording_open, raising=False)
     return on_loop
+
+
+def _record_removals_in(patch, directory) -> list:
+    """For each file removed from *directory*, and for *directory* itself,
+    note how it was removed and whether that ran on the event loop."""
+    removals = []
+    real_remove, real_rmtree = os.remove, shutil.rmtree
+
+    def recording_remove(path, *args, **kwargs):
+        if os.path.dirname(os.fspath(path)) == directory:
+            removals.append(("remove", _on_event_loop()))
+        return real_remove(path, *args, **kwargs)
+
+    def recording_rmtree(path, *args, **kwargs):
+        if os.fspath(path) == directory:
+            removals.append(("rmtree", _on_event_loop()))
+        return real_rmtree(path, *args, **kwargs)
+
+    patch.setattr(import_mod.os, "remove", recording_remove)
+    patch.setattr(import_mod.shutil, "rmtree", recording_rmtree)
+    return removals
 
 
 class _ReadRecorder:
