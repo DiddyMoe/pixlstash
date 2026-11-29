@@ -57,6 +57,7 @@ export function useGridScoring({
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  viewParamsForIds,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -502,6 +503,7 @@ export function useGridScoring({
     try {
       const rows = await listPicturesByIds(toFetch, {
         fields: "grid",
+        params: viewParamsForIds(),
       });
       fetched = Array.isArray(rows) ? rows : [];
     } catch (e) {

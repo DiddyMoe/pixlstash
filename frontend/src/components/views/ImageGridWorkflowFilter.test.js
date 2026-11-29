@@ -161,3 +161,21 @@ describe("the workflow chip and the grid's filter watcher", () => {
     wrapper.unmount();
   });
 });
+
+describe("a picture the realtime path inserts", () => {
+  it("is read with the view's filters, so a picture the view would not list stays out", async () => {
+    const wrapper = mountGrid();
+    useFilterStore().workflowFilter = [{ id: KEY, name: "Cinematic portrait" }];
+    await settle(wrapper);
+    apiGet.mockClear();
+
+    await wrapper.vm.insertGridImagesById([300]);
+
+    const reads = apiGet.mock.calls
+      .map(([url]) => String(url ?? ""))
+      .filter((url) => url.includes("id=300"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toContain(`workflow=${KEY}`);
+    wrapper.unmount();
+  });
+});

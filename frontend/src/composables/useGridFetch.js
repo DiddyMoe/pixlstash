@@ -29,6 +29,7 @@ import {
   appendViewFilterParams,
   appendViewSelectionParams,
   unassignedFilterOn,
+  viewQueryParams,
 } from "../utils/viewQueryParams.js";
 import { debounce } from "../utils/utils";
 import {
@@ -291,6 +292,12 @@ export function useGridFetch(
       importSourceFolder: importSourceFolderFilter.value,
       inboxPeriod: inboxPeriod.value,
     };
+  }
+
+  // The view's scope and filters, for a read of named ids that must return
+  // only the ones this grid lists.
+  function viewParamsForIds() {
+    return viewQueryParams(gridView());
   }
 
   function buildPictureIdsQueryParams() {
@@ -1774,6 +1781,7 @@ export function useGridFetch(
     smartScoreLoadingVisible,
     buildGridFetchKey,
     buildPictureIdsQueryParams,
+    viewParamsForIds,
     buildFilterCountBaseQuery,
     buildLikenessGroupQueryParams,
     fetchAllGridImages,

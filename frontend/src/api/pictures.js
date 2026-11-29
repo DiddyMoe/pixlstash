@@ -1118,14 +1118,16 @@ export async function clearGuestScoreSession() {
  * @param {Object} [options]
  * @param {string} [options.fields] - projection, e.g. `"grid"`; omitted for
  *   the full record.
+ * @param {URLSearchParams} [options.params] - a view's scope and filters; the
+ *   server returns only the ids that view lists. Not modified.
  * @param {AbortSignal} [options.signal]
  * @returns {Promise<Array<Object>>} the pictures (the response body).
  */
-export async function listPicturesByIds(ids, { fields, signal } = {}) {
-  const params = new URLSearchParams();
-  ids.forEach((id) => params.append("id", String(id)));
-  if (fields) params.append("fields", fields);
-  return unwrap(getCancellable(`/pictures?${params.toString()}`, signal));
+export async function listPicturesByIds(ids, { fields, params, signal } = {}) {
+  const query = new URLSearchParams(params);
+  ids.forEach((id) => query.append("id", String(id)));
+  if (fields) query.append("fields", fields);
+  return unwrap(getCancellable(`/pictures?${query.toString()}`, signal));
 }
 
 /**

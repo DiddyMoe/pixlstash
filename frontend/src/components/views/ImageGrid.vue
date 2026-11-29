@@ -6968,6 +6968,7 @@ const {
   smartScoreLoadingVisible,
   buildGridFetchKey,
   buildPictureIdsQueryParams,
+  viewParamsForIds,
   buildFilterCountBaseQuery,
   fetchAllGridImages,
   fetchAllPicturesCount,
@@ -7291,6 +7292,7 @@ const {
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  viewParamsForIds,
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there
