@@ -89,6 +89,11 @@ const unsupportedNotices = () =>
     .notices.filter((n) => n.key === "import-unsupported-files")
     .map((n) => n.count);
 
+const unsupportedNoticeTexts = () =>
+  useNoticeStore()
+    .notices.filter((n) => n.key === "import-unsupported-files")
+    .map((n) => n.text);
+
 beforeEach(() => {
   setActivePinia(createPinia());
   startLocalImport.mockReset();
@@ -110,6 +115,57 @@ describe("a file dropped on the Import photos drop zone", () => {
 
     expect(localImport).not.toHaveBeenCalled();
     expect(unsupportedNotices()).toEqual([1]);
+  });
+
+  it("says how many files in a dropped folder it left out", async () => {
+    const holds = (path) => {
+      const name = path.split("/").pop();
+      const file = new File(["x"], name);
+      return {
+        isFile: true,
+        isDirectory: false,
+        name,
+        fullPath: path,
+        file: (ok) => ok(file),
+      };
+    };
+    const folder = (path, children) => ({
+      isFile: false,
+      isDirectory: true,
+      name: path.split("/").pop(),
+      fullPath: path,
+      createReader: () => {
+        let listed = false;
+        return {
+          readEntries: (ok) => {
+            const batch = listed ? [] : children;
+            listed = true;
+            ok(batch);
+          },
+        };
+      },
+    });
+    const holiday = folder("/holiday", [
+      holds("/holiday/a.png"),
+      holds("/holiday/notes.docx"),
+      folder("/holiday/beach", [holds("/holiday/beach/b.jpg")]),
+    ]);
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    event.dataTransfer = {
+      types: ["Files"],
+      // A browser lists a dropped folder here as one file named after it.
+      files: [new File([""], "holiday")],
+      items: [{ kind: "file", webkitGetAsEntry: () => holiday }],
+      getData: () => "",
+    };
+    await dropOnZone(event);
+
+    expect(localImport.mock.calls.map(([e]) => e.files.map((f) => f.name))).toEqual([
+      ["a.png", "b.jpg"],
+    ]);
+    expect(unsupportedNoticeTexts()).toEqual([
+      "1 of those files is not a supported image, video or archive, and was skipped.",
+    ]);
   });
 
   it("says nothing when it carries no files", async () => {
@@ -176,6 +232,7 @@ describe("a folder chosen with Choose folder", () => {
       "holiday/a.png",
       "holiday/beach/b.jpg",
       "holiday/notes.docx",
+      "holiday/beach/map.pdf",
     ]);
     await flushPromises();
 
@@ -185,7 +242,9 @@ describe("a folder chosen with Choose folder", () => {
         e.projectId,
       ]),
     ).toEqual([[["a.png", "b.jpg"], 3]]);
-    expect(unsupportedNotices()).toEqual([]);
+    expect(unsupportedNoticeTexts()).toEqual([
+      "2 of those files are not a supported image, video or archive, and were skipped.",
+    ]);
   });
 
   it("says once that nothing in it can be imported", async () => {
