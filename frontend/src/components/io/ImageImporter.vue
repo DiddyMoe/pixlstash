@@ -592,10 +592,13 @@ async function startImport(files, options = {}) {
         const controller = new AbortController();
         currentImportController.value = controller;
         let firstProgressLogged = false;
-        let lastProgressAt = Date.now();
+        // Unset until the first byte goes out: until then the request may be
+        // queued for one of the browser's six connections to this host, held
+        // by slow reads, and the batch timeout bounds that wait.
+        let lastProgressAt = null;
         let noProgressAbortFired = false;
         const noProgressTimer = setInterval(() => {
-          if (cancelImport.value) return;
+          if (cancelImport.value || lastProgressAt === null) return;
           const elapsed = Date.now() - lastProgressAt;
           if (elapsed < NO_PROGRESS_ABORT_MS) return;
           noProgressAbortFired = true;

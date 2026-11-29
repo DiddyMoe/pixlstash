@@ -85,13 +85,36 @@ function uploadAnsweringAfter(ms) {
     });
 }
 
-/** A dead connection: no byte goes out and no answer comes back. */
-function stalledUpload({ signal }) {
+/** A dead connection: the first byte goes out, then nothing more, no answer. */
+function stalledUpload({ files, signal, onUploadProgress }) {
   return new Promise((_resolve, reject) => {
+    onUploadProgress?.({ loaded: 1, total: files.length });
     signal?.addEventListener("abort", () => reject(abortError()), {
       once: true,
     });
   });
+}
+
+/**
+ * Queued `ms` for a connection, sending nothing (the browser's six to the
+ * host are taken), then sends every byte at once and answers.
+ */
+function uploadQueuedFor(ms) {
+  return (args) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => uploadAnsweringAfter(10)(args).then(resolve, reject),
+        ms,
+      );
+      args.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(abortError());
+        },
+        { once: true },
+      );
+    });
 }
 
 function serverStatus(overrides = {}) {
@@ -229,6 +252,21 @@ describe("ImageImporter upload", () => {
       importedCount: 2,
       phase: "done",
     });
+  });
+
+  it("commits a batch that waited for a connection before sending a byte", async () => {
+    stageFiles.mockImplementation(uploadQueuedFor(20000));
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const importer = mountImporter();
+
+    const run = importer.vm.startImport(pictures(2));
+    await vi.advanceTimersByTimeAsync(25000);
+
+    // Waiting for a connection is not a stall: the batch goes once.
+    expect(stageFiles).toHaveBeenCalledTimes(1);
+    expect(commitStaging).toHaveBeenCalledTimes(1);
+    await run;
+    expect(importer.emitted("import-error")).toBeUndefined();
   });
 
   it("sends a stalled batch again under the same key, then discards the staging", async () => {
