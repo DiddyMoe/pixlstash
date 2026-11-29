@@ -388,6 +388,56 @@ describe("the view's stats", () => {
       "favourite=1",
     ]);
   });
+
+  it("refresh one at a time through a tagging run, owing at most one more", async () => {
+    const cooc = useSectionCollapse("cooccurrences", { scope: "rail" });
+    cooc.value = false;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = [];
+      getPictureStats.mockImplementation(
+        (qs, extra) => new Promise((resolve) => pending.push({ extra, resolve })),
+      );
+      const answerAll = async () => {
+        for (const { extra, resolve } of pending.splice(0)) {
+          resolve(
+            extra
+              ? { top_cooccurrences: [] }
+              : {
+                  total: 111,
+                  tagged: 109,
+                  untagged: 2,
+                  total_tags: 1987,
+                  avg_tags_per_image: 17.9,
+                  top_tags: [],
+                },
+          );
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      mountRail();
+      await vi.advanceTimersByTimeAsync(0);
+      await answerAll(); // the mount's read
+      await answerAll(); // its co-occurrence read
+      getPictureStats.mockClear();
+      // A tagging run's batches land 2 s or more apart, past the debounce.
+      for (let key = 1; key <= 3; key += 1) {
+        useWsStore().wsTagUpdate = { key, pictureIds: [] };
+        await vi.advanceTimersByTimeAsync(2200);
+      }
+      expect(getPictureStats).toHaveBeenCalledTimes(1);
+      await answerAll(); // the refresh's read; its co-occurrence read starts
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+      await answerAll(); // the refresh settles; the one owed starts
+      expect(getPictureStats).toHaveBeenCalledTimes(3);
+      await answerAll();
+      await answerAll();
+      expect(getPictureStats).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      cooc.value = true;
+    }
+  });
 });
 
 describe("the head's title and the description", () => {

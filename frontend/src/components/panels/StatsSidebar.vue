@@ -546,23 +546,41 @@ onMounted(() => {
 });
 
 // Read the view's stats again, then every section that is showing: after a
-// tag change, and from the head's refresh button.
+// tag change, and from the head's refresh button. One pass at a time, and a
+// call during one owes a single pass after it: a tagging run's tag changes
+// come further apart than the debounce below, and a pass can take far longer.
+let refreshing = null;
+let refreshOwed = false;
 function refreshStats() {
-  fetchStats().then((current) => {
-    if (!current) return;
-    if (coocOpen.value) fetchCooc();
-    if (confHistOpen.value) fetchConf();
-    if (activeTab.value === "pictures") fetchPicStats();
-    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-      fetchStatsPenalised();
-    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
-  });
+  if (refreshing) {
+    refreshOwed = true;
+    return;
+  }
+  refreshing = fetchStats()
+    .then((current) => {
+      if (!current) return;
+      const reads = [];
+      if (coocOpen.value) reads.push(fetchCooc());
+      if (confHistOpen.value) reads.push(fetchConf());
+      if (activeTab.value === "pictures") reads.push(fetchPicStats());
+      if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
+        reads.push(fetchStatsPenalised());
+      if (penalisedOnlyCooc.value === 2) reads.push(fetchStatsPenalisedBoth());
+      return Promise.all(reads);
+    })
+    .finally(() => {
+      refreshing = null;
+      if (refreshOwed) {
+        refreshOwed = false;
+        refreshStats();
+      }
+    });
 }
 
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
-// Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
-// /pictures/stats on every task completion while the sidebar is closed.
+// Debounce rapid tag-change bursts so we don't hit /pictures/stats on every
+// one; refreshStats bounds a tagging run's slower stream.
 let _wsTagUpdateTimer = null;
 watch(
   () => wsStore.wsTagUpdate,
