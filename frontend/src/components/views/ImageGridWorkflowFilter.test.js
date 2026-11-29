@@ -18,6 +18,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useSearchStore } from "../../stores/useSearchStore.js";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
   dedupStoreMock: { scan: { status: "idle" } },
@@ -176,6 +177,29 @@ describe("a picture the realtime path inserts", () => {
       .filter((url) => url.includes("id=300"));
     expect(reads).toHaveLength(1);
     expect(reads[0]).toContain(`workflow=${KEY}`);
+    wrapper.unmount();
+  });
+
+  it("is not slotted into a text search's results: the search runs again", async () => {
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    apiGet.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      await wrapper.vm.insertGridImagesById([300]);
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    const urls = apiGet.mock.calls.map(([url]) => String(url ?? ""));
+    expect(urls.some((url) => url.includes("id=300"))).toBe(false);
+    expect(
+      urls.some((url) => url.startsWith("/pictures/search?query=beach")),
+    ).toBe(true);
     wrapper.unmount();
   });
 });

@@ -7293,6 +7293,7 @@ const {
   updateVisibleThumbnails,
   removeImagesById,
   viewParamsForIds,
+  searchResultsActive,
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there
@@ -9011,6 +9012,7 @@ defineExpose({
   repositionImageBySmartScore,
   refreshSmartScoreForImage,
   isImagesLoading: () => imagesLoading.value,
+  isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
   markLightboxDeferredRefresh,
   hasPendingGridImages,
