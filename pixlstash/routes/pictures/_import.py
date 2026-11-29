@@ -557,7 +557,8 @@ def _file_failure_reason(exc: BaseException) -> str:
 
 
 def _staging_file_limit(staged: int) -> HTTPException:
-    """The 413 for a batch that would take the session past its file cap.
+    """The 413 for a batch that would take the session past its file cap, or
+    for an open that declares more files than the cap (*staged* 0).
 
     The whole batch is refused: none of its files is staged, and the ones
     already in the session stay as they are.
@@ -641,7 +642,9 @@ class StagingOpenRequest(BaseModel):
     extraction runs). Independent of ``set_id``."""
 
     total_files: Optional[int] = None
-    """Client-declared file count (a hint for the progress UI / safe threshold);
+    """Client-declared count of the media files and archives it will stream,
+    caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
+    refused (413); otherwise a hint for the progress UI / safe threshold, and
     the actual import uses whatever was streamed before commit."""
 
 
@@ -1873,6 +1876,8 @@ def register_routes(router, server):
         project_created_at = _validate_association_targets(
             payload.set_id, payload.character_id, payload.project_id
         )
+        if (payload.total_files or 0) > _STAGING_MAX_FILES:
+            raise _staging_file_limit(0)
 
         staging_id = str(uuid.uuid4())
         staging_dir = os.path.join(_staging_base_dir(), staging_id)

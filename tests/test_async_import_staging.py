@@ -1247,6 +1247,24 @@ def test_the_file_cap_counts_batches_uploaded_at_the_same_time(shared, monkeypat
     assert _files_on_disk(staging_dir) == set(_staged_paths(srv, staging_id))
 
 
+def test_an_open_declaring_more_files_than_the_cap_is_refused(shared, monkeypatch):
+    """The refusal comes before any file is sent, and opens nothing."""
+    srv, client = shared
+    monkeypatch.setattr(import_mod, "_STAGING_MAX_FILES", 3)
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(_STAGING, json={"total_files": 4})
+
+    assert r.status_code == 413, r.text
+    assert _detail_code(r) == "staging_file_limit"
+    assert r.json()["detail"]["limit"] == 3
+    assert r.json()["detail"]["staged"] == 0
+    assert set(srv.staging_sessions) == sessions_before
+    r = client.post(_STAGING, json={"total_files": 3})
+    assert r.status_code == 200, r.text
+    client.delete(f"{_STAGING}/{r.json()['staging_id']}")
+
+
 def test_a_file_past_the_request_body_cap_is_staged(shared):
     """An upload keeps the route's own limit: the server's request body cap is
     for bodies read whole into memory, and this route's limit is far above it."""

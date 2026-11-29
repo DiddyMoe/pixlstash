@@ -2693,6 +2693,13 @@ below that concerns ownership is a `409` whose `detail` is an object
 already running instead of reporting a failure. Other refusals keep the string
 `detail` of §13 unless the table shows an object.
 
+**Opening: `POST /pictures/import/staging`** takes the drop target
+(`project_id`, `set_id`, `character_id`) and `total_files`, the number of media
+files and archives the client will send, captions not counted. A `total_files`
+over 50,000 is refused before any session exists: 413
+`{code: "staging_file_limit", message, limit, staged: 0}`. A zip counts as one
+file there; its members count against the cap as they are staged.
+
 **Uploading a batch: `POST /pictures/import/staging/{id}/files`.** An optional
 `Idempotency-Key` request header (IETF httpapi draft *The Idempotency-Key HTTP
 Header Field*) names the batch: a Structured Field string, normally quoted
