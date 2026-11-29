@@ -54,10 +54,10 @@ function refusal(status, code, message, extra = {}) {
     response: { status, data: { detail: { code, message, ...extra } } },
   });
 }
-function httpError(status) {
+function httpError(status, detail = "Staging session not found") {
   return Object.assign(new Error(`Request failed with status code ${status}`), {
     isAxiosError: true,
-    response: { status, data: { detail: "Staging session not found" } },
+    response: { status, data: { detail } },
   });
 }
 
@@ -515,6 +515,55 @@ describe("ImageImporter upload", () => {
       expect.objectContaining({ totalFiles: 3 }),
     );
   });
+
+  it("declares the import's size when it opens the session", async () => {
+    const importer = mountImporter();
+
+    const run = importer.vm.startImport([
+      new File(["x".repeat(1000)], "fake-0.png", { type: "image/png" }),
+      new File(["x".repeat(500)], "fake-1.png", { type: "image/png" }),
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    await run;
+
+    expect(openStagingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ totalBytes: 1500 }),
+    );
+  });
+
+  it.each([
+    [413, "staging_file_limit", "Over the 50,000-file cap.", { limit: 50000 }],
+    [507, "insufficient_storage", "Not enough disk space.", { free_bytes: 0 }],
+    [503, null, "Cannot import: could not check free space."],
+  ])(
+    "says why the server refused to open the import (%i), and sends nothing",
+    async (status, code, message, extra) => {
+      openStagingSession.mockRejectedValue(
+        code
+          ? refusal(status, code, message, extra)
+          : httpError(status, message),
+      );
+      const importer = mountImporter();
+      const store = useTasksStore();
+
+      const run = importer.vm.startImport(pictures(2));
+      await vi.advanceTimersByTimeAsync(5000);
+      await run;
+
+      expect(stageFiles).not.toHaveBeenCalled();
+      expect(cancelStaging).not.toHaveBeenCalled();
+      expect(commitStaging).not.toHaveBeenCalled();
+      expect(importer.emitted("import-error")).toEqual([[{ message }]]);
+      expect(onlyRun(store)).toMatchObject({
+        status: "failed",
+        message: `Import failed: ${message}`,
+      });
+      expect(useImportArrivalsStore().runs[0]).toMatchObject({
+        stage: "error",
+        error: message,
+      });
+    },
+  );
 
   it("follows the import when the session turns out to be committed already", async () => {
     stageFiles.mockRejectedValue(

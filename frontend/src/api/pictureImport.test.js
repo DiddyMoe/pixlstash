@@ -12,6 +12,7 @@ import {
   commitStaging,
   fetchStagingStatus,
   IMPORT_ENDPOINTS,
+  openStagingSession,
   stageFiles,
 } from "./pictureImport";
 
@@ -96,6 +97,21 @@ describe("api/pictureImport: where each file sat in the drop", () => {
     });
     const form = apiClient.post.mock.calls[0][1];
     expect(form.getAll("relpath")).toEqual(["", ""]);
+  });
+});
+
+describe("api/pictureImport: opening a session", () => {
+  it("declares how many files and how many bytes the import will send", async () => {
+    apiClient.post.mockResolvedValue({ data: { staging_id: "s1" } });
+    await openStagingSession({
+      backendUrl: "/be",
+      totalFiles: 2,
+      totalBytes: 3000,
+    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      IMPORT_ENDPOINTS.openStaging("/be"),
+      expect.objectContaining({ total_files: 2, total_bytes: 3000 }),
+    );
   });
 });
 

@@ -44,7 +44,9 @@ import { apiClient } from "../utils/apiClient";
  *
  * ENDPOINTS (final, all under /api/v1, mutating routes OWNER_ONLY):
  *   POST   {backendUrl}/pictures/import/staging                   → { staging_id, safe_threshold }
- *                                                                   413 staging_file_limit over the file cap
+ *                                                                   413 staging_file_limit over the file cap,
+ *                                                                   507 insufficient_storage for `total_bytes`,
+ *                                                                   503 free space unreadable
  *   POST   {backendUrl}/pictures/import/staging/{id}/files         multipart `file` (repeatable), with an
  *                                                                 optional `key` and `relpath` per file, in
  *                                                                 the same order (400 invalid_relpath for a
@@ -124,6 +126,8 @@ export const IMPORT_ENDPOINTS = {
  * @param {number} [args.totalFiles]        Pictures and archives the import will send, captions
  *                                          left out; the server refuses the open (413) above
  *                                          its file cap.
+ * @param {number} [args.totalBytes]        Bytes the import will send; the server refuses the
+ *                                          open (507) when the library volume lacks the room.
  * @returns {Promise<StagingSession>}
  */
 export async function openStagingSession({
@@ -132,12 +136,14 @@ export async function openStagingSession({
   setId = null,
   characterId = null,
   totalFiles,
+  totalBytes,
 }) {
   const res = await apiClient.post(IMPORT_ENDPOINTS.openStaging(backendUrl), {
     project_id: projectId ?? null,
     set_id: setId ?? null,
     character_id: characterId ?? null,
     total_files: totalFiles ?? null,
+    total_bytes: totalBytes ?? null,
   });
   const d = res?.data ?? {};
   return {

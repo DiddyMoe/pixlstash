@@ -554,6 +554,7 @@ async function startImport(files, options = {}) {
       characterId: options.characterId ?? null,
       // The server's file cap counts pictures and archives, not captions.
       totalFiles: files.filter((f) => !isSupportedCaptionFile(f)).length,
+      totalBytes,
     });
     if (!session.stagingId) {
       finalizeError("Could not open an import staging session.");
