@@ -85,6 +85,35 @@ function uploadAnsweringAfter(ms) {
     });
 }
 
+/** Sends at `mbPerSecond`, one progress event a second, and answers at the last byte. */
+function uploadAt(mbPerSecond) {
+  return ({ files, signal, onUploadProgress }) =>
+    new Promise((resolve, reject) => {
+      const total = files.reduce((sum, f) => sum + f.size, 0);
+      let loaded = 0;
+      const timer = setInterval(() => {
+        loaded = Math.min(total, loaded + mbPerSecond * 1024 * 1024);
+        onUploadProgress?.({ loaded, total });
+        if (loaded < total) return;
+        clearInterval(timer);
+        resolve({
+          staged: files.length,
+          received: [],
+          skipped: [],
+          replayed: false,
+        });
+      }, 1000);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearInterval(timer);
+          reject(abortError());
+        },
+        { once: true },
+      );
+    });
+}
+
 /** A dead connection: the first byte goes out, then nothing more, no answer. */
 function stalledUpload({ files, signal, onUploadProgress }) {
   return new Promise((_resolve, reject) => {
@@ -263,6 +292,24 @@ describe("ImageImporter upload", () => {
     await vi.advanceTimersByTimeAsync(25000);
 
     // Waiting for a connection is not a stall: the batch goes once.
+    expect(stageFiles).toHaveBeenCalledTimes(1);
+    expect(commitStaging).toHaveBeenCalledTimes(1);
+    await run;
+    expect(importer.emitted("import-error")).toBeUndefined();
+  });
+
+  it("commits a batch of big files that keeps moving at 2.5 MB/s", async () => {
+    stageFiles.mockImplementation(uploadAt(2.6));
+    const files = pictures(10);
+    for (const file of files) {
+      Object.defineProperty(file, "size", { value: 300 * 1024 * 1024 });
+    }
+    const importer = mountImporter();
+
+    const run = importer.vm.startImport(files);
+    // 3,000 MB at 2.6 MB/s is out after about 1,154 s.
+    await vi.advanceTimersByTimeAsync(1160000);
+
     expect(stageFiles).toHaveBeenCalledTimes(1);
     expect(commitStaging).toHaveBeenCalledTimes(1);
     await run;
