@@ -788,10 +788,26 @@ STATS_CACHE_MAX_ENTRIES = 64
 _stats_cache_lock = threading.Lock()
 
 
+class _StatsFlight:
+    """One stats computation that later requests for its key wait on."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: dict | None = None
+        self.error: BaseException | None = None
+
+
+# The computations under way, by cache key; guarded by ``_stats_cache_lock``.
+_stats_flights: dict[str, _StatsFlight] = {}
+
+
 def clear_stats_cache() -> None:
     """Discard all cached /pictures/stats results (e.g. after tag mutations)."""
     with _stats_cache_lock:
         _stats_cache.clear()
+        # A request after the clear computes afresh rather than wait on a read
+        # begun before the change, and that read's result is not kept.
+        _stats_flights.clear()
 
 
 def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) -> dict:
@@ -799,6 +815,8 @@ def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) 
 
     Expired entries (older than ``STATS_TTL`` seconds) are evicted on access,
     and the oldest beyond ``STATS_CACHE_MAX_ENTRIES`` when a result is stored.
+    Requests for a key already being computed wait for that computation and
+    share its result, or raise its exception, which is not cached.
     """
     now = time.monotonic()
     with _stats_cache_lock:
@@ -808,15 +826,32 @@ def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) 
             _stats_cache.pop(expired_key, None)
 
         cached = _stats_cache.get(cache_key)
-    if cached is not None:
-        ts, data = cached
-        if now - ts < STATS_TTL:
-            return data
+        if cached is not None:
+            return cached[1]
+        flight = _stats_flights.get(cache_key)
+        leading = flight is None
+        if leading:
+            flight = _stats_flights[cache_key] = _StatsFlight()
+    if not leading:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
 
-    result = compute_picture_stats(vault, params)
-    with _stats_cache_lock:
-        _stats_cache[cache_key] = (time.monotonic(), result)
-        # A dict iterates in insertion order: the first key was stored first.
-        while len(_stats_cache) > STATS_CACHE_MAX_ENTRIES:
-            del _stats_cache[next(iter(_stats_cache))]
-    return result
+    try:
+        flight.result = compute_picture_stats(vault, params)
+    except BaseException as exc:
+        flight.error = exc
+        raise
+    finally:
+        with _stats_cache_lock:
+            if _stats_flights.get(cache_key) is flight:
+                del _stats_flights[cache_key]
+                if flight.error is None:
+                    _stats_cache[cache_key] = (time.monotonic(), flight.result)
+                    # A dict iterates in insertion order: the first key was
+                    # stored first.
+                    while len(_stats_cache) > STATS_CACHE_MAX_ENTRIES:
+                        del _stats_cache[next(iter(_stats_cache))]
+        flight.done.set()
+    return flight.result

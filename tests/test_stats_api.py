@@ -481,6 +481,105 @@ def test_stats_cache_holds_at_most_its_cap_dropping_the_oldest(monkeypatch):
         clear_stats_cache()
 
 
+def _read_stats_at_once(count):
+    """``count`` threads asking for one cache key together; returns what each got."""
+    got = []
+
+    def read():
+        try:
+            got.append(get_cached_picture_stats(None, "same", "same"))
+        except RuntimeError as exc:
+            got.append(exc)
+
+    threads = [threading.Thread(target=read) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    return threads, got
+
+
+def test_identical_concurrent_stats_reads_compute_once(monkeypatch):
+    """Requests for one key while it is computed wait and share its result."""
+    release = threading.Event()
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        release.wait(10)
+        return {"call": len(computed)}
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    clear_stats_cache()
+    try:
+        threads, got = _read_stats_at_once(4)
+        time.sleep(0.3)  # every thread reaches the cache before the first ends
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        assert computed == ["same"]
+        assert got == [{"call": 1}] * 4
+    finally:
+        clear_stats_cache()
+
+
+def test_a_failed_stats_read_reaches_every_waiter_and_is_not_cached(monkeypatch):
+    """The computation's exception is raised in each request that shared it."""
+    release = threading.Event()
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        if len(computed) > 1:
+            return {"call": len(computed)}
+        release.wait(10)
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    clear_stats_cache()
+    try:
+        threads, got = _read_stats_at_once(4)
+        time.sleep(0.3)
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        assert len(computed) == 1
+        assert len(got) == 4 and all(isinstance(e, RuntimeError) for e in got), got
+        # The failure was not kept: the next request computes.
+        assert get_cached_picture_stats(None, "same", "same") == {"call": 2}
+    finally:
+        clear_stats_cache()
+
+
+def test_a_stats_read_after_a_clear_does_not_share_one_begun_before(monkeypatch):
+    """A clear (a tag change, a library switch) ends sharing with older reads."""
+    started = threading.Event()
+    release = threading.Event()
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        if len(computed) > 1:
+            return {"data": "after"}
+        started.set()
+        release.wait(10)
+        return {"data": "before"}
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    clear_stats_cache()
+    try:
+        threads, got = _read_stats_at_once(1)
+        assert started.wait(10)
+        clear_stats_cache()
+        assert get_cached_picture_stats(None, "same", "same") == {"data": "after"}
+        release.set()
+        threads[0].join(10)
+        assert got == [{"data": "before"}]
+        # The older read finished last but did not replace the newer result.
+        assert get_cached_picture_stats(None, "same", "same") == {"data": "after"}
+        assert len(computed) == 2
+    finally:
+        clear_stats_cache()
+
+
 def test_stats_scrapheap_view_reads_deleted_only():
     """``only_deleted=true`` (what the Scrapheap panel sends) counts the heap."""
     temp_dir, client, server = _setup()
