@@ -12,7 +12,7 @@ import {
   stageFiles,
 } from "../../api/pictureImport";
 import { errorDetail } from "../../utils/apiError";
-import { importRelativePath } from "../../utils/media";
+import { importRelativePath, isSupportedCaptionFile } from "../../utils/media";
 import {
   abortableSleep,
   isTransientError,
@@ -552,7 +552,8 @@ async function startImport(files, options = {}) {
       projectId: options.projectId ?? null,
       setId: options.setId ?? null,
       characterId: options.characterId ?? null,
-      totalFiles: files.length,
+      // The server's file cap counts pictures and archives, not captions.
+      totalFiles: files.filter((f) => !isSupportedCaptionFile(f)).length,
     });
     if (!session.stagingId) {
       finalizeError("Could not open an import staging session.");

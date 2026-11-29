@@ -496,6 +496,26 @@ describe("ImageImporter upload", () => {
     },
   );
 
+  it("counts its pictures and archives toward the file cap, not their captions", async () => {
+    const importer = mountImporter();
+    const captions = [
+      new File(["a beach"], "fake-0.txt"),
+      new File(["a dog"], "fake-1.txt"),
+    ];
+
+    const run = importer.vm.startImport([
+      ...pictures(2),
+      new File(["x"], "album.zip"),
+      ...captions,
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    await run;
+
+    expect(openStagingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ totalFiles: 3 }),
+    );
+  });
+
   it("follows the import when the session turns out to be committed already", async () => {
     stageFiles.mockRejectedValue(
       refusal(409, "staging_closed", "This import is already running.", {
