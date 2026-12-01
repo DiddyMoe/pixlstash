@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
@@ -592,13 +593,46 @@ def test_get_all_tags_with_counts():
 
         # A picture in the Scrapheap is not counted, and a tag only it
         # carries is not offered.
+        second_id = _upload_picture(client, "Changed1.png")
+        client.post(f"/pictures/{second_id}/tags", json={"tag": "countabletag"})
+        client.post(f"/pictures/{second_id}/tags", json={"tag": "anothertag"})
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "zzlasttag"})
         binned_id = _upload_picture(client, "Bad2.png")
         client.post(f"/pictures/{binned_id}/tags", json={"tag": "countabletag"})
         client.post(f"/pictures/{binned_id}/tags", json={"tag": "binnedonlytag"})
         assert client.delete(f"/pictures/{binned_id}").status_code == 200
-        counts = {t["tag"]: t["count"] for t in client.get("/tags").json()}
-        assert counts["countabletag"] == 1
+
+        # The counts come from the tag index alone, not a walk of every kept
+        # picture.
+        plans = []
+
+        def explain(_conn, cursor, statement, parameters, _context, executemany):
+            if "GROUP BY tag.tag" in statement and not executemany:
+                rows = cursor.connection.execute(
+                    f"EXPLAIN QUERY PLAN {statement}", parameters
+                ).fetchall()
+                plans.append(" | ".join(str(row[-1]) for row in rows))
+
+        engine = server.vault.db._engine
+        event.listen(engine, "before_cursor_execute", explain)
+        try:
+            listed = client.get("/tags").json()
+        finally:
+            event.remove(engine, "before_cursor_execute", explain)
+        assert any(
+            "SCAN tag USING COVERING INDEX ix_tag_tag" in plan for plan in plans
+        ), plans
+
+        counts = {t["tag"]: t["count"] for t in listed}
+        assert counts["countabletag"] == 2
         assert "binnedonlytag" not in counts
+        # Most used first, ties by name.
+        named = {"countabletag", "anothertag", "zzlasttag"}
+        assert [t["tag"] for t in listed if t["tag"] in named] == [
+            "countabletag",
+            "anothertag",
+            "zzlasttag",
+        ]
     finally:
         server.close()
         temp_dir.cleanup()

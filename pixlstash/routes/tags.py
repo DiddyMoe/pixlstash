@@ -639,7 +639,7 @@ def create_router(server) -> APIRouter:
     )
     def list_all_tags(request: Request):
         try:
-            from sqlalchemy import func
+            from sqlalchemy import func, union_all
 
             # Scope guard (BOLA): a READ-scoped share token may only see the tag
             # vocabulary (and counts) drawn from pictures within its granted
@@ -652,22 +652,40 @@ def create_router(server) -> APIRouter:
             allowed_ids = list(scope_allowed) if scope_allowed is not None else None
 
             def fetch(session: Session):
-                query = (
-                    select(Tag.tag, func.count(Tag.id).label("count"))
-                    .join(Picture, Picture.id == Tag.picture_id)
-                    .where(
-                        Picture.deleted.is_(False),
-                        Tag.tag.is_not(None),
-                        ~Tag.tag.like(
-                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                        ),
-                    )
+                named = (
+                    Tag.tag.is_not(None),
+                    ~Tag.tag.like(
+                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                    ),
                 )
-                if allowed_ids is not None:
-                    query = query.where(in_json(Tag.picture_id, allowed_ids))
-                rows = session.exec(
-                    query.group_by(Tag.tag).order_by(func.count(Tag.id).desc(), Tag.tag)
-                ).all()
+                if allowed_ids is None:
+                    # Every tag is counted from its index alone, less its rows
+                    # in the Scrapheap: joined to the kept pictures instead,
+                    # the count walks each of them and sorts every tag row.
+                    counted = union_all(
+                        select(Tag.tag.label("tag"), func.count(Tag.id).label("n"))
+                        .where(*named)
+                        .group_by(Tag.tag),
+                        select(Tag.tag, -func.count(Tag.id))
+                        .join(Picture, Picture.id == Tag.picture_id)
+                        .where(Picture.deleted.is_(True), *named)
+                        .group_by(Tag.tag),
+                    ).subquery()
+                    tag, total = counted.c.tag, func.sum(counted.c.n)
+                    query = select(tag, total).group_by(tag).having(total > 0)
+                else:
+                    tag, total = Tag.tag, func.count(Tag.id)
+                    query = (
+                        select(tag, total)
+                        .join(Picture, Picture.id == Tag.picture_id)
+                        .where(
+                            Picture.deleted.is_(False),
+                            *named,
+                            in_json(Tag.picture_id, allowed_ids),
+                        )
+                        .group_by(tag)
+                    )
+                rows = session.exec(query.order_by(total.desc(), tag)).all()
                 # A tag the owner removed from tagging is not offered for use,
                 # even while pictures it could not be removed from still carry it.
                 exclusions = session_tag_exclusions(session)
