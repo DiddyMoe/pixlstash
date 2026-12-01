@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import struct
+import zlib
 from datetime import datetime, timezone
 
 import piexif
@@ -560,6 +561,50 @@ def test_reading_orientation_does_not_wait_on_a_named_pipe(tmp_path):
     with named_pipe(str(path)) as freed:
         assert read_orientation(path) == ORIENTATION_NORMAL
     assert freed == []
+
+
+def _png_decodes(monkeypatch) -> list:
+    """Collect every PNG pixel decode Pillow starts from here on."""
+    decodes = []
+    real = PngImagePlugin.PngImageFile.load_prepare
+
+    def counting(self):
+        decodes.append(self)
+        return real(self)
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load_prepare", counting)
+    return decodes
+
+
+def test_reading_a_png_s_metadata_does_not_decode_its_pixels(
+    png_with_comfy_metadata, monkeypatch
+):
+    """Pillow's PNG ``getexif`` decodes to reach chunks after the pixels; here there are none."""
+    decodes = _png_decodes(monkeypatch)
+
+    metadata = ImageUtils.extract_embedded_metadata(str(png_with_comfy_metadata))
+    orientation = read_orientation(png_with_comfy_metadata)
+
+    assert metadata["png"]["workflow"] == COMFY_WORKFLOW
+    assert orientation == ORIENTATION_NORMAL
+    assert decodes == []
+
+
+def test_a_png_s_exif_after_its_pixels_is_still_read(png_with_comfy_metadata):
+    data = png_with_comfy_metadata.read_bytes()
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    body = exif.tobytes()[len(b"Exif\x00\x00") :]
+    chunk = (
+        struct.pack(">I", len(body))
+        + b"eXIf"
+        + body
+        + struct.pack(">I", zlib.crc32(b"eXIf" + body))
+    )
+    iend = data.rindex(b"IEND") - 4
+    png_with_comfy_metadata.write_bytes(data[:iend] + chunk + data[iend:])
+
+    assert read_orientation(png_with_comfy_metadata) == 6
 
 
 # ---------------------------------------------------------------------------

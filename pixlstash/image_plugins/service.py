@@ -23,6 +23,7 @@ from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_exif
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
@@ -132,7 +133,7 @@ def _source_exif_bytes(source_path: str | None) -> bytes | None:
         return None
     try:
         with Image.open(source_path) as src:
-            exif = src.getexif()
+            exif = read_exif(src)
             if not exif:
                 return None
             for tag in (_EXIF_ORIENTATION_TAG, *_EXIF_GEOMETRY_TAGS):

@@ -30,7 +30,7 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
-from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG, read_exif
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import regular_file_opener
 
@@ -162,7 +162,7 @@ class ImageUtils:
                     metadata["png"] = png_text
 
                 try:
-                    exif_data = img.getexif()
+                    exif_data = read_exif(img)
                     if exif_data:
                         exif_map = {}
                         for tag_id, value in exif_data.items():

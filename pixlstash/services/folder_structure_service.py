@@ -68,6 +68,7 @@ from pixlstash.utils.caption_file_utils import (
     is_safe_sidecar_suffix,
     sniff_caption,
 )
+from pixlstash.utils.image_processing.orientation import read_exif
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.media_files import (
@@ -1430,7 +1431,7 @@ def _load_sample(path: str, decode: bool):
             Image.open(handle) as img,
         ):
             try:
-                day = _capture_day(img.getexif())
+                day = _capture_day(read_exif(img))
             except Exception as exc:  # noqa: BLE001 - bad EXIF must not cost the face
                 logger.warning(
                     "Folder-structure read: unreadable EXIF in %s (%s: %s) - "

@@ -71,7 +71,7 @@ import zlib
 from io import BytesIO
 
 import piexif
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import regular_file_opener
@@ -108,6 +108,11 @@ _IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8"
+
+# Chunks that Pillow adds to a PNG's ``info`` only once it has decoded the
+# pixels, when they come after them, and that ``getexif`` reads from there:
+# EXIF itself, and an orientation in a raw EXIF profile or XMP text.
+_PNG_LATE_METADATA_CHUNKS = {b"eXIf", b"tEXt", b"zTXt", b"iTXt"}
 
 # The whole file is read into memory and then copied once more into the spliced
 # output, so peak cost is ~2x the file. That runs on the single DB writer thread
@@ -180,6 +185,23 @@ def _extension_supported(file_path: str) -> bool:
     return os.path.splitext(file_path)[1].lower() in _IN_PLACE_EXTENSIONS
 
 
+def read_exif(img: Image.Image) -> Image.Exif:
+    """``img.getexif()``, without decoding a PNG that has no metadata after its pixels.
+
+    Pillow's PNG ``getexif`` decodes the whole image first, to reach any chunk
+    that follows the pixel data. For a PNG with no metadata chunk there, that
+    decode cannot change the result, so the base ``getexif`` is called directly.
+    *img* must not be loaded yet: the check reads chunk headers from its file.
+    """
+    if (
+        isinstance(img, PngImagePlugin.PngImageFile)
+        and "exif" not in img.info
+        and not _png_has_late_metadata(img.fp)
+    ):
+        return Image.Image.getexif(img)
+    return img.getexif()
+
+
 def read_orientation(file_path: str) -> int:
     """Return the orientation stored in *file_path*, or 1 when it has none.
 
@@ -191,7 +213,7 @@ def read_orientation(file_path: str) -> int:
             open(file_path, "rb", opener=regular_file_opener) as handle,
             Image.open(handle) as img,
         ):
-            value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
+            value = (read_exif(img) or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
         logger.debug(
             "Could not read EXIF orientation from %s (%s); assuming %d",
@@ -435,6 +457,33 @@ def _iter_png_chunks(data: bytes):
             )
         yield chunk_type, data[body_start:body_end]
         position = body_end + 4
+
+
+def _png_has_late_metadata(fp) -> bool:
+    """Whether a metadata chunk follows the first ``IDAT`` of the PNG in *fp*.
+
+    Reads only the 8-byte chunk headers, and puts *fp* back where it was. A
+    file that ends before ``IEND`` answers ``True``, so Pillow's decode handles
+    it as it always has.
+    """
+    start = fp.tell()
+    try:
+        fp.seek(len(_PNG_SIGNATURE))
+        seen_pixels = False
+        while True:
+            header = fp.read(8)
+            if len(header) < 8:
+                return True
+            length, chunk_type = struct.unpack(">I4s", header)
+            if chunk_type == b"IEND":
+                return False
+            if chunk_type == b"IDAT":
+                seen_pixels = True
+            elif seen_pixels and chunk_type in _PNG_LATE_METADATA_CHUNKS:
+                return True
+            fp.seek(length + 4, os.SEEK_CUR)
+    finally:
+        fp.seek(start)
 
 
 def _png_with_orientation(data: bytes, orientation: int) -> bytes:
