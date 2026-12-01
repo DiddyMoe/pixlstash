@@ -1,5 +1,6 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -350,3 +351,29 @@ def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeyp
         sizes(lambda: describer.tag_images([path], {})),
         sizes(lambda: describer.generate_descriptions([path], {})),
     ] == [{(1280, 960)}] * 4
+
+
+def test_florence_loads_a_caption_batch_side_by_side(tmp_path, monkeypatch):
+    """Florence-2 loads a caption batch's pictures on a small pool, so the GPU
+    worker waits for the slowest picture rather than for all of them in turn.
+    Two pictures meet at a barrier only if they are being loaded at once."""
+    paths = [str(tmp_path / name) for name in ("a.jpg", "b.jpg")]
+    for path in paths:
+        Image.new("RGB", (64, 48), "white").save(path)
+    together = threading.Barrier(2, timeout=5)
+    met = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        if len(met) < 2:
+            together.wait()
+            met.append(image.size)
+        return _resize(image, max_dim)
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+
+    florence.generate_captions_batch(paths)
+
+    assert met == [(64, 48), (64, 48)]
