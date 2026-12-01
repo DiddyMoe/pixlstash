@@ -248,6 +248,14 @@ def test_custom_sql_functions_are_registered_on_every_variant(tmp_path, kwargs):
         engine.dispose()
 
 
+def test_the_tag_match_score_logs_nothing_at_info(caplog):
+    """A text search scores every picture in the library, so a line at INFO here
+    is a line per picture, carrying the query and that picture's tags."""
+    with caplog.at_level(logging.INFO, logger="pixlstash.database"):
+        database.levenshtein_with_id("kitten sitting", "sitting", 1)
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == []
+
+
 def test_vault_opens_and_migrates_in_a_folder_with_uri_characters(tmp_path):
     """A raw path was cut at ``?``: the vault was created beside the folder,
     under a truncated name, and the real file was left without Alembic."""

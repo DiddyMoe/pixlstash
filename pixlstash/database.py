@@ -848,7 +848,7 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     matched_words = sum(1 for dist in query_dists if dist <= good_match_threshold)
     exact_matches = sum(1 for dist in query_dists if dist <= exact_match_threshold)
     coverage = matched_words / len(query_dists) if query_dists else 0.0
-    logger.info(
+    logger.debug(
         "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
         concatenated_tags,
         best_dists,
@@ -863,7 +863,7 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
         d_query_words,
     )
     if query_dist_map:
-        logger.info(
+        logger.debug(
             "Query word min distances (picture_id=%s): %s",
             picture_id,
             {word: round(dist, 4) for word, dist in query_dist_map.items()},
