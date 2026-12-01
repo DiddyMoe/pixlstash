@@ -114,11 +114,7 @@
                     activator="parent"
                   />
                   <img
-                    :src="
-                      appendShareToken(
-                        `${props.backendUrl}/pictures/thumbnails/${pic.id}.webp`,
-                      )
-                    "
+                    :src="pic.thumbnailSrc"
                     class="ref-picture-thumb"
                     alt="Reference image"
                     loading="lazy"
@@ -210,11 +206,7 @@
       @click="previewPic = null"
     >
       <img
-        :src="
-          appendShareToken(
-            `${props.backendUrl}/pictures/thumbnails/${previewPic.id}.webp`,
-          )
-        "
+        :src="previewPic.thumbnailSrc"
         class="ref-preview-img"
         alt="Reference image, enlarged"
         @click="previewPic = null"
@@ -240,7 +232,7 @@ import {
   getFaceClusters,
   setReferenceCluster,
 } from "../../api/characters";
-import { listPicturesByIds } from "../../api/pictures";
+import { getThumbnails, listPicturesByIds } from "../../api/pictures";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
@@ -378,13 +370,27 @@ async function fetchReferencePictures(characterId, requestId) {
       if (!superseded()) referencePictures.value = [];
       return;
     }
-    const rows = await listPicturesByIds(ids);
+    const [rows, thumbs] = await Promise.all([
+      listPicturesByIds(ids),
+      getThumbnails(ids),
+    ]);
     if (superseded()) return;
     const pics = Array.isArray(rows) ? rows : [];
     const picsById = new Map(pics.map((p) => [String(p.id), p]));
+    // The server's URL carries the bitmap's version, so a rotated picture
+    // shows its new tile; an id it does not answer keeps the bare URL.
     referencePictures.value = ids
       .map((id) => picsById.get(String(id)))
-      .filter(Boolean);
+      .filter(Boolean)
+      .map((p) => {
+        const url =
+          thumbs?.[String(p.id)]?.thumbnail ??
+          `/pictures/thumbnails/${p.id}.webp`;
+        return {
+          ...p,
+          thumbnailSrc: appendShareToken(`${props.backendUrl}${url}`),
+        };
+      });
   } catch {
     if (!superseded()) referencePictures.value = [];
   } finally {
