@@ -8,6 +8,7 @@ from typing import Collection
 import numpy as np
 from sqlmodel import Session, select
 from sqlalchemy import func
+from sqlalchemy.orm import aliased
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, Quality
@@ -269,6 +270,18 @@ class QualityTask(BaseTask):
         }
 
     @staticmethod
+    def _unscored_ids():
+        """Ids of live pictures without a sharpness score. The check runs on an
+        alias walked through the covering ``ix_picture_deleted``, so a picture
+        row (a page each, with its embeddings) is read only for an unscored id."""
+        candidate = aliased(Picture)
+        return (
+            select(candidate.id)
+            .outerjoin(Quality, Quality.picture_id == candidate.id)
+            .where(candidate.deleted.is_(False), Quality.sharpness.is_(None))
+        )
+
+    @staticmethod
     def _find_pictures_missing_quality(
         session: Session, limit: int, exclude_ids: Collection[int] = frozenset()
     ):
@@ -276,11 +289,7 @@ class QualityTask(BaseTask):
         suppressed pictures) left out ahead of the ``LIMIT``."""
         return session.exec(
             select(Picture)
-            .outerjoin(
-                Quality,
-                Quality.picture_id == Picture.id,
-            )
-            .where(Quality.sharpness.is_(None))
+            .where(Picture.id.in_(QualityTask._unscored_ids()))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
             .where(not_in_json(Picture.id, exclude_ids))
@@ -297,11 +306,7 @@ class QualityTask(BaseTask):
         result = session.exec(
             select(func.count())
             .select_from(Picture)
-            .outerjoin(
-                Quality,
-                Quality.picture_id == Picture.id,
-            )
-            .where(Quality.sharpness.is_(None))
+            .where(Picture.id.in_(QualityTask._unscored_ids()))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
             .where(not_in_json(Picture.id, exclude_ids))

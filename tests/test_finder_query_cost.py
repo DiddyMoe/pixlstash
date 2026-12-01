@@ -78,6 +78,7 @@ from pixlstash.tasks.missing_tag_prediction_finder import (
 )
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
+from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
@@ -1090,6 +1091,28 @@ def test_tag_prediction_count_checks_predictions_before_tags(tmp_path):
         plan = _explain(vault, rec.only, rec.parameters[0])
         searches = [line.split()[1] for line in plan if line.startswith("SEARCH")]
         assert searches.index("tag_prediction") < searches.index("tag"), plan
+
+
+def test_quality_probe_and_count_read_a_picture_row_only_for_an_unscored_id(
+    tmp_path,
+):
+    """The score check runs over ids from the covering ``ix_picture_deleted``,
+    so a picture row (a page each, with its embeddings) is read only for a
+    picture with no sharpness score."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+        with _StatementRecorder(vault.db._engine, "left outer join quality") as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: QualityTask._find_pictures_missing_quality(s, 8)
+            )
+            vault.db.run_immediate_read_task(QualityTask.count_missing_quality)
+
+        assert len(rec.statements) == 2, rec.statements
+        for statement, parameters in zip(rec.statements, rec.parameters):
+            plan = _explain(vault, statement, parameters)
+            assert any(
+                "USING COVERING INDEX ix_picture_deleted" in line for line in plan
+            ), plan
 
 
 def test_the_likeness_finder_reads_one_row_per_state_check(tmp_path):
