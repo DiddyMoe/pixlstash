@@ -1,9 +1,11 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
-Nor does a ``submit`` that a stop overtakes.
+Nor does a ``submit`` that a stop overtakes. And the clean-up after a GPU task
+runs no full garbage collection.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
+import gc
 import threading
 
 import pytest
@@ -95,3 +97,29 @@ def test_a_stop_while_a_task_is_being_queued_cancels_it():
         task.may_finish_queuing.set()
         submitter.join(timeout=30)
         runner.stop()
+
+
+def test_the_clean_up_after_a_gpu_task_runs_no_full_collection(monkeypatch):
+    """A full collection walks every tracked object, loaded models included,
+    and holds the GIL long enough to stall every request in the server."""
+    generations = []
+    collect = gc.collect
+
+    def spy(generation=2):
+        generations.append(generation)
+        return collect(generation)
+
+    monkeypatch.setattr(gc, "collect", spy)
+    runner = TaskRunner(name="test-runner")
+    settled = threading.Event()
+    runner.add_task_complete_callback(lambda task, error: settled.set())
+    runner.start()
+    try:
+        runner.submit(_GpuTask())
+        assert settled.wait(timeout=30), "the GPU task never settled"
+        after_task = list(generations)
+    finally:
+        runner.stop()
+
+    assert after_task, "no collection ran after the GPU task"
+    assert max(after_task) < 2, f"a full collection ran: {after_task}"
