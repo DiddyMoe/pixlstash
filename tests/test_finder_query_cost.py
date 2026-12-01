@@ -68,6 +68,9 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_quality_finder import MissingQualityFinder
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
+from pixlstash.tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
@@ -1035,6 +1038,22 @@ def test_idle_probe_is_served_by_its_column_index(tmp_path, probe):
         plan = _explain(vault, rec.only, rec.parameters[0])
         assert any(index in line for line in plan), plan
         assert not any("ix_picture_deleted" in line for line in plan), plan
+
+
+def test_source_face_probe_is_served_by_the_source_picture_index(tmp_path):
+    """``source_picture_id IS NOT NULL`` is no index term, so the probe scanned
+    every picture; ``> 0`` selects the same rows through the column's index."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=True)
+
+        needle = "where picture.source_picture_id"
+        with _StatementRecorder(vault.db._engine, needle) as rec:
+            MissingSourceFaceLikenessCharacterFinder(vault.db).find_task()
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert plan[0].startswith(
+            "SEARCH picture USING INDEX ix_picture_source_picture_id"
+        ), plan
 
 
 def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):

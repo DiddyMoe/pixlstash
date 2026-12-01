@@ -32,7 +32,8 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     ) -> list:
         return session.exec(
             select(Picture)
-            .where(Picture.source_picture_id.is_not(None))
+            # Not ``IS NOT NULL``, which no index serves; picture ids are positive.
+            .where(Picture.source_picture_id > 0)
             .where(
                 sa_exists(
                     select(Face.id).where(
