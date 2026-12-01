@@ -729,7 +729,7 @@ def fetch_smart_score_unscored_ids(
 
         return [row for row in session.exec(query).all()]
 
-    return server.vault.db.run_task(fetch_ids, priority=DBPriority.IMMEDIATE)
+    return server.vault.db.run_immediate_read_task(fetch_ids)
 
 
 def prepare_smart_score_inputs(good_anchors, bad_anchors, candidates):
@@ -948,9 +948,7 @@ def find_pictures_by_smart_score(
             )
         ).all()
 
-    res_pics = server.vault.db.run_task(
-        fetch_final_pics, final_ids, priority=DBPriority.IMMEDIATE
-    )
+    res_pics = server.vault.db.run_immediate_read_task(fetch_final_pics, final_ids)
     pmap = {p.id: p for p in res_pics}
     metadata_fields = Picture.metadata_fields()
 

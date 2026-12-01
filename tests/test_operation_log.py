@@ -2820,6 +2820,16 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
                 features=np.full(8, 1.0, np.float32).tobytes(),
             )
         )
+        # Gives the set view's unassigned likeness a candidate to filter.
+        session.add(
+            Face(
+                picture_id=live_id,
+                character_id=None,
+                face_index=1,
+                bbox_=json.dumps([10, 10, 18, 18]),
+                features=np.full(8, 1.0, np.float32).tobytes(),
+            )
+        )
         session.add(Tag(picture_id=live_id, tag=penalised_tag))
         session.commit()
         return character.id
@@ -2831,6 +2841,11 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
         "character_id": character_id,
         "reference_character_id": character_id,
     }
+    created = client.post(f"{API}/picture_sets", json={"name": "barrier-set"})
+    assert created.status_code == 200, created.text
+    set_id = created.json()["picture_set"]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{live_id}")
+    assert added.status_code == 200, added.text
 
     requests = {
         "text search": lambda: client.get(
@@ -2869,6 +2884,24 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
         "no-project list": lambda: client.get(
             f"{API}/pictures", params={"project_id": "UNASSIGNED"}
         ),
+        "set smart-score view": lambda: client.get(
+            f"{API}/picture_sets/{set_id}", params={"sort": "SMART_SCORE"}
+        ),
+        "set likeness view": lambda: client.get(
+            f"{API}/picture_sets/{set_id}",
+            params={
+                "sort": "CHARACTER_LIKENESS",
+                "reference_character_id": character_id,
+            },
+        ),
+        "set unassigned likeness view": lambda: client.get(
+            f"{API}/picture_sets/{set_id}",
+            params={
+                "sort": "CHARACTER_LIKENESS",
+                "character_id": "UNASSIGNED",
+                "reference_character_id": character_id,
+            },
+        ),
     }
 
     responses = {}
@@ -2898,6 +2931,8 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
     assert live_id in _ids(responses["no-project list"])
     assert _ids(responses["likeness sort, a person"]) == {live_id}
     assert responses["likeness count, a person"].json()["count"] == 1
+    assert _ids(responses["set smart-score view"]) == {live_id}
+    assert _ids(responses["set likeness view"]) == {live_id}
 
 
 def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(

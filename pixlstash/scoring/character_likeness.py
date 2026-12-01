@@ -16,7 +16,6 @@ from sqlalchemy import and_, asc, desc, exists, func, or_, text
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     DEFAULT_SMART_SCORE_PENALIZED_TAGS,
     DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
@@ -375,11 +374,10 @@ def find_pictures_by_character_likeness(
 
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_task(
+    reference_faces = server.vault.db.run_immediate_read_task(
         select_reference_faces_for_character,
         reference_character_id,
         10,
-        priority=DBPriority.IMMEDIATE,
     )
     timing_after_refs = time.perf_counter()
 
@@ -401,7 +399,7 @@ def find_pictures_by_character_likeness(
             query = query.where(in_json(Face.picture_id, candidate_ids))
         return session.exec(query).all()
 
-    candidate_faces = server.vault.db.run_task(
+    candidate_faces = server.vault.db.run_immediate_read_task(
         get_all_faces, character_id, candidate_ids
     )
     timing_after_candidates = time.perf_counter()
@@ -461,7 +459,9 @@ def find_pictures_by_character_likeness(
             ).all()
             return [row for row in rows]
 
-        eligible_ids = set(server.vault.db.run_task(filter_unassigned_ids, sorted_ids))
+        eligible_ids = set(
+            server.vault.db.run_immediate_read_task(filter_unassigned_ids, sorted_ids)
+        )
         sorted_ids = [pid for pid in sorted_ids if pid in eligible_ids]
 
     selected_ids = sorted_ids[offset : offset + limit]
@@ -475,7 +475,7 @@ def find_pictures_by_character_likeness(
             select_fields=Picture.metadata_fields(),
         )
 
-    candidate_pics = server.vault.db.run_task(fetch_selected)
+    candidate_pics = server.vault.db.run_immediate_read_task(fetch_selected)
     timing_after_fetch = time.perf_counter()
 
     logger.debug(
