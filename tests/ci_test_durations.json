@@ -30,10 +30,11 @@
     "local run (2026-11-01): tests/test_tag_groups.py and tests/test_default_tag_groups.py, the eleven tests the #2469 review added, --force-cpu --fast-captions to match CI",
     "local run (2026-11-01): tests/test_tag_groups.py and tests/test_default_tag_groups.py after the Character, Copyright, Artist and Adult extension, --force-cpu --fast-captions to match CI",
     "local run (2026-11-27): tests/test_search_export_parity.py, which this branch newly gates, CUDA hidden, --fast-captions to match CI",
-    "local run (2026-11-27): tests/test_exif_orientation_loads.py, which this branch newly gates, CUDA hidden, --fast-captions to match CI"
+    "local run (2026-11-27): tests/test_exif_orientation_loads.py, which this branch newly gates, CUDA hidden, --fast-captions to match CI",
+    "local run (2026-12-01): tests/test_text_score_task.py, which this branch newly gates, CUDA hidden, --force-cpu --fast-captions to match CI"
   ],
-  "test_count": 6369,
-  "total_seconds": 8391.99,
+  "test_count": 6370,
+  "total_seconds": 8392.02,
   "durations": {
     "tests/db_models/test_training_models.py::test_config_ai_toolkit_keys_clearable": 0.0,
     "tests/db_models/test_training_models.py::test_config_ai_toolkit_keys_trimmed": 0.0,
@@ -4873,6 +4874,7 @@
     "tests/test_temp_vault_first_import.py::test_every_folder_a_walk_prunes_is_one_a_discard_removes": 0.0,
     "tests/test_temp_vault_first_import.py::test_the_default_is_still_vault_db": 0.4,
     "tests/test_temp_vault_first_import.py::test_the_made_entries_list_agrees_with_the_thumbnail_cache_it_names": 0.0,
+    "tests/test_text_score_task.py::test_a_large_photo_is_scored_at_512_px": 0.03,
     "tests/test_thumbnail_cache_headers.py::test_character_thumbnail_revalidates_instead_of_going_stale": 12.82,
     "tests/test_thumbnail_cache_headers.py::test_helper_answers_a_matching_if_none_match_with_304": 0.01,
     "tests/test_thumbnail_cache_headers.py::test_helper_sends_a_revalidate_always_cache_control": 0.0,
