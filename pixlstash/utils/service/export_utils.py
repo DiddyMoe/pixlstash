@@ -480,6 +480,19 @@ class ExportUtils:
             return False
 
     @staticmethod
+    def _shown_size(pic) -> tuple:
+        """*pic*'s width and height as displayed, the frame its boxes are in.
+
+        ``Picture.width`` and ``height`` are the file's raw size, so an EXIF
+        orientation of 5-8 (a quarter turn) swaps them.
+        """
+        width = getattr(pic, "width", None)
+        height = getattr(pic, "height", None)
+        if getattr(pic, "orientation", None) in (5, 6, 7, 8):
+            return height, width
+        return width, height
+
+    @staticmethod
     def _write_detection_sidecar(
         zip_file, name_stem, arcname, pic, detections, scale_factor
     ):
@@ -490,8 +503,7 @@ class ExportUtils:
         image. Florence detections carry no confidence, so ``score`` defaults
         to ``0.0``.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = ExportUtils._shown_size(pic)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -537,8 +549,8 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        width, height = ExportUtils._shown_size(pic)
+        width, height = width or 0, height or 0
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))

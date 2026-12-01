@@ -180,6 +180,28 @@ def test_ideogram_sidecar_schema_and_normalized_yxyx():
     assert "score" not in elem  # Ideogram elements carry no score
 
 
+def test_sidecars_measure_a_photo_stored_on_its_side_as_shown():
+    """Boxes are on the picture as shown, so a photo stored on its side (EXIF
+    6) is measured by its upright size, not the file's raw one."""
+    pic = SimpleNamespace(width=2000, height=1000, orientation=6)
+    dets = [SimpleNamespace(bbox=[0, 0, 1000, 500], label="dog", score=None)]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        ExportUtils._write_detection_sidecar(zf, "coco", "coco.jpg", pic, dets, 1.0)
+        ExportUtils._write_ideogram_sidecar(zf, "ideogram", pic, dets, None)
+
+    coco = _read_zip_json(buf, "coco.json")
+    ideogram = _read_zip_json(buf, "ideogram.json")
+    assert (coco["width"], coco["height"]) == (1000, 2000)
+    # The whole upright width and the top quarter of its height.
+    assert ideogram["compositional_deconstruction"]["elements"][0]["bbox"] == [
+        0,
+        0,
+        250,
+        1000,
+    ]
+
+
 def test_ideogram_sidecar_handles_missing_caption_and_dims():
     buf = io.BytesIO()
     dets = [SimpleNamespace(bbox=[1, 2, 3, 4], label="x", score=None)]
