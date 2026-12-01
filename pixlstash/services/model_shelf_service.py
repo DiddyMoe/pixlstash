@@ -464,7 +464,7 @@ def fetch_attachments(vault, *, sha256: Optional[str] = None) -> dict[str, list[
         return list(session.exec(statement).all())
 
     grouped: dict[str, list[dict]] = {}
-    for row in vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE):
+    for row in vault.db.run_immediate_read_task(fetch):
         grouped.setdefault(row.adapter_sha256, []).append(
             {"entity_type": row.entity_type, "entity_id": row.entity_id}
         )
@@ -484,9 +484,7 @@ def fetch_character_names(vault) -> dict[int, str]:
 
     return {
         int(character_id): name
-        for character_id, name in vault.db.run_task(
-            fetch, priority=DBPriority.IMMEDIATE
-        )
+        for character_id, name in vault.db.run_immediate_read_task(fetch)
         if name and name.strip()
     }
 
@@ -601,7 +599,7 @@ def fetch_picture_counts(
     """
     if model_ids is not None:
         return _picture_counts_for(hub, vault, set(model_ids))
-    pictures = vault.db.run_task(recipe_picture_counts, priority=DBPriority.IMMEDIATE)
+    pictures = vault.db.run_immediate_read_task(recipe_picture_counts)
     if not pictures:
         return {}
     by_name, by_digest, _filenames, _names = recipe_asset_index(hub)
@@ -2106,7 +2104,7 @@ def attached_hashes(vault, entity_type: str, entity_id: int) -> set[str]:
             ).all()
         )
 
-    return set(vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE))
+    return set(vault.db.run_immediate_read_task(fetch))
 
 
 def character_lora_hashes(vault) -> set[str]:

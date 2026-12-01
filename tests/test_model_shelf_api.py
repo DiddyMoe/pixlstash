@@ -42,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -95,6 +96,7 @@ from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.network_vectors import LAN_IPV4
 from tests.test_model_downloads import serve_bytes
 from tests.test_model_folder_scanner import write_adapter, write_checkpoint
+from tests.test_operation_log import _READ_DEADLINE_S, _writer_held
 from tests.utils import bearer_client, mint_read_token, quiesce_background_work
 
 API = "/api/v1"
@@ -852,6 +854,33 @@ def test_a_models_read_computes_the_aggregates_once(shelf_env, monkeypatch):
         assert calls == dict.fromkeys(calls, 1)
     finally:
         _wipe_recipes(shelf_env.server)
+
+
+def test_a_models_read_answers_while_the_writer_is_held(shelf_env):
+    """The Models page reads the library without queueing behind a write.
+
+    Filtered by a person, one read makes every vault read the page makes: the
+    person's attachments, every attachment, the picture counts and the names.
+    """
+    server = shelf_env.server
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    _seed_counted_recipes(server)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, _writer_held(server):
+            pending = pool.submit(
+                _models,
+                shelf_env,
+                ("adapter",),
+                character_id=shelf_env.character_id,
+            )
+            models = pending.result(timeout=_READ_DEADLINE_S)
+        assert [row["filename"] for row in models] == ["alice.safetensors"]
+        assert models[0]["attachments"] == [
+            {"entity_type": "character", "entity_id": shelf_env.character_id}
+        ]
+        assert models[0]["pictures_by_filename"] == 2
+    finally:
+        _wipe_recipes(server)
 
 
 def test_a_models_read_answers_the_edges_of_its_kinds(shelf_env):
