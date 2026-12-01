@@ -7,6 +7,7 @@ strictly) and the token-to-grid reshape Grad-CAM depends on.
 
 import json
 
+import numpy as np
 import pytest
 import torch
 from PIL import Image
@@ -14,6 +15,7 @@ from safetensors.torch import save_file
 from torchvision import transforms
 
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
     PIXLSTASH_TAGGER_DINOV3_ARCH,
@@ -147,3 +149,32 @@ def test_gradcam_runs_on_a_non_square_token_grid(model_dir, monkeypatch):
     # Normalised to its peak, so a dead hook (an all-zero map) fails here.
     assert float(cam.min()) == 0.0 and float(cam.max()) == pytest.approx(1.0)
     assert service._model.classifier[2].weight.grad is None  # zeroed afterwards
+
+
+def test_tagging_scores_the_pixels_the_torchvision_transform_makes(model_dir):
+    """The batch is normalised on the device; the model's input must not change."""
+    folder, reference = model_dir
+    service = _service(folder)
+    rng = np.random.default_rng(0)
+    images = [
+        Image.fromarray(rng.integers(0, 256, (70, 120, 3), dtype=np.uint8)),
+        Image.fromarray(rng.integers(0, 256, (150, 90, 3), dtype=np.uint8)),
+    ]
+    transform = transforms.Compose(
+        [
+            transforms.Resize((64, 64)),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        ]
+    )
+    with torch.inference_mode():
+        expected = torch.sigmoid(
+            reference(torch.stack([transform(image) for image in images]))
+        )
+
+    _tags, scores = service.tag_and_score_items(
+        list(enumerate(images)), image_size=64, min_confidence=0.0
+    )
+
+    for key, row in enumerate(expected.tolist()):
+        assert scores[key] == {sanitise_tag(label): p for label, p in zip(LABELS, row)}
