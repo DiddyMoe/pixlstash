@@ -1196,6 +1196,34 @@ def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
     assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
 
 
+def test_a_moved_staged_file_is_fresh_so_a_root_scan_leaves_it_to_the_import(shared):
+    """A root scan indexes a library file once it is older than the settle
+    window, so a file published with its upload's old mtime could be indexed
+    before the import inserts its row, leaving two rows for one file."""
+    srv, client = shared
+    staging_id = _open_session(client)
+    r = _stage(client, staging_id, [_png_part("uploaded-long-ago.png", (9, 87, 201))])
+    assert r.status_code == 200, r.text
+    (staged_path,) = _staged_paths(srv, staging_id)
+    an_hour_ago = time.time() - 3600
+    os.utime(staged_path, (an_hour_ago, an_hour_ago))
+    committed_at = time.time()
+    r = client.post(f"{_STAGING}/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+
+    (file_path,) = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.file_path).where(
+                Picture.original_file_name == "uploaded-long-ago.png"
+            )
+        ).all()
+    )
+    published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
+    # One second of slack for the filesystem's coarser clock.
+    assert published.st_mtime >= committed_at - 1
+
+
 def test_a_commit_racing_shutdown_leaves_the_session_open_and_the_library_free(
     shared, monkeypatch
 ):

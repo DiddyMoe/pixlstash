@@ -1134,9 +1134,9 @@ class ImageUtils:
             move_source: Move the file at ``source_file_path`` into the
                 library instead of copying it, for a source nothing reads
                 afterwards, such as a staged import's file: a rename on one
-                volume, a copy and delete across volumes, keeping its mtime
-                either way. The source is gone afterwards even when the import
-                fails.
+                volume, a copy and delete across volumes. The moved file's
+                mtime is set to now, the time it was published. The source is
+                gone afterwards even when the import fails.
         """
         if source_file is None:
             if not os.path.exists(source_file_path):
@@ -1145,6 +1145,10 @@ class ImageUtils:
             def write_part(part_path: str) -> None:
                 if move_source:
                     shutil.move(source_file_path, part_path)
+                    # A root scan leaves alone only files younger than its
+                    # settle window; with the upload's mtime it would index
+                    # this file before the import inserts its row.
+                    os.utime(part_path)
                 else:
                     shutil.copyfile(source_file_path, part_path)
 
