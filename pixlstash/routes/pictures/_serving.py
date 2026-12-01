@@ -12,7 +12,6 @@ lives here.
 
 import os
 import re
-from email.utils import formatdate
 from io import BytesIO
 
 from fastapi import HTTPException, Request, Response
@@ -273,17 +272,17 @@ def register_routes(router, server):
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
-        response = CheckedFileResponse(
-            file_path, stat_result=file_stat, media_type=media_type
-        )
-        try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        # FileResponse never answers If-None-Match, so the revalidation this
+        # policy asks for on every open is answered here.
+        etag = f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}"'
+        if request.headers.get("if-none-match") == etag:
+            response = Response(status_code=304)
+        else:
+            response = CheckedFileResponse(
+                file_path, stat_result=file_stat, media_type=media_type
+            )
+        response.headers["ETag"] = etag
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
         if pic.original_file_name:
             # Suggest the original filename when using "Save image as" in the browser.
             # Using 'inline' keeps the image rendering in-page while still providing

@@ -12,7 +12,7 @@ import logging
 import os
 from io import BytesIO
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from PIL import Image
 
@@ -41,7 +41,7 @@ def create_router(server) -> APIRouter:
         include_in_schema=False,
         responses={200: {"content": {"image/*": {}}}},
     )
-    def serve_shared_picture(token_slug: str):
+    def serve_shared_picture(request: Request, token_slug: str):
         # Split off the extension to recover the raw token value.
         name, dot_ext = os.path.splitext(token_slug)
         if not name or not dot_ext:
@@ -137,23 +137,19 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        from email.utils import formatdate
-
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        response = CheckedFileResponse(
-            file_path, stat_result=file_stat, media_type=media_type
-        )
-        try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            # Use no-cache so that token revocation takes effect on the next request.
-            # The ETag/Last-Modified headers still allow conditional GETs (304) so
-            # bandwidth is not wasted for unchanged files.
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache"
+        # Use no-cache so that token revocation takes effect on the next request.
+        # The ETag lets that request be a 304 for an unchanged file, answered
+        # here because FileResponse never answers If-None-Match.
+        etag = f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}"'
+        if request.headers.get("if-none-match") == etag:
+            response = Response(status_code=304)
+        else:
+            response = CheckedFileResponse(
+                file_path, stat_result=file_stat, media_type=media_type
+            )
+        response.headers["ETag"] = etag
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
     return router

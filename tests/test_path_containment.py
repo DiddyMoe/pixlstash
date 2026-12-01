@@ -1349,6 +1349,49 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     assert shared_as_png.status_code == 404
 
 
+def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
+    server, tmp_path
+):
+    """Both routes tell the browser to revalidate on every open, so a matching
+    If-None-Match is answered with an empty 304 that carries the validator and
+    policy again; any other validator still gets the whole file, and a revoked
+    link gets nothing, validator or not."""
+    folder = tmp_path / "refs"
+    picture = folder / "plain.png"
+    _write_png(str(picture))
+    pic_id = _add_picture(
+        server, str(picture), _add_reference_folder(server, str(folder))
+    )
+    owner = _owner(server)
+    share = mint_read_token(
+        owner, "share", resource_type="picture", resource_id=pic_id, watermark=False
+    )
+    anonymous = TestClient(server.api)
+    shared = f"http://testserver/share/{share}.png"
+
+    for client, url in ((owner, f"/pictures/{pic_id}.png"), (anonymous, shared)):
+        first = client.get(url)
+        assert (first.status_code, first.content) == (200, picture.read_bytes())
+        etag, policy = first.headers["etag"], first.headers["cache-control"]
+
+        again = client.get(url, headers={"If-None-Match": etag})
+        assert (again.status_code, again.content) == (304, b""), url
+        assert (again.headers["etag"], again.headers["cache-control"]) == (
+            etag,
+            policy,
+        )
+
+        stale = client.get(url, headers={"If-None-Match": 'W/"0-0"'})
+        assert (stale.status_code, stale.content) == (200, picture.read_bytes())
+
+    revoked = owner.delete(
+        f"{API_PREFIX}/users/me/tokens/by-resource",
+        params={"resource_type": "picture", "resource_id": pic_id},
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert anonymous.get(shared, headers={"If-None-Match": etag}).status_code == 404
+
+
 def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_path):
     """A genuine file of each format a picture is imported as, stored as the
     import stores it: an image under the name Pillow gives it, a reference
