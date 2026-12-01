@@ -1074,6 +1074,35 @@ def test_staging_import_looks_up_matches_once_per_batch_on_the_writer(
     assert [lookup["rows_visible"] for lookup in lookups] == [0, 4, 8], lookups
 
 
+def test_staging_import_announces_each_batch_as_it_lands(owner_server, monkeypatch):
+    """The grid hears of each batch's pictures once they are in the library."""
+    srv, client = owner_server
+    monkeypatch.setattr(picture_import_task, "_DEDUP_BATCH", 4, raising=False)
+    added: list[list[int]] = []
+    real_notify = srv.vault.notify
+
+    def _capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("change_kind") == "added"
+        ):
+            added.append(list(data["picture_ids"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(srv.vault, "notify", _capture)
+    files = [(f"b{i}.png", _png_bytes((90, 20 * i, 30))) for i in range(9)]
+
+    status = _staging_import(client, files)
+
+    assert status["imported_count"] == 9, status
+    batches = added[:3]
+    assert [len(ids) for ids in batches] == [4, 4, 1], added
+    assert sorted(id_ for ids in batches for id_ in ids) == sorted(
+        _picture_named(srv, name) for name, _data in files
+    )
+
+
 def test_staging_import_reads_each_candidate_once_per_batch(owner_server, monkeypatch):
     """Several staged files sharing one candidate read its vault file once."""
     srv, client = owner_server
@@ -1275,7 +1304,7 @@ def test_staging_import_failure_announces_the_pictures_it_added(
         if event_type == EventType.CHANGED_PICTURES
         and isinstance(data, dict)
         and data.get("change_kind") == "added"
-    ] == [added], events
+    ][-1] == added, events
 
 
 def test_staging_import_counts_a_picture_whose_refresh_fails_after_commit(

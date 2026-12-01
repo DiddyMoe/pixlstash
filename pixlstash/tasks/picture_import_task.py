@@ -118,8 +118,11 @@ class PictureImportTask(BaseTask):
     Live progress is exposed via ``_total_count`` / ``_processed_count`` and read
     by ``Vault._build_worker_progress_snapshot`` so the import surfaces as a task
     row in the frontend task manager, mirroring the detection / watch-folder
-    workers. Completion is announced by ``Vault._on_task_completed`` (a
-    ``CHANGED_PICTURES`` + ``PICTURE_IMPORTED`` broadcast). That callback sends
+    workers. Each committed batch's new pictures are announced with
+    ``CHANGED_PICTURES`` as the batch lands, so the grid fills during a long
+    import. Completion is announced by ``Vault._on_task_completed`` (a
+    ``CHANGED_PICTURES`` + ``PICTURE_IMPORTED`` broadcast naming every new
+    picture; the grid skips those it already shows). That callback sends
     nothing for a failed task, so when a batch fails after earlier batches
     added pictures, the task sends the same two events for those itself.
 
@@ -623,6 +626,15 @@ class PictureImportTask(BaseTask):
             self._apply_project(imported_ids)
             self._apply_set(imported_ids)
             self._apply_character(imported_ids)
+            self._vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": imported_ids,
+                    "source": "ui" if self._origin_client_id else "external",
+                    "origin_client_id": self._origin_client_id,
+                    "change_kind": "added",
+                },
+            )
         self._phase = "processing"
         return undecided
 
