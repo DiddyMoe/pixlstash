@@ -448,3 +448,38 @@ def test_pictures_endpoint_paginates_correctly():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+def test_grid_rows_leave_out_the_keys_nothing_set():
+    """A grid row carries only what the listing set: a field it never filled
+    (the scrapheap and likeness fields outside their views, `file_path` under
+    grid_lite) is left out, while a column that is null in the database is
+    still sent as null."""
+    tmp, client, server = _setup_server()
+    try:
+        _seed_pictures(server, total=1)
+        unset = {
+            "size_bytes",
+            "comfyui_models",
+            "purge_at",
+            "auto_purge_exempt",
+            "auto_purge_exempt_reason",
+            "character_likeness",
+        }
+        for url, left_out in (
+            (
+                "/pictures/stream?offset=0&batch_limit=10&fields=grid&grid_lite=true",
+                unset | {"file_path"},
+            ),
+            ("/pictures?fields=grid&limit=10", unset),
+        ):
+            resp = client.get(url)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            (row,) = body["pictures"] if isinstance(body, dict) else body
+            assert left_out.isdisjoint(row), (url, sorted(left_out & set(row)))
+            assert row["smart_score"] is None, url
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()

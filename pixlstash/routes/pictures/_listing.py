@@ -253,7 +253,7 @@ class GridPicture(BaseModel):
         description=(
             "`sort=CHARACTER_LIKENESS` only. Softmax-weighted cosine similarity "
             "of the picture's best face to `reference_character_id`'s reference "
-            "faces, 0.0-1.0, the value the rows are ordered by. `null` for "
+            "faces, 0.0-1.0, the value the rows are ordered by. Absent for "
             "every other sort."
         ),
         examples=[0.83],
@@ -1833,6 +1833,7 @@ def register_routes(router, server):
             "response header names the library the ids are of."
         ),
         response_model=list[GridPicture],
+        response_model_exclude_unset=True,
         responses={400: {"description": "Invalid sort mechanism."}},
     )
     def list_pictures(
@@ -1932,6 +1933,7 @@ def register_routes(router, server):
             "returned `next_offset` until `done` is true."
         ),
         response_model=StreamPicturesResponse,
+        response_model_exclude_unset=True,
         responses={
             400: {"description": "Invalid sort mechanism."},
         },
