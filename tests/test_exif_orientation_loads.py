@@ -135,6 +135,33 @@ def test_a_photo_whose_exif_cannot_be_written_back_loads_upright(
         assert max(abs(g - w) for g, w in zip(got, want)) < 40, (got, want)
 
 
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_a_large_photo_thumbnail_decodes_reduced_at_its_full_size_geometry(
+    tmp_path, orientation
+):
+    stored = (4000, 3000)
+    path = str(tmp_path / "photo.jpg")
+    _quadrants().resize(stored, Image.NEAREST).save(
+        path, "JPEG", quality=90, exif=_unwritable_exif(orientation)
+    )
+    upright = stored[::-1] if orientation == 6 else stored
+
+    with Image.open(path) as img:
+        rendered = ImageUtils.render_thumbnail(img)
+        decoded = img.size
+
+    # A quarter-scale decode is the smallest that still covers the bitmap.
+    assert decoded == (1000, 750), "the photo was decoded at full size"
+    thumbnail_bytes, bmp_w, bmp_h, _crop = rendered
+    assert (bmp_w, bmp_h) == ImageUtils.thumbnail_bitmap_size(*upright)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as thumbnail:
+        arr = np.array(thumbnail.convert("RGB"))
+    assert arr.shape[:2] == (bmp_h, bmp_w)
+    want = _upright_by_6() if orientation == 6 else np.array(_quadrants())
+    for got, expected in zip(_quadrant_samples(arr), _quadrant_samples(want)):
+        assert max(abs(g - e) for g, e in zip(got, expected)) < 40, (got, expected)
+
+
 def test_a_resized_share_copy_of_such_a_photo_is_made_upright(tmp_path):
     image_root = tmp_path / "library"
     image_root.mkdir()

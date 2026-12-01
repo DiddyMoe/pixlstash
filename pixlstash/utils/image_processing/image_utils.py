@@ -856,7 +856,9 @@ class ImageUtils:
         sized by :meth:`thumbnail_bitmap_size`, plus the face-weighted square-crop
         rectangle *within* that bitmap for clients that render a square cell.
 
-        Accepts either a PIL Image or a numpy array (OpenCV BGR image).
+        Accepts either a PIL Image or a numpy array (OpenCV BGR image). A PIL
+        JPEG not loaded yet is decoded at the smallest scale that covers the
+        bitmap, which changes its ``size``; read its size and metadata first.
         ``face_bboxes`` are ``[x1, y1, x2, y2]`` boxes in the SOURCE image's pixel
         space (optional); when omitted the square crop is landscape-centred and
         portrait-top-anchored.
@@ -870,21 +872,32 @@ class ImageUtils:
 
         try:
             if isinstance(img, Image.Image):
-                pil_img = img.copy()
-                pil_img = ImageUtils.apply_exif_orientation(pil_img)
+                stored_w, stored_h = img.size
+                dims = ImageUtils.thumbnail_bitmap_size(
+                    stored_w, stored_h, short_edge, long_edge_cap
+                )
+                if dims is not None:
+                    img.draft("RGB", dims)
+                decoded_size = img.size
+                pil_img = ImageUtils.apply_exif_orientation(img.copy())
+                # Geometry comes from the full size; a turn swaps its axes.
+                if pil_img.size == decoded_size:
+                    src_w, src_h = stored_w, stored_h
+                else:
+                    src_w, src_h = stored_h, stored_w
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+                src_w, src_h = pil_img.width, pil_img.height
             if pil_img.mode not in ("RGB", "L"):
                 pil_img = pil_img.convert("RGB")
 
-            src_w, src_h = pil_img.width, pil_img.height
             dims = ImageUtils.thumbnail_bitmap_size(
                 src_w, src_h, short_edge, long_edge_cap
             )
             if dims is None:
                 return None
             bmp_w, bmp_h = dims
-            if (bmp_w, bmp_h) != (src_w, src_h):
+            if (bmp_w, bmp_h) != pil_img.size:
                 pil_img = pil_img.resize((bmp_w, bmp_h), resample=Image.LANCZOS)
 
             thumbnail_bytes = ImageUtils._encode_thumbnail(pil_img)
