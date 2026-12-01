@@ -75,6 +75,8 @@ def _wait_for_export(client, task_id, timeout_s=30, poll_interval=0.2):
 
 
 def test_pictures_export_produces_valid_zip():
+    """Its pictures are stored: JPEG, PNG and WebP are compressed already, so
+    deflating them saves about 0.1% at a twentieth of the speed."""
     temp_dir, client, server = _setup()
     try:
         _upload_picture(client)
@@ -94,6 +96,9 @@ def test_pictures_export_produces_valid_zip():
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
+        with zipfile.ZipFile(buf) as zf:
+            [picture] = [i for i in zf.infolist() if i.filename.endswith(".png")]
+        assert picture.compress_type == zipfile.ZIP_STORED
     finally:
         server.close()
         temp_dir.cleanup()
@@ -275,6 +280,15 @@ def test_project_export_produces_valid_zip():
         resp = client.post("/projects", json={"name": "ExportTestProject"})
         assert resp.status_code == 200
         project_id = resp.json()["id"]
+        pid = _upload_picture(client)
+        resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
+        set_id = resp.json()["picture_set"]["id"]
+        resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+        assert resp.status_code == 200, resp.text
+        resp = client.patch(
+            f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
+        )
+        assert resp.status_code == 200, resp.text
 
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
@@ -283,7 +297,9 @@ def test_project_export_produces_valid_zip():
         buf = BytesIO(resp.content)
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
+            [picture] = [i for i in zf.infolist() if "/pictures/" in i.filename]
         assert any("project.json" in n for n in names)
+        assert picture.compress_type == zipfile.ZIP_STORED
     finally:
         server.close()
         temp_dir.cleanup()

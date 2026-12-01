@@ -1630,7 +1630,9 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            # Stored: JPEG, PNG and WebP are compressed already, so deflate
+            # saves about 0.1% at a twentieth of the speed.
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zip_file:
                 ExportUtils._write_export_pictures(
                     _ZipSink(zip_file),
                     server,

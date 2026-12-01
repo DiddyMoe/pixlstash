@@ -938,7 +938,9 @@ def create_router(server) -> APIRouter:
 
         root = _safe(project_data["name"])
         buf = io.BytesIO()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # Stored: pictures are compressed already. An attachment can be any
+        # kind of file, so it is deflated.
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
             pictures_sink = (
                 _WatermarkSink(zf, watermark_bytes) if watermark_bytes else zf
             )
@@ -1028,7 +1030,9 @@ def create_router(server) -> APIRouter:
                         used_attachment_names, att["original_filename"]
                     )
                     try:
-                        zf.write(full, f"{root}/attachments/{fname}")
+                        zf.write(
+                            full, f"{root}/attachments/{fname}", zipfile.ZIP_DEFLATED
+                        )
                     except OSError as exc:
                         logger.debug("Failed to add attachment to export ZIP: %s", exc)
 
