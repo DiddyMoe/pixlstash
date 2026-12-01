@@ -943,7 +943,9 @@ class JoyCaptionPlugin(TaggerPlugin):
                 continue
             try:
                 with open(path_str, "rb", opener=regular_file_opener) as handle:
-                    image = Image.open(handle).convert("RGB")
+                    image = Image.open(handle)
+                    image.draft("RGB", (512, 512))
+                    image = image.convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
@@ -997,7 +999,9 @@ class JoyCaptionPlugin(TaggerPlugin):
                 continue
             try:
                 with open(path_str, "rb", opener=regular_file_opener) as handle:
-                    image = Image.open(handle).convert("RGB")
+                    image = Image.open(handle)
+                    image.draft("RGB", (640, 640))
+                    image = image.convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

@@ -3,9 +3,11 @@
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins import florence2, joycaption
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 
@@ -309,3 +311,42 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     )
     assert workflow.active_model_version() == "v43"
     assert feeds_anomaly_score(workflow.active_model_version())
+
+
+# --- Caption plugins' decode -------------------------------------------------
+
+
+def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeypatch):
+    """Florence-2 and JoyCaption shrink a picture to 512 or 640 pixels before
+    the model sees it, so a large JPEG is decoded at a reduced scale instead of
+    at full size first."""
+    path = str(tmp_path / "large.jpg")
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90)
+    decoded = []
+    for module in (florence2, joycaption):
+
+        def resize(image, max_dim, _resize=module._resize_to_max_dim):
+            decoded.append(image.size)
+            return _resize(image, max_dim)
+
+        monkeypatch.setattr(module, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+    describer = joycaption.JoyCaptionPlugin()
+    describer._service = SimpleNamespace(
+        generate_caption=lambda image, *_a: "caption",
+        generate_captions_batch=lambda images, *_a: ["tag"] * len(images),
+    )
+
+    def sizes(call):
+        decoded.clear()
+        call()
+        return set(decoded)
+
+    assert [
+        sizes(lambda: florence.generate_caption(path)),
+        sizes(lambda: florence.generate_captions_batch([path])),
+        sizes(lambda: describer.tag_images([path], {})),
+        sizes(lambda: describer.generate_descriptions([path], {})),
+    ] == [{(1280, 960)}] * 4

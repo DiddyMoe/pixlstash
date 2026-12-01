@@ -377,7 +377,9 @@ class Florence2Service:
                         break
             else:
                 with open(image_path, "rb", opener=regular_file_opener) as handle:
-                    image = Image.open(handle).convert("RGB")
+                    image = Image.open(handle)
+                    image.draft("RGB", (640, 640))
+                    image = image.convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
@@ -434,7 +436,9 @@ class Florence2Service:
                     return {}
                 try:
                     with open(image_path, "rb", opener=regular_file_opener) as handle:
-                        image = Image.open(handle).convert("RGB")
+                        image = Image.open(handle)
+                        image.draft("RGB", (640, 640))
+                        image = image.convert("RGB")
                     image = _resize_to_max_dim(image, max_dim=640)
                     valid_items.append((image_path, image))
                 except Exception as image_error:
