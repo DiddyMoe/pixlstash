@@ -2885,6 +2885,44 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
     assert live_id in _ids(responses["no-project list"])
 
 
+def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(
+    client, server
+):
+    """The tag list, the import folders and the history answer during a write.
+
+    Every open tab refetches the history after each burst of tagger events, and
+    the tag list counts every tag in the library. Queued on the single writer,
+    each waits behind the write in progress and then holds back the next one.
+    """
+    picture_id = _upload(client)
+    added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "heldwriter"})
+    assert added.status_code == 200, added.text
+
+    requests = {
+        "tag list": lambda: client.get(f"{API}/tags"),
+        "import folders": lambda: client.get(f"{API}/import-folders"),
+        "history": lambda: client.get(f"{API}/operations"),
+        "undo state": lambda: client.get(f"{API}/operations/undo-state"),
+    }
+    responses = {}
+    blocked = []
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        with _writer_held(server):
+            for label, send in requests.items():
+                pending = pool.submit(send)
+                try:
+                    responses[label] = pending.result(timeout=_READ_DEADLINE_S)
+                except TimeoutError:
+                    blocked.append(label)
+
+    assert blocked == [], f"waited on the held writer: {blocked}"
+    for label, response in responses.items():
+        assert response.status_code == 200, f"{label}: {response.text}"
+    assert "heldwriter" in {row["tag"] for row in responses["tag list"].json()}
+    assert responses["history"].json(), "the history came back empty"
+    assert responses["undo state"].json()["can_undo"] is True
+
+
 def test_thumbnail_faces_and_geometry_come_from_one_committed_state(
     client, server, monkeypatch
 ):

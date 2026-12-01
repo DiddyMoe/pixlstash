@@ -677,7 +677,7 @@ def create_router(server) -> APIRouter:
                     if tag and not is_excluded(tag, exclusions)
                 ]
 
-            return server.vault.db.run_task(fetch)
+            return server.vault.db.run_immediate_read_task(fetch)
         except Exception as exc:
             logger.error("Failed to list all tags: %s", exc)
             raise HTTPException(status_code=500, detail="Failed to list tags")

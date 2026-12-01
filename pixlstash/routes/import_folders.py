@@ -159,10 +159,7 @@ def create_router(server) -> APIRouter:
             }
             return folders, stats_by_folder
 
-        folders, stats_by_folder = server.vault.db.run_task(
-            fetch,
-            priority=DBPriority.IMMEDIATE,
-        )
+        folders, stats_by_folder = server.vault.db.run_immediate_read_task(fetch)
         responses = []
         for folder in folders:
             count, latest = stats_by_folder.get(folder.folder, (0, None))
