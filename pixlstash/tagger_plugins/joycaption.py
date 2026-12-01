@@ -18,6 +18,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.model_utils import from_pretrained_local_first
 from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.caption_utils import sanitise_tag
@@ -945,7 +946,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 with open(path_str, "rb", opener=regular_file_opener) as handle:
                     image = Image.open(handle)
                     image.draft("RGB", (512, 512))
-                    image = image.convert("RGB")
+                    image = ImageUtils.apply_exif_orientation(image).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
@@ -1001,7 +1002,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 with open(path_str, "rb", opener=regular_file_opener) as handle:
                     image = Image.open(handle)
                     image.draft("RGB", (640, 640))
-                    image = image.convert("RGB")
+                    image = ImageUtils.apply_exif_orientation(image).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

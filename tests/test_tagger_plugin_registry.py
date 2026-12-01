@@ -320,9 +320,11 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
 def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeypatch):
     """Florence-2 and JoyCaption shrink a picture to 512 or 640 pixels before
     the model sees it, so a large JPEG is decoded at a reduced scale instead of
-    at full size first."""
+    at full size first, and a photo stored on its side is turned upright."""
     path = str(tmp_path / "large.jpg")
-    Image.new("RGB", (2560, 1920), "white").save(path, quality=90)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
     decoded = []
     for module in (florence2, joycaption):
 
@@ -350,7 +352,7 @@ def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeyp
         sizes(lambda: florence.generate_captions_batch([path])),
         sizes(lambda: describer.tag_images([path], {})),
         sizes(lambda: describer.generate_descriptions([path], {})),
-    ] == [{(1280, 960)}] * 4
+    ] == [{(960, 1280)}] * 4
 
 
 def test_florence_loads_a_caption_batch_side_by_side(tmp_path, monkeypatch):

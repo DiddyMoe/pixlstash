@@ -381,7 +381,7 @@ class Florence2Service:
                 with open(image_path, "rb", opener=regular_file_opener) as handle:
                     image = Image.open(handle)
                     image.draft("RGB", (640, 640))
-                    image = image.convert("RGB")
+                    image = ImageUtils.apply_exif_orientation(image).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
@@ -435,7 +435,7 @@ class Florence2Service:
                 with open(image_path, "rb", opener=regular_file_opener) as handle:
                     image = Image.open(handle)
                     image.draft("RGB", (640, 640))
-                    image = image.convert("RGB")
+                    image = ImageUtils.apply_exif_orientation(image).convert("RGB")
                 return _resize_to_max_dim(image, max_dim=640)
             except Exception as image_error:
                 logger.error(
