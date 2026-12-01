@@ -380,9 +380,14 @@ class QualityTask(BaseTask):
         def persist_metadata(
             session: Session, updates: list[tuple[int, str, int, int]]
         ):
+            pictures = {
+                pic.id: pic
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_([pid for pid, *_ in updates]))
+                ).all()
+            }
             for pic_id, fmt, width, height in updates:
-                with session.no_autoflush:
-                    db_pic = session.get(Picture, pic_id)
+                db_pic = pictures.get(pic_id)
                 if db_pic is None:
                     continue
                 db_pic.format = fmt

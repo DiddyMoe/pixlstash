@@ -574,11 +574,14 @@ def test_all_dirty_pictures_get_their_own_hash_in_one_flush(server):
     )
 
 
-def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
-    """The ML writers look each picture up after changing the one before it.
+def test_a_writer_job_reads_and_rehashes_its_pictures_once(server):
+    """An ML writer job reads its pictures in one SELECT and rehashes them in one flush.
 
-    A lookup that flushed the previous picture would run the hook once per
-    picture, inside the write transaction, instead of once for the job.
+    A per-picture lookup runs the hook once per picture if it flushes the one
+    before it, and costs a statement per picture on the single writer thread
+    even if it does not. Each statement there waits its turn for the GIL while
+    inference threads are busy, which holds the writer, and any import queued
+    behind it, for tens of seconds per 64-picture job.
     """
     picture_ids = _create_pictures(server, 5)
     writers = [
@@ -598,7 +601,7 @@ def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
         ),
     ]
 
-    def hash_writes(writer) -> int:
+    def hash_writes_and_single_reads(writer) -> tuple[int, int]:
         with _HashHookStatementCounter(server) as counter:
 
             def _do(session):
@@ -606,12 +609,21 @@ def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
                 writer(session)
 
             server.vault.db.run_task(_do)
-        return sum(
+        hash_writes = sum(
             sql.startswith("update picture set metadata_hash")
             for sql in counter.statements
         )
+        single_reads = sum(
+            sql.endswith("from picture where picture.id = ?")
+            for sql in counter.full_statements
+        )
+        return hash_writes, single_reads
 
-    assert [hash_writes(writer) for writer in writers] == [1, 1, 1]
+    assert [hash_writes_and_single_reads(writer) for writer in writers] == [
+        (1, 0),
+        (1, 0),
+        (1, 0),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -743,14 +755,16 @@ def _stored_and_fresh(server, picture_id: int) -> tuple:
 def _counted_write(server, picture_id: int, mutate) -> _HashHookStatementCounter:
     """Load the picture, then count the hook's statements for *mutate* + commit.
 
-    The picture is loaded before the counter is bound, so its own SELECT is not
-    counted and a writer's ``session.get`` hits the identity map.
+    Counting starts at the first flush, where the hook runs, so the picture's
+    own SELECT and a writer's read of the pictures it writes are not counted.
     """
     with _HashHookStatementCounter(server) as counter:
 
         def _do(session):
             pic = session.get(Picture, picture_id)
-            counter.bind_current_thread()
+            event.listen(
+                session, "before_flush", lambda *_: counter.bind_current_thread()
+            )
             mutate(session, pic)
             session.commit()
 
@@ -788,7 +802,9 @@ def _write_ocr_text(session, pic):
 
 def _write_text_embedding(session, pic):
     # The shape of ``TextEmbeddingTask.run``'s nested ``update_pictures``.
-    db_pic = session.get(Picture, pic.id)
+    db_pic = session.execute(
+        sa_select(Picture).where(Picture.id.in_([pic.id]))
+    ).scalar_one()
     db_pic.text_embedding = np.ones(8, dtype=np.float32).tobytes()
     session.add(db_pic)
 
@@ -805,8 +821,7 @@ def _write_text_embedding(session, pic):
 def test_derived_column_write_issues_no_hash_statements(server, writer, column):
     """A write to columns the digest skips leaves the hash alone, for free.
 
-    These are the background writers that touch every picture in the library,
-    each one a ``session.get`` loop on the writer thread.
+    These are the background writers that touch every picture in the library.
     """
     picture_id = _create_described_picture(server)
     before, _ = _stored_and_fresh(server, picture_id)

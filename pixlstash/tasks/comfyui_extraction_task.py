@@ -231,6 +231,19 @@ class ComfyUIExtractionTask(BaseTask):
 
         def persist(session: Session, rows: list[tuple]):
             vanished: list[str] = []
+            pids = [row[0] for row in rows]
+            pictures = {
+                pic.id: pic
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_(pids))
+                ).all()
+            }
+            generations = {
+                generation.picture_id: generation
+                for generation in session.exec(
+                    select(Generation).where(Generation.picture_id.in_(pids))
+                ).all()
+            }
             for (
                 pid,
                 pos_prompt,
@@ -239,8 +252,7 @@ class ComfyUIExtractionTask(BaseTask):
                 clear_embedding,
                 write_comfyui,
             ) in rows:
-                with session.no_autoflush:
-                    db_pic = session.get(Picture, pid)
+                db_pic = pictures.get(pid)
                 if db_pic is None:
                     # Destroyed while its file was being read. Its delete queued
                     # the cascade already, but that may have run before the
@@ -303,8 +315,7 @@ class ComfyUIExtractionTask(BaseTask):
                             (db_pic.run_workflow_id, db_pic.workflow_structural_hash)
                         )
                     if db_pic.workflow_instance_hash is not None:
-                        with session.no_autoflush:
-                            generation = session.get(Generation, pid)
+                        generation = generations.get(pid)
                         if generation is None:
                             session.add(Generation(picture_id=pid, seed=seed))
                         elif seed is not None:

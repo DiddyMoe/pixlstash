@@ -91,9 +91,14 @@ class PixelShaTask(BaseTask):
     def _persist_pixel_shas(session: Session, updates: list[tuple[int, str]]) -> list:
         """Write the digests in one transaction."""
         changed = []
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_([pid for pid, _ in updates]))
+            ).all()
+        }
         for picture_id, digest in updates:
-            with session.no_autoflush:
-                pic = session.get(Picture, picture_id)
+            pic = pictures.get(picture_id)
             if pic is None:
                 continue
             pic.pixel_sha = digest

@@ -90,9 +90,14 @@ class OrientationTask(BaseTask):
         mirror describing a file that no longer exists.
         """
         changed = []
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_([pid for pid, _ in updates]))
+            ).all()
+        }
         for picture_id, orientation in updates:
-            with session.no_autoflush:
-                pic = session.get(Picture, picture_id)
+            pic = pictures.get(picture_id)
             if pic is None or pic.orientation is not None:
                 continue
             pic.orientation = orientation

@@ -1446,16 +1446,19 @@ class TagTask(BaseTask):
         # Filter to pictures that still exist - a reference folder removal can
         # delete pictures while a tag task is already in flight, causing FK
         # violations when TagPrediction rows are flushed for a gone picture.
-        existing_picture_ids: set[int] = set(
-            session.exec(select(Picture.id).where(Picture.id.in_(picture_ids))).all()
-        )
-        picture_ids = [pid for pid in picture_ids if pid in existing_picture_ids]
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_(picture_ids))
+            ).all()
+        }
+        picture_ids = [pid for pid in picture_ids if pid in pictures]
         if not picture_ids:
             return 0
         label_scores_by_pic_id = {
             pid: scores
             for pid, scores in label_scores_by_pic_id.items()
-            if pid in existing_picture_ids
+            if pid in pictures
         }
         # A tag the user removed from tagging gets no prediction row, neither
         # from its score nor from the applied-tag fallback below.
@@ -1467,7 +1470,7 @@ class TagTask(BaseTask):
         tags_by_pic_id = {
             pid: set(filter_tag_names(tags, exclusions))
             for pid, tags in tags_by_pic_id.items()
-            if pid in existing_picture_ids
+            if pid in pictures
         }
 
         # Snapshot the scorer's anomaly inputs before any prediction row is touched:
@@ -1606,8 +1609,7 @@ class TagTask(BaseTask):
             # Compute tag_uncertainty from model confidences.
             confs = list(label_scores.values())
             uncertainty = float(max(min(c, 1.0 - c) for c in confs)) if confs else 0.0
-            with session.no_autoflush:
-                pic = session.get(Picture, picture_id)
+            pic = pictures.get(picture_id)
             if pic is not None:
                 pic.tag_uncertainty = uncertainty
 

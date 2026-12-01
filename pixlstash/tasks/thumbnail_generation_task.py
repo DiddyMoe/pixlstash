@@ -25,7 +25,7 @@ import ast
 import os
 
 from PIL import Image
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
@@ -156,9 +156,14 @@ class ThumbnailGenerationTask(BaseTask):
 
         def _persist(session: Session, updates: dict[int, dict]):
             changed = 0
+            pictures = {
+                pic.id: pic
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_(list(updates)))
+                ).all()
+            }
             for pic_id, columns in updates.items():
-                with session.no_autoflush:
-                    db_pic = session.get(Picture, pic_id)
+                db_pic = pictures.get(pic_id)
                 if db_pic is None:
                     continue
                 for key, value in columns.items():

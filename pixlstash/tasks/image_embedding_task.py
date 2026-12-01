@@ -1107,9 +1107,14 @@ class ImageEmbeddingTask(BaseTask):
     @staticmethod
     def _save_results(session: Session, updates):
         updated_ids = []
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_([pid for pid, *_ in updates]))
+            ).all()
+        }
         for pid, emb_bytes, score, phash in updates:
-            with session.no_autoflush:
-                pic = session.get(Picture, pid)
+            pic = pictures.get(pid)
             if pic:
                 pic.image_embedding = emb_bytes
                 # Scored against the embedding just replaced; re-queue it.

@@ -1161,9 +1161,14 @@ class FaceExtractionTask(BaseTask):
                 )
                 raise
 
+            pictures = {
+                picture.id: picture
+                for picture in session.exec(
+                    select(Picture).where(Picture.id.in_([pid for pid, _ in crops]))
+                ).all()
+            }
             for picture_id, crop in crops:
-                with session.no_autoflush:
-                    picture = session.get(Picture, picture_id)
+                picture = pictures.get(picture_id)
                 if picture is None or picture.file_path != read_paths.get(picture_id):
                     continue
                 if crop:

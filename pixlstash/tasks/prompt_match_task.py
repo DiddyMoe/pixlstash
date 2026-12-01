@@ -154,9 +154,14 @@ def _persist(session: Session, updates: list[tuple[int, str, bytes, float]]) -> 
     and the new inputs would never be scored.
     """
     changed = []
+    pictures = {
+        pic.id: pic
+        for pic in session.exec(
+            select(Picture).where(Picture.id.in_([pid for pid, *_ in updates]))
+        ).all()
+    }
     for picture_id, prompt, image_blob, score in updates:
-        with session.no_autoflush:
-            pic = session.get(Picture, picture_id)
+        pic = pictures.get(picture_id)
         if pic is None:
             continue
         if pic.comfyui_positive_prompt != prompt or (

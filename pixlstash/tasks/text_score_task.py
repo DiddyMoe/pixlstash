@@ -91,8 +91,14 @@ class TextScoreTask(BaseTask):
     ) -> list:
         """Write text_score values directly to Picture rows in a single transaction."""
         changed = []
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_([pid for pid, _ in updates]))
+            ).all()
+        }
         for picture_id, score in updates:
-            pic = session.get(Picture, picture_id)
+            pic = pictures.get(picture_id)
             if pic is None:
                 continue
             pic.text_score = score

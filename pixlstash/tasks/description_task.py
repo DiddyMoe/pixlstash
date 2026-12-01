@@ -4,7 +4,7 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
@@ -237,14 +237,19 @@ class DescriptionTask(BaseTask):
         # description (rule 3) - never persist a machine-regenerated caption
         # onto it, even if one was generated for an in-flight task.
         locked = locked_picture_ids(session, list(generated))
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_(list(generated)))
+            ).all()
+        }
         changed = []
         edited = []
         scrapped = []
         for pid, description in generated.items():
             if pid in locked:
                 continue
-            with session.no_autoflush:
-                db_pic = session.get(Picture, pid)
+            db_pic = pictures.get(pid)
             if db_pic is None:
                 continue
             if db_pic.deleted:

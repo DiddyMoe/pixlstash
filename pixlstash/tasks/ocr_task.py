@@ -155,8 +155,14 @@ class OcrTask(BaseTask):
     def _persist_text(session: Session, results: dict[int, list]) -> list:
         """Write ``ocr_text`` and ``ocr_words`` for each picture read."""
         changed = []
+        pictures = {
+            pic.id: pic
+            for pic in session.exec(
+                select(Picture).where(Picture.id.in_(list(results)))
+            ).all()
+        }
         for picture_id, lines in results.items():
-            pic = session.get(Picture, picture_id)
+            pic = pictures.get(picture_id)
             if pic is None:
                 continue
             pic.ocr_text = "\n".join(
