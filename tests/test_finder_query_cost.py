@@ -65,6 +65,7 @@ from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtraction
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
+from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_quality_finder import MissingQualityFinder
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
@@ -1054,6 +1055,19 @@ def test_source_face_probe_is_served_by_the_source_picture_index(tmp_path):
         assert plan[0].startswith(
             "SEARCH picture USING INDEX ix_picture_source_picture_id"
         ), plan
+
+
+def test_the_likeness_finder_reads_one_row_per_state_check(tmp_path):
+    """The turn needs only whether the queue, the ready candidates and the
+    pairs have a row, so none of the three is counted whole."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        with _StatementRecorder(vault.db._engine, "likeness") as rec:
+            assert MissingLikenessFinder(vault.db).find_task() is None
+
+        assert len(rec.statements) == 3, rec.statements
+        for statement in rec.statements:
+            assert "count(" not in statement, statement
+            assert " limit " in statement, statement
 
 
 def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):
