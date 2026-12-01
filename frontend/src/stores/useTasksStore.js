@@ -15,8 +15,9 @@ import { useImportArrivalsStore } from "./useImportArrivalsStore";
 import { useNoticeStore } from "./useNoticeStore";
 import { useSidebarStore } from "./useSidebarStore";
 
-// Adaptive poll cadence (ms). Fast while the Tasks tab is open or something is
-// actively running; slow when the app is merely idle-watching for new work.
+// Adaptive poll cadence (ms). Fast while the Tasks tab is open or a job the
+// user started is in flight; slow otherwise, since each poll runs
+// library-wide counts on the server.
 const POLL_INTERVAL_ACTIVE_MS = 2000;
 const POLL_INTERVAL_IDLE_MS = 5000;
 
@@ -1214,10 +1215,16 @@ export const useTasksStore = defineStore("tasks", () => {
   // session that sent it, so its answer is dropped.
   let generation = 0;
 
+  // A run, download or training shows its progress outside the list too. The
+  // background workers show only in the list and the title bar's count, and an
+  // import follows its own status poll.
   function desiredInterval() {
-    return tasksTabOpen.value || hasActiveTasks.value
-      ? POLL_INTERVAL_ACTIVE_MS
-      : POLL_INTERVAL_IDLE_MS;
+    const watched =
+      tasksTabOpen.value ||
+      activeEntries.value.some(
+        (entry) => entry.kind !== "pixlstash" && entry.kind !== "import",
+      );
+    return watched ? POLL_INTERVAL_ACTIVE_MS : POLL_INTERVAL_IDLE_MS;
   }
 
   async function fetchProgress() {
