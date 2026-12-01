@@ -1093,6 +1093,24 @@ def test_tag_prediction_count_checks_predictions_before_tags(tmp_path):
         assert searches.index("tag_prediction") < searches.index("tag"), plan
 
 
+def test_face_extraction_probe_does_not_scan_the_picture_table(tmp_path):
+    """The no-face check runs over ids from a covering index, so a picture row
+    (a page each, with its embeddings) is read only for a picture with no face
+    rows, not for every picture in id order."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+        with _StatementRecorder(
+            vault.db._engine, "not (exists (select 1 from face"
+        ) as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: MissingFaceExtractionFinder._fetch_missing_features(s, 8)
+            )
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert "SCAN picture" not in plan, plan
+        assert any("picture_1 USING COVERING INDEX" in line for line in plan), plan
+
+
 def test_quality_probe_and_count_read_a_picture_row_only_for_an_unscored_id(
     tmp_path,
 ):

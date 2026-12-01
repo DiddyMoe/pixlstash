@@ -2,7 +2,7 @@ import threading
 from typing import Callable, Collection
 
 from sqlmodel import Session, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.utils.sql_chunking import not_in_json
@@ -143,8 +143,13 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         # pictures long enough to fill the window would otherwise hand back a
         # candidate list that claims nothing, forever, and the work behind them
         # would never be reached at all.
+        # The no-face check runs on an alias walked through a covering index:
+        # ordered by id, the plain form scans the picture table, reading every
+        # picture row (a page each, with its embeddings) on a finished library.
+        candidate = aliased(Picture)
+        faceless = select(candidate.id).where(~candidate.faces.any())
         stmt = select(Picture).where(
-            ~Picture.faces.any(), not_in_json(Picture.id, suppressed_ids)
+            Picture.id.in_(faceless), not_in_json(Picture.id, suppressed_ids)
         )
         return session.exec(
             stmt.options(selectinload(Picture.faces)).order_by(Picture.id).limit(limit)
