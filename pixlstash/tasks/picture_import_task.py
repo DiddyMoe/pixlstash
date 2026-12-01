@@ -1,6 +1,7 @@
 import os
 import shutil
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -26,6 +27,7 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
+from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
@@ -49,6 +51,12 @@ def _sidecar_stem(name: str) -> str:
 # batch is one writer-queued lookup and reads each matching library file at
 # most once, and the next batch sees the pictures this one added.
 _DEDUP_BATCH = 64
+
+# A root scan indexes a library file once it is _ROOT_SETTLE_S old, so a file
+# this import published must have its row by then. A batch decides no more
+# files this long after its first publish, and the next batch takes the rest;
+# the margin covers the insert's wait for the writer.
+_PUBLISH_WINDOW_S = _ROOT_SETTLE_S / 3
 
 
 @dataclass
@@ -90,7 +98,8 @@ class PictureImportTask(BaseTask):
     run under ``import_dedup_service.serialised_import``, so an overlapping
     import of the same content finds this one's pictures instead of adding them
     again. The staging directory is removed when the task ends, whether it
-    completed or failed.
+    completed or failed. A batch is cut short once ``_PUBLISH_WINDOW_S`` has
+    passed since its first publish, and the next batch takes the rest.
 
     The commit route hands the task a library read lease. It is released
     exactly once, by the task runner's completion callback (see
@@ -312,10 +321,9 @@ class PictureImportTask(BaseTask):
                     break
                 batch.append((entry, self._fingerprint(index, entry)))
                 if len(batch) >= _DEDUP_BATCH:
-                    self._settle_batch(batch, tally, subfolder)
-                    batch = []
-            if batch:
-                self._settle_batch(batch, tally, subfolder)
+                    batch = self._settle_batch(batch, tally, subfolder)
+            while batch:
+                batch = self._settle_batch(batch, tally, subfolder)
         except Exception as exc:
             if not tally.imported_ids:
                 raise
@@ -473,15 +481,21 @@ class PictureImportTask(BaseTask):
         batch: list[tuple[dict, Optional[ContentFingerprint]]],
         tally: _ImportTally,
         subfolder: Optional[str],
-    ) -> None:
-        """Decide one batch of staged files and add its new pictures.
+    ) -> list[tuple[dict, Optional[ContentFingerprint]]]:
+        """Decide a batch of staged files and add its new pictures.
 
         The lookup, the decisions and the insert hold the import lock, so an
         overlapping import looks up only after this batch's pictures exist. The
         batch's outcomes are recorded once its pictures are in the library.
+
+        Returns:
+            The files left undecided once ``_PUBLISH_WINDOW_S`` had passed
+            since this batch's first publish, for the next batch.
         """
         fingerprints = [fp for _entry, fp in batch if fp is not None]
         decided: list[tuple[dict, str, Optional[int]]] = []
+        undecided: list[tuple[dict, Optional[ContentFingerprint]]] = []
+        publish_deadline: Optional[float] = None
         # Each new picture with the staged entry it came from, whose folder
         # its caption is matched in.
         new_pictures: list[tuple[Picture, dict]] = []
@@ -511,7 +525,10 @@ class PictureImportTask(BaseTask):
                 live, scrapheaped = import_dedup_service.partition_confirmed_matches(
                     candidates, fingerprints, self._db.image_root
                 )
-            for entry, fingerprint in batch:
+            for position, (entry, fingerprint) in enumerate(batch):
+                if publish_deadline is not None and time.monotonic() > publish_deadline:
+                    undecided = batch[position:]
+                    break
                 match = None
                 if fingerprint is not None:
                     match = live.get(fingerprint) or scrapheaped.get(fingerprint)
@@ -519,6 +536,8 @@ class PictureImportTask(BaseTask):
                     entry, fingerprint, match, tally, subfolder
                 )
                 if pic is not None:
+                    if publish_deadline is None:
+                        publish_deadline = time.monotonic() + _PUBLISH_WINDOW_S
                     published.add(pic)
                     new_pictures.append((pic, entry))
                 decided.append((entry, outcome, picture_id))
@@ -605,6 +624,7 @@ class PictureImportTask(BaseTask):
             self._apply_set(imported_ids)
             self._apply_character(imported_ids)
         self._phase = "processing"
+        return undecided
 
     def _decide(
         self,

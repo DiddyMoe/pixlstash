@@ -36,6 +36,7 @@ from sqlmodel import select
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.routes.pictures import _import as import_mod
 from pixlstash.server import MAX_REQUEST_BODY_BYTES, Server
+from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.picture_import_task import PictureImportTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -1222,6 +1223,45 @@ def test_a_moved_staged_file_is_fresh_so_a_root_scan_leaves_it_to_the_import(sha
     published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
     # One second of slack for the filesystem's coarser clock.
     assert published.st_mtime >= committed_at - 1
+
+
+def test_a_slow_batch_inserts_what_it_published_before_a_root_scan_would_index_it(
+    shared, monkeypatch
+):
+    """A root scan indexes a library file once it is older than the settle
+    window, so a batch still publishing past that point would leave its early
+    files for a scan to add a second time."""
+    srv, client = shared
+    staging_id = _open_session(client)
+    parts = [_png_part(f"slow-batch-{n}.png", (201, 13 + n, 77)) for n in range(3)]
+    r = _stage(client, staging_id, parts)
+    assert r.status_code == 200, r.text
+    # Every file is past the window as soon as it is published.
+    monkeypatch.setattr(picture_import_task, "_PUBLISH_WINDOW_S", -1.0)
+    real_create = ImageUtils.create_picture_from_file
+    published: list[str] = []
+    unindexed_at_next_publish: list[str] = []
+
+    def create_after_checking_earlier_rows(*args, **kwargs):
+        indexed = set(
+            srv.vault.db.run_task(lambda s: s.exec(select(Picture.file_path)).all())
+        )
+        unindexed_at_next_publish.extend(p for p in published if p not in indexed)
+        pic = real_create(*args, **kwargs)
+        published.append(pic.file_path)
+        return pic
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "create_picture_from_file",
+        staticmethod(create_after_checking_earlier_rows),
+    )
+    r = client.post(f"{_STAGING}/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+
+    assert len(published) == 3, status
+    assert unindexed_at_next_publish == []
 
 
 def test_a_commit_racing_shutdown_leaves_the_session_open_and_the_library_free(
