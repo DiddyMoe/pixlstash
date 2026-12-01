@@ -221,7 +221,9 @@ def fetch_set_candidate_ids(
             .where(
                 Picture.deleted.is_(True)
                 if deleted_only
-                else Picture.deleted.is_(False)
+                # Not ``IS 0``, which from two sets walks every kept picture
+                # instead of the sets' members ("Probe cost").
+                else Picture.deleted.is_not(True)
             )
         ).all()
     ]

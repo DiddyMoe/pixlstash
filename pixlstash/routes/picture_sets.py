@@ -534,7 +534,9 @@ def create_router(server) -> APIRouter:
             if listed_ids:
                 member_conditions = [
                     PictureSetMember.set_id.in_(listed_ids),
-                    Picture.deleted.is_(False),
+                    # Not ``IS 0``, which from ten sets walks every kept
+                    # picture instead of the sets' members ("Probe cost").
+                    Picture.deleted.is_not(True),
                 ]
                 if project_filter is not None:
                     member_conditions.append(project_filter)
