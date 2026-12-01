@@ -688,6 +688,17 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server, client):
                 )
             ),
         ),
+        # Orientation is NULL on these rows, so the rotate first records it for
+        # each; the files do not exist, so nothing is turned after that.
+        _hash_writes_during(
+            server,
+            lambda: _ok(
+                client.post(
+                    f"{API}/pictures/rotate",
+                    json={"picture_ids": picture_ids, "direction": "cw"},
+                )
+            ),
+        ),
         _hash_writes_during(
             server,
             lambda: _ok(
@@ -696,7 +707,7 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server, client):
                 )
             ),
         ),
-    ] == [1, 1, 1]
+    ] == [1, 1, 1, 1]
 
 
 # ---------------------------------------------------------------------------

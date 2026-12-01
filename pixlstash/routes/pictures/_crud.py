@@ -2235,7 +2235,8 @@ def register_routes(router, server):
             """
             enforce_pictures_not_locked(session, ids, "rotate")
             for pid in ids:
-                pic = session.get(Picture, pid)
+                with session.no_autoflush:
+                    pic = session.get(Picture, pid)
                 if pic is None or pic.orientation is not None or not pic.file_path:
                     continue
                 path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
