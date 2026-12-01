@@ -6,6 +6,7 @@ optional HTTPS) for remote devices. These tests cover the config defaulting and
 the listener-config construction without binding any sockets.
 """
 
+import gc
 import json
 import logging
 import os
@@ -25,6 +26,14 @@ def _write_config(tmp_path, **overrides):
     with open(path, "w") as handle:
         json.dump(base, handle)
     return path
+
+
+@pytest.fixture(autouse=True)
+def frozen(monkeypatch):
+    """Record ``Server.run``'s freezes instead of freezing the test process."""
+    calls = []
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append(True))
+    return calls
 
 
 def test_init_server_config_adds_external_flag_to_fresh_config(tmp_path):
@@ -364,3 +373,36 @@ def test_an_exception_escaping_a_thread_is_logged_with_its_name(monkeypatch, cap
         and str(record.exc_info[1]) == "test-thread-failure"
     ]
     assert logged, "the thread's exception never reached the log"
+
+
+def test_run_freezes_the_startup_heap_before_serving(monkeypatch, frozen):
+    """Full collections skip what start-up built: it is frozen before serving."""
+    import uvicorn
+
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    frozen_when_serving = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            frozen_when_serving.append(len(frozen))
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    assert frozen_when_serving == [1]

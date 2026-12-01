@@ -1654,6 +1654,10 @@ class Server(
         # Every start path comes through here; the hook covers threads already
         # running, since a thread reads it when its exception escapes.
         threading.excepthook = _log_thread_exception
+        # What start-up built lives as long as the process. Frozen, it is left
+        # out of every later full collection, each of which otherwise walks it
+        # holding the GIL for a few hundred milliseconds.
+        gc.freeze()
         self._shutdown_on_lifespan = True
         version = self._get_version()
         host = self._server_config.get("host", "127.0.0.1")
