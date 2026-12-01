@@ -4741,10 +4741,10 @@ let rotateQueue = Promise.resolve();
  * ask, for a named set of cards, which is what a rotate needs: it has to settle
  * before the receipt narrates the turn.
  *
- * `fetchThumbnailsBatch` now also applies the server's URL over its own
- * `?v=<imported_at>` pre-fill, so `refreshGridImage`'s trailing batch would
- * eventually repair these tiles too - but it fires that batch un-awaited, and
- * "eventually" is not something a caller can sequence against.
+ * `fetchThumbnailsBatch` also applies the server's URL, so
+ * `refreshGridImage`'s trailing batch would eventually repair these tiles too -
+ * but it fires that batch un-awaited, and "eventually" is not something a
+ * caller can sequence against.
  *
  * Taking the server's URL verbatim - never stamping a buster here - is what
  * keeps the token a server contract rather than a mirror of one. Its shape
@@ -8340,26 +8340,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       square_crop_y: img?.square_crop_y,
       square_crop_side: img?.square_crop_side,
     }));
-    // Synchronously pre-fill thumbnail URLs from imported_at so <img> elements
-    // render immediately without waiting for the POST round trip. This is a
-    // placeholder with a placeholder's lifetime: the POST below replaces it
-    // with the server's own URL the moment that answers, because only the
-    // server's `?v=` token moves when a bitmap is regenerated. The POST also
-    // enriches face overlays and penalised-tag hints.
-    for (let i = 0; i < gridImages.length; i++) {
-      const gridImg = gridImages[i];
-      if (!gridImg.thumbnail && gridImg.id && gridImg.imported_at) {
-        const v = Math.floor(new Date(gridImg.imported_at).getTime() / 1000);
-        const rawUrl = `/pictures/thumbnails/${gridImg.id}.webp?v=${v}`;
-        gridImg.thumbnail = appendShareToken(
-          rawUrl.startsWith("http") ? rawUrl : `${props.backendUrl}${rawUrl}`,
-        );
-        allGridImages.value[start + i] = {
-          ...allGridImages.value[start + i],
-          thumbnail: gridImg.thumbnail,
-        };
-      }
-    }
+    // No URL is built here ahead of the answer: a client-made `?v=` can never
+    // equal the server's, so the tile would be downloaded once under each.
     ids = Array.from(
       new Set(
         gridImages
@@ -8382,15 +8364,10 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
         // The server owns the thumbnail URL. Its `?v=` token is the only thing
         // that moves when a bitmap is regenerated - the upgrade NULL-reset in
         // thumbnail_generation_task, a reference-folder source swap, an in-place
-        // rotate - so the answer always replaces whatever the card is carrying,
-        // including the `?v=<imported_at>` placeholder pre-filled just above.
-        // That placeholder is a stand-in until this arrives, never a
-        // replacement for it: gating on "didn't already have one" meant every
-        // card with an imported_at kept a token derived from its import date,
-        // which never changes again, and no regenerated thumbnail ever
-        // repainted. A card the server reports no URL for keeps what it has,
-        // so a still-processing picture is not blanked; a card that never had
-        // one stays null and goes down the retry path below.
+        // rotate - so the answer always replaces whatever the card is carrying.
+        // A card the server reports no URL for keeps what it has, so a
+        // still-processing picture is not blanked; a card that never had one
+        // stays null and goes down the retry path below.
         const thumbnailUrl =
           thumbObj && thumbObj.thumbnail ? thumbObj.thumbnail : null;
         if (thumbnailUrl) {

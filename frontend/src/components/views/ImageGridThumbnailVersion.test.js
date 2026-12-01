@@ -1,23 +1,15 @@
 // The grid's thumbnail URL has exactly one author: the server.
 //
-// `fetchThumbnailsBatch` pre-fills `/pictures/thumbnails/<id>.webp?v=<imported_at>`
-// synchronously so a tile paints before the thumbnails POST answers. That
-// optimisation is legitimate and is asserted here. What was not legitimate is
-// that the pre-fill then *won*: `missingThumbIds` was computed AFTER the
-// pre-fill had set `thumbnail`, so every card with an `imported_at` was filtered
-// out of it and the server's URL was never applied to it.
+// `ImageUtils.thumbnail_cache_version` makes the `?v=` token, and it is the only
+// thing that moves when a bitmap is regenerated: the upgrade NULL-reset in
+// `thumbnail_generation_task.py`, a reference-folder source swap, an in-place
+// rotate. So whenever the batch response carries a URL for a card, that URL is
+// the card's URL, whatever the card was carrying.
 //
-// `imported_at` never moves again for the life of a picture, so the consequence
-// was general and much larger than any one feature: no regenerated thumbnail
-// ever repaints in the grid. Not the upgrade NULL-reset in
-// `thumbnail_generation_task.py`, not a reference-folder source swap, not an
-// in-place rotate. `ImageUtils.thumbnail_cache_version` is documented as the
-// single source of truth that makes a regenerated bitmap refetch, and the grid
-// was discarding it.
-//
-// The fix is one rule: whenever the batch response carries a URL for a card,
-// that URL is the card's URL. The placeholder is a stand-in until the answer
-// arrives, never a replacement for it.
+// The grid builds no URL of its own while the thumbnails POST is in flight. One
+// keyed on anything else (`imported_at`, say) can never equal the server's, so
+// the browser would download every tile once under each, and the POST would
+// queue behind the first round of downloads.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -142,10 +134,7 @@ async function settle(wrapper) {
   await new Promise((r) => setTimeout(r, 0));
 }
 
-/**
- * One card, as the grid holds it before any thumbnail work: a real
- * `imported_at` (the overwhelmingly common case) and no URL yet.
- */
+/** One card, as the grid holds it before any thumbnail work: no URL yet. */
 function seedCard(wrapper, overrides = {}) {
   wrapper.vm.allGridImages = [
     {
@@ -201,10 +190,7 @@ beforeEach(() => {
 });
 
 describe("ImageGrid - the server owns the thumbnail URL", () => {
-  it("takes the server's URL even though the pre-fill already painted one", async () => {
-    // THE BUG. `imported_at` is present, so the pre-fill runs - and before the
-    // fix that alone was enough to keep the server's answer out of the card for
-    // the rest of its life.
+  it("takes the server's URL for a card that has none", async () => {
     const wrapper = mountGrid();
     await settle(wrapper);
     seedCard(wrapper);
@@ -238,9 +224,7 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
-  it("still paints a tile before the POST answers", async () => {
-    // The pre-fill is the reason the grid does not sit blank for a round trip.
-    // Keep it: the fix is about who wins afterwards, not about removing it.
+  it("gives a tile no URL but the server's, so it is downloaded once", async () => {
     const wrapper = mountGrid();
     await settle(wrapper);
     seedCard(wrapper);
@@ -248,35 +232,31 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     holdThumbnailPost = true;
     const batch = wrapper.vm.fetchThumbnailsBatch(0, 1);
 
-    // Synchronously, with the request still in flight.
-    expect(thumbnailOf(wrapper)).toMatch(
-      /^\/api\/v1\/pictures\/thumbnails\/7\.webp\?v=\d+&st=tok$/,
-    );
+    // With the request still in flight, the tile has nothing to download yet.
+    expect(thumbnailOf(wrapper)).toBeNull();
 
     heldThumbnailPost();
     await batch;
 
-    // ...and the answer replaces it once it lands.
     expect(thumbnailOf(wrapper)).toBe(
       "/api/v1/pictures/thumbnails/7.webp?v=1600x1200&st=tok",
     );
     wrapper.unmount();
   });
 
-  it("keeps the placeholder when the server has no thumbnail yet", async () => {
-    // A picture still being processed reports no URL. Blanking the tile it just
-    // painted would be a regression in the other direction, and the missing-
-    // thumbnail retry only fires for cards that never got one at all.
+  it("keeps the URL a card has when the server reports none", async () => {
+    // A picture still being processed reports no URL. Blanking the tile it
+    // already paints would be a regression in the other direction, and the
+    // missing-thumbnail retry only fires for cards that never got one at all.
     serverHasThumbnail = false;
+    const painted = "/api/v1/pictures/thumbnails/7.webp?v=1600x1200&st=tok";
     const wrapper = mountGrid();
     await settle(wrapper);
-    seedCard(wrapper);
+    seedCard(wrapper, { thumbnail: painted });
 
     await wrapper.vm.fetchThumbnailsBatch(0, 1);
 
-    expect(thumbnailOf(wrapper)).toMatch(
-      /^\/api\/v1\/pictures\/thumbnails\/7\.webp\?v=\d+&st=tok$/,
-    );
+    expect(thumbnailOf(wrapper)).toBe(painted);
     wrapper.unmount();
   });
 

@@ -95,7 +95,7 @@ function mountGrid() {
   });
 }
 
-/** Seed one mounted card, exactly as the grid's own pre-fill leaves it. */
+/** Seed one mounted card, painted with the URL it had before any rotate. */
 function seedCard(wrapper, overrides = {}) {
   wrapper.vm.allGridImages = [
     {
@@ -103,7 +103,6 @@ function seedCard(wrapper, overrides = {}) {
       idx: 0,
       format: "jpg",
       imported_at: "2026-08-01T10:00:00",
-      // The pre-filled URL: keyed on imported_at, which a rotate never moves.
       thumbnail: "/api/v1/pictures/thumbnails/42.webp?v=1754042400",
       thumbnail_width: 1600,
       thumbnail_height: 1200,

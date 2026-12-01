@@ -90,9 +90,7 @@ export class GridPage {
    *
    * Every caller here is asking "did the grid move?", and the picture id is in
    * the path; the token is a cache-buster that legitimately changes underneath
-   * a stationary grid. The card renders immediately with a placeholder token
-   * derived from `imported_at` and adopts the server's the moment the batch
-   * thumbnail POST answers — and the server's is `0` until a picture has been
+   * a stationary grid. The server's token is `0` until a picture has been
    * processed, so an unprocessed fixture picture flips token mid-load without
    * the grid moving at all. Comparing raw srcs made that a race: two specs
    * failed their first attempt and passed on retry.
