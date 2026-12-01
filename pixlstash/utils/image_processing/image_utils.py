@@ -409,7 +409,10 @@ class ImageUtils:
 
     @staticmethod
     def write_thumbnail_bytes(
-        image_root: Optional[str], file_path: Optional[str], thumbnail: bytes
+        image_root: Optional[str],
+        file_path: Optional[str],
+        thumbnail: bytes,
+        durable: bool = True,
     ) -> Optional[str]:
         """Write thumbnail bytes to disk and return the path, or None on failure.
 
@@ -421,6 +424,12 @@ class ImageUtils:
         can observe a 0-byte or partial file and cache a broken image. A rename
         is atomic on the same filesystem, so readers always see either the old
         or the new complete thumbnail, never a partial one.
+
+        With *durable* the bytes are also fsynced before the rename, so a power
+        cut cannot leave an empty file in place of a good thumbnail; serving
+        does not rebuild an empty one. A new picture's first thumbnail skips
+        it: the picture's own file is not synced either, and the import writes
+        it on one thread while holding the import lock.
         """
         if not thumbnail:
             return None
@@ -443,7 +452,8 @@ class ImageUtils:
                 tmp_path = handle.name
                 handle.write(thumbnail)
                 handle.flush()
-                os.fsync(handle.fileno())
+                if durable:
+                    os.fsync(handle.fileno())
             os.replace(tmp_path, thumb_path)
             return thumb_path
         except Exception as exc:
@@ -1429,7 +1439,7 @@ class ImageUtils:
 
         if thumbnail_bytes:
             saved_thumb = ImageUtils.write_thumbnail_bytes(
-                image_root_path, picture_file_path, thumbnail_bytes
+                image_root_path, picture_file_path, thumbnail_bytes, durable=False
             )
             if not saved_thumb:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
