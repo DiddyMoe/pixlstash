@@ -28,7 +28,7 @@ from watchdog.events import (
 from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS, has_hidden_component
 
 logger = get_logger(__name__)
 
@@ -235,9 +235,12 @@ class _ChangeHandler(FileSystemEventHandler):
         """
         if self._root is None:
             return False
+        # No walk reads a hidden entry, so a change under one cannot change
+        # what a rescan finds; an import's in-progress file is one.
+        if has_hidden_component(path, self._root):
+            return True
         relative = os.path.relpath(path, self._root)
-        top = relative.split(os.sep, 1)[0]
-        return top.startswith(".") or top in ROOT_INTERNAL_DIRS
+        return relative.split(os.sep, 1)[0] in ROOT_INTERNAL_DIRS
 
     def dispatch(self, event) -> None:
         if event.is_directory or getattr(event, "event_type", None) in (
