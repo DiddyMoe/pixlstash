@@ -1071,7 +1071,8 @@ def live_stack_ids_in_session(session: Session) -> list[int]:
 
     rows = session.exec(
         select(Picture.stack_id)
-        .where(Picture.stack_id.is_not(None), Picture.deleted.is_(False))
+        # Not ``IS 0``, which beats the stack index ("Probe cost").
+        .where(Picture.stack_id.is_not(None), Picture.deleted.is_not(True))
         .group_by(Picture.stack_id)
         .having(func.count(Picture.id) >= MIN_STACK_MEMBERS)
     ).all()

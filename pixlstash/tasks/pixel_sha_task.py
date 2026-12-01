@@ -118,7 +118,8 @@ class PixelShaTask(BaseTask):
         return session.exec(
             select(Picture)
             .where(Picture.pixel_sha.is_(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which beats the pixel-hash index ("Probe cost").
+            .where(Picture.deleted.is_not(True))
             .where(Picture.file_path.is_not(None))
             .where(not_in_json(Picture.id, exclude_ids))
             .limit(limit)

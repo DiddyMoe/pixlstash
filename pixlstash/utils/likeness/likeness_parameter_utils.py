@@ -85,7 +85,8 @@ class LikenessParameterUtils:
             .where(Picture.size_bin_index.is_(None))
             .where(Picture.width.is_not(None))
             .where(Picture.height.is_not(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which beats the size-bin index ("Probe cost").
+            .where(Picture.deleted.is_not(True))
             .where(
                 or_(
                     not_in_json(Picture.id, suppressed_ids),

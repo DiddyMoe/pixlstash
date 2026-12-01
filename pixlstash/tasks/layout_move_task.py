@@ -83,7 +83,8 @@ class LayoutMoveTask(BaseTask):
                 select(Picture)
                 .where(Picture.layout_check_due_at.is_not(None))
                 .where(Picture.layout_check_due_at <= now)
-                .where(Picture.deleted.is_(False))
+                # Not ``IS 0``, which beats the due-time index ("Probe cost").
+                .where(Picture.deleted.is_not(True))
                 .where(not_in_json(Picture.id, exclude_ids))
                 .order_by(Picture.layout_check_due_at)
                 .limit(limit)
