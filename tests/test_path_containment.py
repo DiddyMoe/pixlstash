@@ -1392,6 +1392,34 @@ def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
     assert anonymous.get(shared, headers={"If-None-Match": etag}).status_code == 404
 
 
+def test_an_unchanged_thumbnail_is_answered_304_once_its_hour_is_up(server, tmp_path):
+    """A thumbnail may be reused for an hour and is then revalidated, so a
+    matching If-None-Match, from the response that built the bitmap or one
+    that read it back, is answered with an empty 304 that carries the
+    validator and policy again; any other validator gets the bitmap."""
+    folder = tmp_path / "refs"
+    picture = folder / "thumbed.png"
+    _write_png(str(picture))
+    pid = _add_picture(server, str(picture), _add_reference_folder(server, str(folder)))
+    owner = _owner(server)
+    url = f"{API_PREFIX}/pictures/thumbnails/{pid}.webp"
+
+    for first in (owner.get(url), owner.get(url)):
+        assert first.status_code == 200, first.text
+        etag, policy = first.headers["etag"], first.headers["cache-control"]
+        assert policy == "private, max-age=3600, must-revalidate"
+
+        again = owner.get(url, headers={"If-None-Match": etag})
+        assert (again.status_code, again.content) == (304, b"")
+        assert (again.headers["etag"], again.headers["cache-control"]) == (
+            etag,
+            policy,
+        )
+
+        stale = owner.get(url, headers={"If-None-Match": 'W/"0-0"'})
+        assert (stale.status_code, stale.content) == (200, first.content)
+
+
 def test_a_reference_picture_of_every_imported_format_is_still_sent(server, tmp_path):
     """A genuine file of each format a picture is imported as, stored as the
     import stores it: an image under the name Pillow gives it, a reference
