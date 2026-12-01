@@ -12,6 +12,7 @@ import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useEntityNamesStore } from "../../stores/useEntityNamesStore.js";
 import {
   isSupportedImageFile,
   isSupportedVideoFile,
@@ -664,6 +665,34 @@ describe("the match count beside the filters", () => {
     } finally {
       wrapper.unmount();
       search.resolve({ data: [] });
+    }
+  });
+});
+
+describe("a set view's name above the grid", () => {
+  // The sidebar has already read every set's name; fetching the set itself
+  // for it downloads every member, 132 MB for a 73k-picture set.
+  it("comes from the sidebar's names, also when they arrive after the view", async () => {
+    answer({ count: COUNT_FIVE, stream: never });
+    const wrapper = mountGrid();
+    try {
+      const selectionStore = useSelectionStore();
+      selectionStore.selectedCharacter = null;
+      selectionStore.selectedSet = 7;
+      selectionStore.selectedSetIds = [7];
+      await nextTick();
+      await wait(0);
+
+      expect(
+        apiGet.mock.calls.filter(([u]) => String(u) === "/picture_sets/7"),
+      ).toEqual([]);
+
+      useEntityNamesStore().mergeSetNames([{ id: 7, name: "Beach" }]);
+      await vi.waitFor(() =>
+        expect(wrapper.vm.selectedGroupName).toBe("Beach"),
+      );
+    } finally {
+      wrapper.unmount();
     }
   });
 });
