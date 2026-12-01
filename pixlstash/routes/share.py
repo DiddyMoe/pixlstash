@@ -88,6 +88,13 @@ def create_router(server) -> APIRouter:
         # For watermarked images, re-encode in the original format so the URL
         # extension and Content-Type remain consistent.
         if fmt_lower in ("heic", "heif") or apply_wm:
+            # A watermark can change without the file changing, so only a
+            # plain conversion gets a validator.
+            headers = {"Cache-Control": "no-cache, must-revalidate"}
+            if not apply_wm:
+                headers["ETag"] = f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}"'
+                if request.headers.get("if-none-match") == headers["ETag"]:
+                    return Response(status_code=304, headers=headers)
             try:
                 with (
                     open(file_path, "rb", opener=checked_opener(file_stat)) as source,
@@ -125,7 +132,7 @@ def create_router(server) -> APIRouter:
                     return Response(
                         content=buf.read(),
                         media_type=out_mime,
-                        headers={"Cache-Control": "no-cache, must-revalidate"},
+                        headers=headers,
                     )
             except Exception as exc:
                 logger.error(

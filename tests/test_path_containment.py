@@ -1392,6 +1392,72 @@ def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
     assert anonymous.get(shared, headers={"If-None-Match": etag}).status_code == 404
 
 
+def test_a_converted_original_is_answered_304_until_its_rendering_changes(
+    server, tmp_path
+):
+    """A HEIC is converted to JPEG on every request, so a matching
+    If-None-Match is answered 304 on both routes; any other validator still
+    gets the converted file. A recorded turn changes what is sent without
+    changing the file, so it changes the validator too."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    folder_id = _add_reference_folder(server, str(folder))
+    heic = folder / "phone.heic"
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(heic, format="HEIF")
+    heic_id = _add_picture(server, str(heic), folder_id, "HEIF")
+    owner = _owner(server)
+    share = mint_read_token(
+        owner, "share", resource_type="picture", resource_id=heic_id, watermark=False
+    )
+    anonymous = TestClient(server.api)
+
+    for client, url in (
+        (owner, f"/pictures/{heic_id}.heif"),
+        (anonymous, f"http://testserver/share/{share}.heif"),
+    ):
+        first = client.get(url)
+        assert (first.status_code, first.headers["content-type"]) == (
+            200,
+            "image/jpeg",
+        ), url
+        etag, policy = first.headers["etag"], first.headers["cache-control"]
+
+        again = client.get(url, headers={"If-None-Match": etag})
+        assert (again.status_code, again.content) == (304, b""), url
+        assert (again.headers["etag"], again.headers["cache-control"]) == (
+            etag,
+            policy,
+        )
+
+        stale = client.get(url, headers={"If-None-Match": 'W/"0-0"'})
+        assert (stale.status_code, stale.content) == (200, first.content), url
+
+    # Stored on its side, with no turn recorded yet: sent as stored.
+    png = folder / "sideways.png"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(png, format="PNG", exif=exif)
+    png_id = _add_picture(server, str(png), folder_id, "PNG")
+    unturned = owner.get(f"/pictures/{png_id}.png")
+    assert unturned.status_code == 200, unturned.text
+
+    def _record_turn(session):
+        session.get(Picture, png_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_record_turn)
+    turned = owner.get(
+        f"/pictures/{png_id}.png", headers={"If-None-Match": unturned.headers["etag"]}
+    )
+    assert turned.status_code == 200
+    assert turned.headers["etag"] != unturned.headers["etag"]
+    assert Image.open(io.BytesIO(turned.content)).size == (8, 16)
+    unchanged = owner.get(
+        f"/pictures/{png_id}.png", headers={"If-None-Match": turned.headers["etag"]}
+    )
+    assert unchanged.status_code == 304
+
+
 def test_an_unchanged_thumbnail_is_answered_304_once_its_hour_is_up(server, tmp_path):
     """A thumbnail may be reused for an hour and is then revalidated, so a
     matching If-None-Match, from the response that built the bitmap or one

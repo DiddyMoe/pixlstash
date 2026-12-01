@@ -182,6 +182,15 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if is_heic or apply_wm or needs_transpose:
+            # The render follows from the file and its recorded turn. A
+            # watermark can change without either, so it gets no validator.
+            headers = {"Cache-Control": "no-cache, must-revalidate"}
+            if not apply_wm:
+                headers["ETag"] = (
+                    f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}-{orientation}"'
+                )
+                if request.headers.get("if-none-match") == headers["ETag"]:
+                    return Response(status_code=304, headers=headers)
             try:
                 with (
                     open(file_path, "rb", opener=checked_opener(file_stat)) as source,
@@ -264,12 +273,11 @@ def register_routes(router, server):
                         exc,
                     )
 
-            response = Response(
+            return Response(
                 content=encoded_bytes,
                 media_type=out_mime,
+                headers=headers,
             )
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-            return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
         # FileResponse never answers If-None-Match, so the revalidation this
