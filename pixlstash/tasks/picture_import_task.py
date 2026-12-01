@@ -2,6 +2,7 @@ import os
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -27,7 +28,10 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
-from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.tasks.reference_folder_scan_task import (
+    _MAX_BUILD_WORKERS,
+    _ROOT_SETTLE_S,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
@@ -53,9 +57,9 @@ def _sidecar_stem(name: str) -> str:
 _DEDUP_BATCH = 64
 
 # A root scan indexes a library file once it is _ROOT_SETTLE_S old, so a file
-# this import published must have its row by then. A batch decides no more
-# files this long after its first publish, and the next batch takes the rest;
-# the margin covers the insert's wait for the writer.
+# this import published must have its row by then. A batch starts no build
+# this long after its first, and the next batch takes the rest; the margin
+# covers the builds still running and the insert's wait for the writer.
 _PUBLISH_WINDOW_S = _ROOT_SETTLE_S / 3
 
 
@@ -90,16 +94,17 @@ class PictureImportTask(BaseTask):
     ``TaskRunner`` so the import completes even after the tab closes (the *safe*
     window). Staged files are handled in batches of ``_DEDUP_BATCH``: each file
     is hashed, the batch's matches are looked up and confirmed on full content
-    together, and the new files are ingested into the vault. Each batch's new
-    ``Picture`` rows (each with a pending-tag sentinel so the finders pick it up
-    for downstream processing) are inserted together, followed by their
+    together, and the new files are ingested into the vault, up to
+    ``_MAX_BUILD_WORKERS`` at a time. Each batch's new ``Picture`` rows (each
+    with a pending-tag sentinel so the finders pick it up for downstream
+    processing) are inserted together, followed by their
     project, set and character membership, before the next batch is looked up;
     ``phase`` says which of these steps is running. The lookup and the insert
     run under ``import_dedup_service.serialised_import``, so an overlapping
     import of the same content finds this one's pictures instead of adding them
     again. The staging directory is removed when the task ends, whether it
-    completed or failed. A batch is cut short once ``_PUBLISH_WINDOW_S`` has
-    passed since its first publish, and the next batch takes the rest.
+    completed or failed. A batch starts no build once ``_PUBLISH_WINDOW_S`` has
+    passed since its first, and the next batch takes the rest.
 
     The commit route hands the task a library read lease. It is released
     exactly once, by the task runner's completion callback (see
@@ -144,11 +149,11 @@ class PictureImportTask(BaseTask):
             ``None`` once released, or when the task holds no lease.
         _origin_client_id: The originating tab's client id (for origin-stamped
             WebSocket events), or ``None`` for an external caller.
-        outcomes: Per-file outcomes in staged order, read live by the staging
-            status route so the grid can mark each arriving tile (#2512).
-            A batch's outcomes are appended once its pictures are in the
-            library, so ``new`` is never reported for a row that does not
-            exist yet. Append-only while the task runs.
+        outcomes: Per-file outcomes in the order the task decided them, read
+            live by the staging status route so the grid can mark each
+            arriving tile (#2512). A batch's outcomes are appended once its
+            pictures are in the library, so ``new`` is never reported for a
+            row that does not exist yet. Append-only while the task runs.
     """
 
     def __init__(
@@ -492,13 +497,16 @@ class PictureImportTask(BaseTask):
         batch's outcomes are recorded once its pictures are in the library.
 
         Returns:
-            The files left undecided once ``_PUBLISH_WINDOW_S`` had passed
-            since this batch's first publish, for the next batch.
+            The files whose build had not started once ``_PUBLISH_WINDOW_S``
+            had passed since this batch's first, and the copies of a file this
+            batch did not build, for the next batch.
         """
         fingerprints = [fp for _entry, fp in batch if fp is not None]
-        decided: list[tuple[dict, str, Optional[int]]] = []
+        # Each file's outcome at its place in the batch; None while undecided.
+        decided_at: list[Optional[tuple[dict, str, Optional[int]]]] = [None] * len(
+            batch
+        )
         undecided: list[tuple[dict, Optional[ContentFingerprint]]] = []
-        publish_deadline: Optional[float] = None
         # Each new picture with the staged entry it came from, whose folder
         # its caption is matched in.
         new_pictures: list[tuple[Picture, dict]] = []
@@ -528,23 +536,68 @@ class PictureImportTask(BaseTask):
                 live, scrapheaped = import_dedup_service.partition_confirmed_matches(
                     candidates, fingerprints, self._db.image_root
                 )
+            # The position of the first file of each content to build. A later
+            # file with that content is decided once the first is built.
+            to_build: dict[ContentFingerprint, int] = {}
+            repeats: list[int] = []
             for position, (entry, fingerprint) in enumerate(batch):
-                if publish_deadline is not None and time.monotonic() > publish_deadline:
-                    undecided = batch[position:]
-                    break
+                if fingerprint in to_build:
+                    repeats.append(position)
+                    continue
                 match = None
                 if fingerprint is not None:
                     match = live.get(fingerprint) or scrapheaped.get(fingerprint)
-                outcome, picture_id, pic = self._decide(
-                    entry, fingerprint, match, tally, subfolder
-                )
+                outcome, picture_id = self._decide(entry, fingerprint, match, tally)
+                if outcome == "new":
+                    to_build[fingerprint] = position
+                else:
+                    decided_at[position] = (entry, outcome, picture_id)
+                    self._processed_count += 1
+
+            build_positions = list(to_build.values())
+            builds_started_at = time.monotonic()
+
+            def build(position: int) -> tuple[bool, Optional[Picture]]:
+                """Whether the build at *position* started, and its picture."""
+                # The first always starts, so every batch decides a file.
+                if (
+                    position != build_positions[0]
+                    and time.monotonic() > builds_started_at + _PUBLISH_WINDOW_S
+                ):
+                    return False, None
+                entry, (pixel_sha, _size, _full_sha) = batch[position]
+                pic = self._build(entry, pixel_sha, subfolder)
                 if pic is not None:
-                    if publish_deadline is None:
-                        publish_deadline = time.monotonic() + _PUBLISH_WINDOW_S
                     published.add(pic)
-                    new_pictures.append((pic, entry))
-                decided.append((entry, outcome, picture_id))
-                self._processed_count += 1
+                return True, pic
+
+            workers = min(_MAX_BUILD_WORKERS, len(build_positions), os.cpu_count() or 1)
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                for position, (started, pic) in zip(
+                    build_positions, pool.map(build, build_positions)
+                ):
+                    entry, (_sha, size_bytes, full_sha) = batch[position]
+                    if not started:
+                        undecided.append(batch[position])
+                        continue
+                    if pic is None:
+                        tally.failed_count += 1
+                        decided_at[position] = (entry, "failed", None)
+                    else:
+                        tally.seen_fingerprints.add((size_bytes, full_sha))
+                        new_pictures.append((pic, entry))
+                        decided_at[position] = (entry, "new", None)
+                    self._processed_count += 1
+            for position in repeats:
+                entry, fingerprint = batch[position]
+                outcome, picture_id = self._decide(entry, fingerprint, None, tally)
+                if outcome == "new":
+                    # Its first copy was not built: the next batch tries this one.
+                    undecided.append(batch[position])
+                else:
+                    decided_at[position] = (entry, outcome, picture_id)
+                    self._processed_count += 1
+            decided = [outcome for outcome in decided_at if outcome is not None]
 
             self._phase = "persisting"
             imported_ids: list[int] = []
@@ -644,17 +697,18 @@ class PictureImportTask(BaseTask):
         fingerprint: Optional[ContentFingerprint],
         match: Optional[import_dedup_service.ShaMatch],
         tally: _ImportTally,
-        subfolder: Optional[str],
-    ) -> tuple[str, Optional[int], Optional[Picture]]:
+    ) -> tuple[str, Optional[int]]:
         """Decide one staged file and count it in its bucket.
 
+        A ``new`` file is counted once its build has succeeded or failed.
+
         Returns:
-            The outcome, the picture a duplicate or scrapheaped file matched,
-            and for a new file the picture built for insert.
+            The outcome, and the picture a duplicate or scrapheaped file
+            matched.
         """
         if fingerprint is None:
             tally.failed_count += 1
-            return "failed", None, None
+            return "failed", None
         pixel_sha, size_bytes, full_sha = fingerprint
         file_path = entry["file_path"]
         if match is not None and match.deleted:
@@ -671,7 +725,7 @@ class PictureImportTask(BaseTask):
             if match.id not in tally.seen_scrapheaped_ids:
                 tally.seen_scrapheaped_ids.add(match.id)
                 tally.scrapheaped_picture_ids.append(match.id)
-            return "scrapheaped", match.id, None
+            return "scrapheaped", match.id
         if match is not None or (size_bytes, full_sha) in tally.seen_fingerprints:
             logger.debug(
                 "PictureImportTask: duplicate sha %s already imported; "
@@ -680,8 +734,17 @@ class PictureImportTask(BaseTask):
                 file_path,
             )
             tally.duplicate_count += 1
-            return "duplicate", match.id if match is not None else None, None
+            return "duplicate", match.id if match is not None else None
+        return "new", None
 
+    def _build(
+        self, entry: dict, pixel_sha: str, subfolder: Optional[str]
+    ) -> Optional[Picture]:
+        """Publish a new staged file and build its picture; None when that fails.
+
+        Runs on a build thread beside others, so it touches no shared state.
+        """
+        file_path = entry["file_path"]
         try:
             pic = ImageUtils.create_picture_from_file(
                 image_root_path=self._db.image_root,
@@ -698,16 +761,14 @@ class PictureImportTask(BaseTask):
                 self._staging_id,
                 exc,
             )
-            tally.failed_count += 1
-            return "failed", None, None
+            return None
         pic.imported_at = datetime.now(timezone.utc)
         original_file_name = entry.get("original_file_name") or os.path.basename(
             file_path
         )
         if original_file_name:
             pic.original_file_name = original_file_name
-        tally.seen_fingerprints.add((size_bytes, full_sha))
-        return "new", None, pic
+        return pic
 
     def _apply_project(self, imported_ids: list[int]) -> None:
         """Add imported pictures to the drop target project (mirrors the

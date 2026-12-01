@@ -1103,6 +1103,34 @@ def test_staging_import_announces_each_batch_as_it_lands(owner_server, monkeypat
     )
 
 
+def test_staging_import_builds_a_batch_s_new_pictures_side_by_side(
+    owner_server, monkeypatch
+):
+    """Each build waits for the other: built one after the other, both fail."""
+    srv, client = owner_server
+    both_building = threading.Barrier(2, timeout=10)
+    real_create = ImageUtils.create_picture_from_file
+
+    def _create_once_both_are_building(*args, **kwargs):
+        both_building.wait()
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "create_picture_from_file",
+        staticmethod(_create_once_both_are_building),
+    )
+    files = [("p.png", _png_bytes((5, 80, 160))), ("q.png", _png_bytes((160, 80, 5)))]
+
+    status = _staging_import(client, files, keys=["p", "q"])
+
+    assert status["outcomes"] == [
+        {"key": "p", "outcome": "new", "picture_id": None},
+        {"key": "q", "outcome": "new", "picture_id": None},
+    ], status
+    assert _row_count(srv) == 2
+
+
 def test_staging_import_reads_each_candidate_once_per_batch(owner_server, monkeypatch):
     """Several staged files sharing one candidate read its vault file once."""
     srv, client = owner_server
