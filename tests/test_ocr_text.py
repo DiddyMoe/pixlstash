@@ -229,6 +229,17 @@ def test_search_flags_text_matches_and_counts_them_in_the_score(
     )
 
 
+def test_search_returns_no_more_rows_than_the_limit(client, pictures):
+    """The grid caps a search with ``limit``; the rows kept are the best."""
+    url = "/pictures/search?query=coffee&threshold=0.01"
+    full = client.get(url)
+    capped = client.get(f"{url}&limit=1")
+    assert full.status_code == capped.status_code == 200, (full.text, capped.text)
+    assert len(full.json()) == 3
+    best = max(row["likeness_score"] for row in full.json())
+    assert [row["likeness_score"] for row in capped.json()] == [best]
+
+
 @pytest.mark.parametrize("query", ["sunset beach", "cart", "notification bell"])
 def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     server, client, pictures, query

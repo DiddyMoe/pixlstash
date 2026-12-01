@@ -634,7 +634,8 @@ async function load({ append = false } = {}) {
     }
     if (text) {
       // Search answers in one shot, so there is nothing to page through - and
-      // no ceiling on the way back either, so one is applied here.
+      // its ceiling is the grid's, far more than this list draws, so the
+      // picker's own is applied here.
       const rows = await searchPictures(text, { query: scopeParams().toString() });
       if (seq !== loadSeq) return;
       let all = Array.isArray(rows) ? rows : [];

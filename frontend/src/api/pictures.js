@@ -314,13 +314,16 @@ export async function likenessSearch(
 // for a picture and words unrelated to it, so a lower floor keeps everything.
 export const SEARCH_CHANCE_CEILING = 0.3;
 
+// The most matches a text search returns, best first.
+export const SEARCH_RESULT_LIMIT = 10000;
+
 /**
  * Text-search the library.
  *
  * @param {string} text
  * @param {Object} [options]
  * @param {number} [options.threshold=SEARCH_CHANCE_CEILING]
- * @param {number} [options.topN=10000]
+ * @param {number} [options.topN=SEARCH_RESULT_LIMIT]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
  * @param {AbortSignal} [options.signal]
@@ -328,10 +331,15 @@ export const SEARCH_CHANCE_CEILING = 0.3;
  */
 export async function searchPictures(
   text,
-  { threshold = SEARCH_CHANCE_CEILING, topN = 10000, query = "", signal } = {},
+  {
+    threshold = SEARCH_CHANCE_CEILING,
+    topN = SEARCH_RESULT_LIMIT,
+    query = "",
+    signal,
+  } = {},
 ) {
   return unwrap(getCancellable(
-    `/pictures/search?query=${encodeURIComponent(text)}&threshold=${threshold}&top_n=${topN}${query ? `&${query}` : ""}`,
+    `/pictures/search?query=${encodeURIComponent(text)}&threshold=${threshold}&limit=${topN}${query ? `&${query}` : ""}`,
     signal,
   ));
 }

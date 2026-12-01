@@ -10,7 +10,7 @@ import { ref } from "vue";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
-import { SEARCH_CHANCE_CEILING } from "../../api/pictures";
+import { SEARCH_CHANCE_CEILING, SEARCH_RESULT_LIMIT } from "../../api/pictures";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -144,7 +144,7 @@ describe("ImageGrid export of a selection", () => {
     await started;
   });
 
-  it("a search view's export sends the threshold the grid's search uses", async () => {
+  it("a search view's export sends the threshold and the cap the grid's search uses", async () => {
     useSearchStore().searchQuery = "zebra";
     await mountGrid();
     const started = wrapper.vm.exportCurrentViewToZip({});
@@ -155,6 +155,7 @@ describe("ImageGrid export of a selection", () => {
     const params = new URLSearchParams(String(calls[0][0]).split("?")[1]);
     expect(params.get("query")).toBe("zebra");
     expect(params.get("threshold")).toBe(String(SEARCH_CHANCE_CEILING));
+    expect(params.get("limit")).toBe(String(SEARCH_RESULT_LIMIT));
     wrapper.unmount();
     wrapper = null;
     await started;

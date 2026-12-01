@@ -148,7 +148,7 @@ describe("api/pictures", () => {
     apiClient.get.mockResolvedValue({ data: [] });
     await searchPictures("red car", { query: "character_id=2" });
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/search?query=red%20car&threshold=0.3&top_n=10000&character_id=2",
+      "/pictures/search?query=red%20car&threshold=0.3&limit=10000&character_id=2",
     );
   });
 
@@ -156,7 +156,7 @@ describe("api/pictures", () => {
     apiClient.get.mockResolvedValue({ data: [] });
     await searchPictures("zzqx", { threshold: 0.05 });
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/search?query=zzqx&threshold=0.05&top_n=10000",
+      "/pictures/search?query=zzqx&threshold=0.05&limit=10000",
     );
   });
 
