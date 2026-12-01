@@ -1035,7 +1035,9 @@ def create_router(server) -> APIRouter:
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
         return StreamingResponse(
-            buf,
+            # Iterating a BytesIO yields lines, and a ZIP holds a newline byte
+            # about every 256 bytes: read it in blocks instead.
+            iter(lambda: buf.read(1 << 20), b""),
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_filename}.zip"'

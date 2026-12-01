@@ -14,7 +14,7 @@ from sqlmodel import select
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import API_PREFIX, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -165,18 +165,27 @@ def test_assign_pictures_to_project():
 
 
 def test_project_export_is_valid_zip():
+    """The archive goes out in large reads: a ZIP holds a newline byte about
+    every 256 bytes, so sending it line by line takes thousands of sends per
+    megabyte."""
     temp_dir, client, server = _setup()
     try:
         resp = client.post("/projects", json={"name": "ExportProject"})
         project_id = resp.json()["id"]
+        noise = os.urandom(1 << 20)
+        _attach(client, project_id, "noise.bin", noise)
 
-        resp = client.get(f"/projects/{project_id}/export")
-        assert resp.status_code == 200
-        assert "zip" in resp.headers.get("content-type", "").lower()
+        # conftest adds the API prefix to get/post/..., not to stream().
+        with client.stream("GET", f"{API_PREFIX}/projects/{project_id}/export") as resp:
+            assert resp.status_code == 200
+            assert "zip" in resp.headers.get("content-type", "").lower()
+            chunks = list(resp.iter_raw())
+        assert len(chunks) < 10, len(chunks)
 
-        buf = BytesIO(resp.content)
-        with zipfile.ZipFile(buf) as zf:
+        with zipfile.ZipFile(BytesIO(b"".join(chunks))) as zf:
             names = zf.namelist()
+            [attachment] = [n for n in names if n.endswith("/attachments/noise.bin")]
+            assert zf.read(attachment) == noise
         assert any("project.json" in n for n in names)
     finally:
         server.close()
