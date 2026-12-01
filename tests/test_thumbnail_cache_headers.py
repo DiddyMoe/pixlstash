@@ -304,3 +304,33 @@ def test_picture_set_thumbnail_revalidates_instead_of_going_stale():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+# ── The frontend build's hashed assets ──────────────────────────────────────
+
+
+def test_a_hashed_frontend_asset_is_kept_while_the_page_still_revalidates(
+    tmp_path, monkeypatch
+):
+    """A file under /assets is named by its contents, so the browser may keep it
+    without asking again; the page that names those files must not be kept."""
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "assets" / "index-example1.js").write_text("export {};")
+    (dist / "index.html").write_text("<html>example-spa-page</html>")
+    # The mount is made while the Server is built, so the class is patched.
+    monkeypatch.setattr(Server, "_get_frontend_dist_dir", lambda self: str(dist))
+    temp_dir, client, server = _setup()
+    try:
+        # request(), not get(): the suite's get() prefixes bare paths with /api/v1.
+        asset = client.request("GET", "/assets/index-example1.js")
+        assert asset.status_code == 200, asset.text
+        assert asset.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+        page = client.request("GET", "/")
+        assert "example-spa-page" in page.text
+        assert "immutable" not in page.headers.get("cache-control", "")
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()

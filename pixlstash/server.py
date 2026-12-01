@@ -581,6 +581,20 @@ class RequestBodyCapMiddleware:
             await _refuse_body(scope, receive, send)
 
 
+class _HashedAssetFiles(StaticFiles):
+    """The frontend build's ``assets/`` folder, which a browser may keep for good.
+
+    Vite names every file there after a hash of its contents, so a rebuilt file
+    arrives under a new name. Only this mount may say so: the page and the
+    build's root files (the favicon, the logos) keep their names across builds.
+    """
+
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 class Server(
     WsBroadcasterMixin, ListenersMixin, MaintenanceMixin, OpenApiMixin, SslSetupMixin
 ):
@@ -2171,7 +2185,7 @@ class Server(
             if os.path.isdir(assets_dir):
                 self.api.mount(
                     "/assets",
-                    StaticFiles(directory=assets_dir),
+                    _HashedAssetFiles(directory=assets_dir),
                     name="frontend-assets",
                 )
 

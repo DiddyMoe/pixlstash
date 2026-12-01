@@ -3104,7 +3104,7 @@ A request refused before its route runs (a body, query, path or header value of 
 
 ### Serving order (in `_setup_routes`)
 
-1. `/assets/*` is mounted as `StaticFiles(directory=…/frontend/dist/assets)`.
+1. `/assets/*` is mounted from `…/frontend/dist/assets` with `Cache-Control: public, max-age=31536000, immutable`, which holds only while Vite names every file there after a hash of its contents.
 2. `/` returns `frontend/dist/index.html` (the SPA shell). If the dist directory is missing (e.g. a clean dev checkout), the root returns a small JSON status so the user sees a clear error.
 3. All API routers are mounted under `/api/v1/`.
 4. Other top-level routes are added explicitly for public sharing.
