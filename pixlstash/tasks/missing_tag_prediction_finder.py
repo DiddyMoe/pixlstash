@@ -1,7 +1,7 @@
 from typing import Callable, Collection
 
 from sqlalchemy import and_
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -127,18 +127,22 @@ class MissingTagPredictionFinder(SimpleMissingFinder, BaseDeferringFinder):
         removed = excluded_spellings(session, Tag.tag)
         if removed:
             real_tag.append(not_in_json(Tag.tag, removed))
-        has_real_tag = Picture.tags.any(and_(*real_tag))
-        no_prediction = ~Picture.tag_predictions.any()
+        # The checks run on an alias walked through the covering
+        # ix_picture_deleted, so a picture row (a page each, with its
+        # embeddings) is read only for an id with no predictions. The
+        # prediction check goes first: SQLite runs them in the order written.
+        candidate = aliased(Picture)
         return session.exec(
             select(Picture)
+            .join(candidate, candidate.id == Picture.id)
             .where(
-                has_real_tag,
-                no_prediction,
-                Picture.deleted.is_(False),
+                candidate.deleted.is_(False),
+                ~candidate.tag_predictions.any(),
+                candidate.tags.any(and_(*real_tag)),
                 Picture.file_path.is_not(None),
-                not_in_json(Picture.id, exclude_ids),
+                not_in_json(candidate.id, exclude_ids),
             )
             .options(load_only(Picture.id, Picture.file_path))
-            .order_by(Picture.id)
+            .order_by(candidate.id)
             .limit(limit)
         ).all()

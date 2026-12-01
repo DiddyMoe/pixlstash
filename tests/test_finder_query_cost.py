@@ -73,6 +73,9 @@ from pixlstash.tasks.missing_source_face_likeness_finder import (
     MissingSourceFaceLikenessCharacterFinder,
 )
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.missing_tag_prediction_finder import (
+    MissingTagPredictionFinder,
+)
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
@@ -1055,6 +1058,38 @@ def test_source_face_probe_is_served_by_the_source_picture_index(tmp_path):
         assert plan[0].startswith(
             "SEARCH picture USING INDEX ix_picture_source_picture_id"
         ), plan
+
+
+def test_tag_prediction_probe_reads_a_picture_row_only_for_an_unpredicted_id(
+    tmp_path,
+):
+    """The no-prediction check runs over ids from the covering
+    ``ix_picture_deleted``, so a picture row (a page each, with its embeddings)
+    is read only for a picture that has no predictions."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        with _StatementRecorder(vault.db._engine, "from tag_prediction") as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: MissingTagPredictionFinder._fetch_missing_predictions(s, 8)
+            )
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert "USING COVERING INDEX ix_picture_deleted" in plan[0], plan
+        assert any("picture USING INTEGER PRIMARY KEY" in line for line in plan), plan
+
+
+def test_tag_prediction_count_checks_predictions_before_tags(tmp_path):
+    """SQLite runs the correlated checks in the order written; on a finished
+    library the prediction check rejects every picture, so it goes first and
+    the tag lookup runs only for the few it lets through."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        with _StatementRecorder(vault.db._engine, "from tag_prediction") as rec:
+            vault.db.run_immediate_read_task(Vault._count_missing_tag_predictions)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        searches = [line.split()[1] for line in plan if line.startswith("SEARCH")]
+        assert searches.index("tag_prediction") < searches.index("tag"), plan
 
 
 def test_the_likeness_finder_reads_one_row_per_state_check(tmp_path):
