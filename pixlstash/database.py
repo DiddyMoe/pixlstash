@@ -813,29 +813,22 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
-    tag_dists = []
-    for tag_value in d_tags:
-        min_dist = 1.0
-        for query_word in d_query_words:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        tag_dists.append(min_dist)
-
-    query_dists = []
-    query_dist_map = {}
-    for query_word in d_query_words:
-        min_dist = 1.0
-        for tag_value in d_tags:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        query_dists.append(min_dist)
-        query_dist_map[query_word] = min_dist
+    # Each tag's distance to each query word, computed once: a tag's best
+    # match is the minimum of its row, a query word's of its column.
+    dists = [
+        [
+            levenshtein_function(tag_value, query_word)
+            / max(len(tag_value), len(query_word), 1)
+            for query_word in d_query_words
+        ]
+        for tag_value in d_tags
+    ]
+    tag_dists = [min([1.0, *row]) for row in dists]
+    query_dists = [
+        min([1.0, *(row[column] for row in dists)])
+        for column in range(len(d_query_words))
+    ]
+    query_dist_map = dict(zip(d_query_words, query_dists))
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))

@@ -256,6 +256,23 @@ def test_the_tag_match_score_logs_nothing_at_info(caplog):
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == []
 
 
+def test_the_tag_match_score_measures_each_tag_and_word_once(monkeypatch):
+    """A text search scores every picture, so each tag's distance to each query
+    word is measured once and serves both the tag's best match and the word's."""
+    calls = []
+    measure = database.levenshtein_function
+
+    def counted(a, b):
+        calls.append((a, b))
+        return measure(a, b)
+
+    monkeypatch.setattr(database, "levenshtein_function", counted)
+    score = database.levenshtein_with_id("kitten mitten portrait", "sittin portrai", 1)
+
+    assert len(calls) == 3 * 2
+    assert score == pytest.approx(0.4066408172956141)
+
+
 def test_vault_opens_and_migrates_in_a_folder_with_uri_characters(tmp_path):
     """A raw path was cut at ``?``: the vault was created beside the folder,
     under a truncated name, and the real file was left without Alembic."""
