@@ -662,11 +662,8 @@ def find_pictures_by_character_likeness_sql(
     reference_character_id = int(reference_character_id)
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_task(
-        select_reference_faces_for_character,
-        reference_character_id,
-        10,
-        priority=DBPriority.IMMEDIATE,
+    reference_faces = server.vault.db.run_immediate_read_task(
+        select_reference_faces_for_character, reference_character_id, 10
     )
     if not reference_faces:
         logger.warning(
@@ -727,7 +724,7 @@ def find_pictures_by_character_likeness_sql(
             query = query.where(in_json(Face.picture_id, candidate_ids))
         return session.exec(query).all()
 
-    rows = server.vault.db.run_task(run_query, priority=DBPriority.IMMEDIATE)
+    rows = server.vault.db.run_immediate_read_task(run_query)
     timing_after_query = time.perf_counter()
 
     if not rows:
@@ -744,7 +741,7 @@ def find_pictures_by_character_likeness_sql(
             only_deleted=deleted_only,
         )
 
-    candidate_pics = server.vault.db.run_task(fetch_selected)
+    candidate_pics = server.vault.db.run_immediate_read_task(fetch_selected)
     timing_after_fetch = time.perf_counter()
 
     logger.debug(
@@ -830,4 +827,4 @@ def count_pictures_by_character_likeness(
         result = session.exec(query).first()
         return int(result) if result is not None else 0
 
-    return server.vault.db.run_task(run_count, priority=DBPriority.IMMEDIATE)
+    return server.vault.db.run_immediate_read_task(run_count)

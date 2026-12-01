@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -2816,6 +2817,7 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
                 picture_id=live_id,
                 character_id=character.id,
                 bbox_=json.dumps([1, 1, 8, 8]),
+                features=np.full(8, 1.0, np.float32).tobytes(),
             )
         )
         session.add(Tag(picture_id=live_id, tag=penalised_tag))
@@ -2824,6 +2826,11 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
 
     character_id = server.vault.db.run_task(_seed)
     missing_character_id = character_id + 1000
+    person_likeness = {
+        "sort": "CHARACTER_LIKENESS",
+        "character_id": character_id,
+        "reference_character_id": character_id,
+    }
 
     requests = {
         "text search": lambda: client.get(
@@ -2837,6 +2844,12 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
                 "character_id": missing_character_id,
                 "reference_character_id": missing_character_id,
             },
+        ),
+        "likeness sort, a person": lambda: client.get(
+            f"{API}/pictures", params=person_likeness
+        ),
+        "likeness count, a person": lambda: client.get(
+            f"{API}/pictures/count", params=person_likeness
         ),
         "unassigned count": lambda: client.get(
             f"{API}/pictures/count", params={"character_id": "UNASSIGNED"}
@@ -2883,6 +2896,8 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
     # Scrapheap holds only this test's picture (``reset_operation_log``).
     assert responses["scrapheap count"].json()["count"] == 1
     assert live_id in _ids(responses["no-project list"])
+    assert _ids(responses["likeness sort, a person"]) == {live_id}
+    assert responses["likeness count, a person"].json()["count"] == 1
 
 
 def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(
