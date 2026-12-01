@@ -579,7 +579,8 @@ def scrapheap_pictures(server, request: Request, pic_ids: list[int]):
         for pid in ids:
             if pid in locked:
                 continue
-            pic = session.get(Picture, pid)
+            with session.no_autoflush:
+                pic = session.get(Picture, pid)
             if not pic or pic.deleted:
                 continue
             pic.deleted = True

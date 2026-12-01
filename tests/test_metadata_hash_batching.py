@@ -626,6 +626,79 @@ def test_a_writer_job_reads_and_rehashes_its_pictures_once(server):
     ]
 
 
+def _hash_writes_during(server, call) -> int:
+    """How many metadata-hash UPDATEs the writer issues while *call* runs."""
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        call()
+    return sum(
+        sql.startswith("update picture set metadata_hash") for sql in counter.statements
+    )
+
+
+def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server, client):
+    """A bulk edit's per-picture lookup must not flush the picture before it.
+
+    Flushed one at a time, the hash hook runs once per picture inside the open
+    write transaction: adding 10,000 pictures to a set held the writer for 45 s.
+    """
+    picture_ids = _create_pictures(server, 6)
+    set_id = server.vault.db.run_task(_create_picture_set)
+
+    def _add_faces(session):
+        character = Character(name="hash-batch")
+        session.add(character)
+        session.flush()
+        for face_index, pid in enumerate(picture_ids):
+            # A description to clear, so the identity change rehashes each one.
+            session.get(Picture, pid).description = f"described {pid}"
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=face_index,
+                    bbox=[0, 0, 10, 10],
+                    character_id=character.id,
+                )
+            )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_add_faces)
+
+    def _ok(response):
+        assert response.status_code == 200, response.text
+
+    assert [
+        _hash_writes_during(
+            server,
+            lambda: _ok(
+                client.post(
+                    f"{API}/picture_sets/{set_id}/members",
+                    json={"picture_ids": picture_ids},
+                )
+            ),
+        ),
+        _hash_writes_during(
+            server,
+            lambda: _ok(
+                client.patch(
+                    f"{API}/characters/{character_id}",
+                    json={"description": "renamed"},
+                )
+            ),
+        ),
+        _hash_writes_during(
+            server,
+            lambda: _ok(
+                client.request(
+                    "DELETE", f"{API}/pictures", json={"picture_ids": picture_ids}
+                )
+            ),
+        ),
+    ] == [1, 1, 1]
+
+
 # ---------------------------------------------------------------------------
 # Columns the writer-thread picture SELECTs fetch
 # ---------------------------------------------------------------------------
