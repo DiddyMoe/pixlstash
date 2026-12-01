@@ -56,14 +56,19 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureLikenessQueue,
     PictureStack,
     Project,
+    TagPrediction,
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.db_models.tag import Tag
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import capture_state_in_session
+from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.ocr_task import OcrTask
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from tests.utils import wipe_tables
 
@@ -168,6 +173,8 @@ def clean_db(server):
         [
             Snapshot,
             Tag,
+            TagPrediction,
+            PictureLikenessQueue,
             Face,
             PictureSetMember,
             PictureProjectMember,
@@ -565,6 +572,46 @@ def test_all_dirty_pictures_get_their_own_hash_in_one_flush(server):
         "pictures dirtied in one flush share a hash; the executemany UPDATE is "
         "not binding per-row values"
     )
+
+
+def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
+    """The ML writers look each picture up after changing the one before it.
+
+    A lookup that flushed the previous picture would run the hook once per
+    picture, inside the write transaction, instead of once for the job.
+    """
+    picture_ids = _create_pictures(server, 5)
+    writers = [
+        lambda session: DescriptionTask._write_descriptions(
+            session,
+            {pid: f"described {pid}" for pid in picture_ids},
+            dict.fromkeys(picture_ids),
+        ),
+        lambda session: ImageEmbeddingTask._save_results(
+            session, [(pid, b"\0" * 8, None, f"{pid:016x}") for pid in picture_ids]
+        ),
+        lambda session: TagTask._write_predictions_from_tags(
+            session,
+            {pid: {"portrait": 0.9} for pid in picture_ids},
+            {pid: {"portrait"} for pid in picture_ids},
+            "test-v1",
+        ),
+    ]
+
+    def hash_writes(writer) -> int:
+        with _HashHookStatementCounter(server) as counter:
+
+            def _do(session):
+                counter.bind_current_thread()
+                writer(session)
+
+            server.vault.db.run_task(_do)
+        return sum(
+            sql.startswith("update picture set metadata_hash")
+            for sql in counter.statements
+        )
+
+    assert [hash_writes(writer) for writer in writers] == [1, 1, 1]
 
 
 # ---------------------------------------------------------------------------

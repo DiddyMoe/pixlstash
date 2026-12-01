@@ -243,7 +243,8 @@ class DescriptionTask(BaseTask):
         for pid, description in generated.items():
             if pid in locked:
                 continue
-            db_pic = session.get(Picture, pid)
+            with session.no_autoflush:
+                db_pic = session.get(Picture, pid)
             if db_pic is None:
                 continue
             if db_pic.deleted:
