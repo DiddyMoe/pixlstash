@@ -1,6 +1,7 @@
 import os
 import stat
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -229,13 +230,30 @@ class WatchFolderImportTask(BaseTask):
         # This pass's new pictures by (sampled hash, size). They are inserted
         # after the loop, so the lookup below cannot see them.
         pass_pictures: dict[import_dedup_service.ContentKey, list[Picture]] = {}
+        # A local import: the root scan's module, which the window derives
+        # from, imports this one.
+        from pixlstash.tasks.picture_import_task import _PUBLISH_WINDOW_S
 
-        for candidate in self._candidate_files:
+        # The candidates left once _PUBLISH_WINDOW_S has passed since this
+        # pass's first copy into the library. The copies get their rows only
+        # after the loop, and a root scan indexes a library file once it has
+        # settled, so the finder offers the rest to a later pass.
+        deferred_paths: list[str] = []
+        publish_deadline: Optional[float] = None
+
+        for position, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
                 logger.debug(
                     "WatchFolderImportTask cancelled, stopping early at task %s",
                     self.id,
                 )
+                break
+            if publish_deadline is not None and time.monotonic() > publish_deadline:
+                deferred_paths = [
+                    left["file_path"]
+                    for left in self._candidate_files[position:]
+                    if left.get("file_path")
+                ]
                 break
             file_path = candidate.get("file_path")
             if not file_path:
@@ -345,6 +363,8 @@ class WatchFolderImportTask(BaseTask):
                         # something files it.
                         subfolder=resolve_placement(self._db),
                     )
+                    if publish_deadline is None:
+                        publish_deadline = time.monotonic() + _PUBLISH_WINDOW_S
                     pic.imported_at = datetime.now(timezone.utc)
                     import_source_folder = candidate.get("import_source_folder")
                     if isinstance(import_source_folder, str) and import_source_folder:
@@ -493,8 +513,8 @@ class WatchFolderImportTask(BaseTask):
                 priority=DBPriority.IMMEDIATE,
             )
 
-        if failed_paths and self._finder is not None:
-            self._finder.discard_seen_paths(failed_paths)
+        if (failed_paths or deferred_paths) and self._finder is not None:
+            self._finder.discard_seen_paths(failed_paths + deferred_paths)
 
         return {
             "changed_count": len(changed),

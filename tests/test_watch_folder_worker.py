@@ -13,6 +13,7 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
@@ -23,6 +24,7 @@ from pixlstash.services import import_dedup_service
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
+    picture_import_task,
     watch_folder_import_task,
 )
 from pixlstash.utils import reference_folder_validator
@@ -1047,7 +1049,7 @@ def test_delete_after_import_never_goes_through_a_link(
     assert (outside / "picture.png").read_bytes() == kept
 
 
-def _watch_pass(server, file_paths, root) -> dict:
+def _watch_pass(server, file_paths, root, finder=None) -> dict:
     """One import pass over *file_paths*, found in the watch folder *root*."""
     candidates = [
         {
@@ -1058,7 +1060,7 @@ def _watch_pass(server, file_paths, root) -> dict:
         for path in file_paths
     ]
     task = watch_folder_import_task.WatchFolderImportTask(
-        server.vault.db, candidates, len(candidates)
+        server.vault.db, candidates, len(candidates), finder=finder
     )
     return task._run_task()
 
@@ -1094,6 +1096,54 @@ def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(watch_server, tmp_
     assert list(_imported(watch_server, result)) == ["a.png"]
     assert not (root / "a.png").exists()
     assert (root / "a (1).png").read_bytes() == data
+
+
+def test_a_slow_pass_inserts_what_it_copied_before_a_root_scan_would_index_it(
+    watch_server, tmp_path, monkeypatch
+):
+    """A root scan indexes a library file once it is older than the settle
+    window, so a pass still copying files in past that point would leave its
+    early copies for a scan to add a second time. The finder offers the files
+    a pass left to a later pass."""
+    root = tmp_path / "watch"
+    left = [str(root / f"slow-{n}.png") for n in range(3)]
+    for path in left:
+        _write_picture(path)
+    # Every copy is past the window as soon as it is made.
+    monkeypatch.setattr(picture_import_task, "_PUBLISH_WINDOW_S", -1.0)
+    database = watch_server.vault.db
+    real_create = ImageUtils.create_picture_from_file
+    copied: list[str] = []
+    unindexed_at_next_copy: list[str] = []
+
+    def create_after_checking_earlier_rows(*args, **kwargs):
+        indexed = set(
+            database.run_task(lambda s: s.exec(select(Picture.file_path)).all())
+        )
+        unindexed_at_next_copy.extend(p for p in copied if p not in indexed)
+        pic = real_create(*args, **kwargs)
+        copied.append(pic.file_path)
+        return pic
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "create_picture_from_file",
+        staticmethod(create_after_checking_earlier_rows),
+    )
+    for _ in range(len(left)):
+        finder = mock.Mock()
+        _watch_pass(watch_server, left, root, finder)
+        left = [
+            path
+            for call in finder.discard_seen_paths.call_args_list
+            for path in call.args[0]
+        ]
+        if not left:
+            break
+
+    assert left == []
+    assert len(copied) == 3
+    assert unindexed_at_next_copy == []
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")

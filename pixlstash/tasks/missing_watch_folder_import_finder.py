@@ -261,7 +261,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         """Forget paths so a later scan re-discovers them as new.
 
         Called by :class:`WatchFolderImportTask` for candidate files that failed
-        to process (hash or import error). A file is recorded as dispatched when
+        to process (hash or import error) or that its pass left for a later
+        one. A file is recorded as dispatched when
         it is handed to an import task; dropping that record here makes the
         failure transient, because the next scans re-observe the path, wait for
         it to settle again and retry it.
