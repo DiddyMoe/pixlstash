@@ -356,6 +356,47 @@ def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeyp
     ] == [{(960, 1280)}] * 4
 
 
+def test_florence_reads_and_detects_in_a_large_jpeg_decoded_at_a_reduced_scale(
+    tmp_path, monkeypatch
+):
+    """Text reading and detection decode a large JPEG at a reduced scale, and
+    detection's boxes are still measured in the picture's own pixels."""
+    path = str(tmp_path / "large.jpg")
+    Image.new("RGB", (2560, 2048), "white").save(path, quality=90)
+    decoded = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        decoded.append(image.size)
+        return _resize(image, max_dim)
+
+    class Processor:
+        tokenizer = SimpleNamespace(pad_token_id=0)
+
+        def __call__(self, text, images, **_kwargs):
+            return {"input_ids": None, "pixel_values": None}
+
+        def batch_decode(self, generated, **_kwargs):
+            return [""] * len(generated)
+
+        def post_process_generation(self, _text, task, image_size):
+            if task == "<OCR_WITH_REGION>":
+                return {}
+            return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = Processor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+
+    florence.read_text([path])
+    boxes = florence.detect_objects([path])
+
+    assert (decoded, boxes) == (
+        [(1280, 1024)] * 2,
+        {path: [("page", [0, 0, 2560, 2048], None)]},
+    )
+
+
 def test_a_picture_tagged_outside_the_preload_is_turned_upright(tmp_path):
     """A picture the tag preload did not hold is loaded by the built-in
     tagger's own fallback or the WD14 dataset; both turn a photo stored on its

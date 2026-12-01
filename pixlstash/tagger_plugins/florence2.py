@@ -645,9 +645,10 @@ class Florence2Service:
     ) -> dict:
         """Run one Florence-2 task over a batch of still images.
 
-        Returns ``{path: parse(generated text, original size, fed size)}``; a
-        path that fails to load is omitted, and a failed batch is ``{}`` after
-        one retry on CPU when the failure was the GPU's.
+        Returns ``{path: parse(generated text, stored size, fed size)}``, the
+        stored size being the file's before any EXIF turn; a path that fails
+        to load is omitted, and a failed batch is ``{}`` after one retry on
+        CPU when the failure was the GPU's.
         """
         import torch
 
@@ -657,7 +658,7 @@ class Florence2Service:
                 logger.error("Florence-2 model is not initialised")
                 return {}
             try:
-                # (path, original size, fed image) - the fed image is the
+                # (path, stored size, fed image) - the fed image is the
                 # resized copy handed to the processor.
                 valid_items = []
                 for image_path in image_paths:
@@ -666,11 +667,14 @@ class Florence2Service:
                             image_path, "rb", opener=regular_file_opener
                         ) as handle:
                             image = Image.open(handle)
+                            # Read before draft, which shrinks .size with it.
+                            original = image.size
+                            image.draft("RGB", (max_dim, max_dim))
                             if exif_transpose:
                                 image = ImageUtils.apply_exif_orientation(image)
                             image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
-                        valid_items.append((image_path, image.size, fed))
+                        valid_items.append((image_path, original, fed))
                     except Exception as image_error:
                         logger.error(
                             "Florence-2 failed to load image for %s %s: %s",
