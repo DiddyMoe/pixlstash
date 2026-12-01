@@ -88,6 +88,10 @@ let serverHasThumbnail = true;
 let thumbnailPostCount = 0;
 // The ids each thumbnails POST asked for, in order.
 let thumbnailPostIds = [];
+// The pictures the server reports as shared.
+let sharedIdsAnswer = [];
+// How many times the grid itself has re-rendered.
+let gridUpdates = 0;
 
 function thumbnailsPayload() {
   if (!serverHasThumbnail) return {};
@@ -115,6 +119,14 @@ function mountGrid() {
   return mount(ImageGrid, {
     shallow: true,
     global: {
+      mixins: [
+        {
+          // By name: the mount renders a copy of the component definition.
+          updated() {
+            if (this.$.type.__name === "ImageGrid") gridUpdates += 1;
+          },
+        },
+      ],
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -161,6 +173,8 @@ beforeEach(() => {
   serverHasThumbnail = true;
   thumbnailPostCount = 0;
   thumbnailPostIds = [];
+  sharedIdsAnswer = [];
+  gridUpdates = 0;
   apiGet.mockReset();
   apiPost.mockReset();
   apiPatch.mockReset();
@@ -178,6 +192,9 @@ beforeEach(() => {
         });
       }
       return { data: thumbnailsPayload() };
+    }
+    if (String(url ?? "").includes("/shared-picture-ids/batch")) {
+      return { data: { shared_ids: sharedIdsAnswer } };
     }
     return { data: {} };
   });
@@ -310,6 +327,38 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
 
     // Picture ids are slot + 1: the three slots left at the end of the window.
     expect(thumbnailPostIds).toEqual([[end - 2, end - 1, end].map(String)]);
+    wrapper.unmount();
+  });
+});
+
+describe("ImageGrid - the shared badges after a scroll step", () => {
+  it("does not repaint the grid when no badge changed", async () => {
+    // Every card reads the shared set, so replacing it repaints the window.
+    sharedIdsAnswer = [3];
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: `/api/v1/pictures/thumbnails/${i + 1}.webp?v=1`,
+      tags: [],
+    }));
+    vm.visibleStart = 0;
+    vm.visibleEnd = 10;
+    vm.scheduleSharedPictureFetch();
+    await new Promise((r) => setTimeout(r, 350));
+    await nextTick();
+    expect(vm.sharedPictureIds.has(3)).toBe(true);
+    const updatesBefore = gridUpdates;
+
+    vm.scheduleSharedPictureFetch();
+    await new Promise((r) => setTimeout(r, 350));
+    await nextTick();
+
+    expect(gridUpdates).toBe(updatesBefore);
     wrapper.unmount();
   });
 });
