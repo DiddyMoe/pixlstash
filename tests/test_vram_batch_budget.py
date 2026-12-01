@@ -3,6 +3,8 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_CUDA_BASE_MB,
+    PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -97,20 +99,45 @@ def test_suggested_tag_task_size_tracks_effective_batch():
     )
 
     assert workflow.effective_wd14_batch_size() == 10
-    assert workflow.effective_pixlstash_tagger_batch_size() == 10
     assert workflow.suggested_task_size() == 10
 
 
-def test_pixlstash_tagger_and_wd14_use_same_effective_batch_size():
+def test_pixlstash_tagger_batch_follows_its_own_memory_model_without_wd14():
+    """WD14's session reports a capacity of 1 until it loads, and with the
+    PixlStash tagger active it never loads; the tagger's batch must not read it.
+    The batch is also the task size, so a task is one forward pass."""
     workflow = _build_workflow_for_budget_tests(
         budget_mb=4096,
-        onnx_capacity=64,
+        onnx_capacity=1,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
     )
 
-    assert (
-        workflow.effective_pixlstash_tagger_batch_size()
-        == workflow.effective_wd14_batch_size()
+    expected = workflow._vram_limited_batch_cap(
+        base_mb=PIXLSTASH_TAGGER_CUDA_BASE_MB,
+        per_item_mb=PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     )
+    assert expected > 1
+    assert workflow.effective_pixlstash_tagger_batch_size() == expected
+    assert workflow.suggested_task_size() == expected
+
+
+def test_tag_vram_estimate_charges_the_tagger_batch_at_its_device_figures():
+    """On Apple Silicon the tagger costs 450 + 280-340 MB per image, not
+    CUDA's 700 + 90; a batch above one makes the difference real."""
+    workflow = _build_workflow_for_budget_tests(
+        budget_mb=8192,
+        onnx_capacity=1,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        device="mps",
+    )
+    base_mb, per_item_mb = workflow._pixlstash_tagger_memory_model()
+    batch = workflow.effective_pixlstash_tagger_batch_size()
+
+    assert batch > 1
+    assert workflow.estimated_vram_mb(batch) == base_mb + per_item_mb * batch
+    assert workflow.estimated_incremental_vram_mb(batch) == per_item_mb * batch
 
 
 def test_incremental_vram_estimate_is_below_full_estimate():
@@ -187,7 +214,6 @@ def test_larger_budget_gives_bigger_batch_than_smaller_budget():
     large_batch = large_budget.effective_wd14_batch_size()
 
     assert large_batch > small_batch
-    assert large_budget.effective_pixlstash_tagger_batch_size() == large_batch
     assert large_budget.suggested_task_size() == large_batch
 
 

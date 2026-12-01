@@ -706,8 +706,15 @@ class TaggingWorkflow:
         return max(1, int(wd14_batch))
 
     def effective_pixlstash_tagger_batch_size(self) -> int:
-        # WD14 is the conservative bound; both taggers share the same limit.
-        return self.effective_wd14_batch_size()
+        """Effective PixlStash tagger batch size subject to the VRAM budget."""
+        batch = self._max_concurrent_images()
+        if is_accelerated(self._engine.device):
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            batch = min(
+                batch,
+                self._vram_limited_batch_cap(base_mb=base_mb, per_item_mb=per_item_mb),
+            )
+        return batch
 
     def _pixlstash_tagger_memory_model(self) -> tuple[int, int]:
         """Return ``(base_mb, per_item_mb)`` for the tagger on this device.
@@ -799,7 +806,8 @@ class TaggingWorkflow:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
-            candidates.append(700 + 90 * custom_batch)
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(base_mb + per_item_mb * custom_batch)
         return int(max(candidates))
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
@@ -816,5 +824,6 @@ class TaggingWorkflow:
                 self.effective_pixlstash_tagger_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(90 * custom_batch)
+            _, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(per_item_mb * custom_batch)
         return int(max(candidates))
