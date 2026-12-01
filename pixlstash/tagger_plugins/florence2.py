@@ -538,7 +538,8 @@ class Florence2Service:
         (``<OPEN_VOCABULARY_DETECTION>`` when a *prompt* phrase is supplied)
         and returns labelled bounding boxes.
 
-        Coordinates are returned in **original picture pixels** as ``xyxy``.
+        Coordinates are returned in **original picture pixels** as ``xyxy``, on
+        the picture as displayed (EXIF orientation applied), as face boxes are.
         Florence emits scale-invariant normalised bins (0-1000), so passing each
         image's *original* size to ``post_process_generation`` dequantises
         straight back to original pixels - independent of the ``max_dim`` resize
@@ -582,6 +583,7 @@ class Florence2Service:
             num_beams=3,
             max_new_tokens=max_new_tokens,
             max_dim=max_dim,
+            exif_transpose=True,
         )
 
     def read_text(
@@ -645,10 +647,10 @@ class Florence2Service:
     ) -> dict:
         """Run one Florence-2 task over a batch of still images.
 
-        Returns ``{path: parse(generated text, stored size, fed size)}``, the
-        stored size being the file's before any EXIF turn; a path that fails
-        to load is omitted, and a failed batch is ``{}`` after one retry on
-        CPU when the failure was the GPU's.
+        Returns ``{path: parse(generated text, full size, fed size)}``, the
+        full size being the picture's own, turned with it under
+        *exif_transpose*; a path that fails to load is omitted, and a failed
+        batch is ``{}`` after one retry on CPU when the failure was the GPU's.
         """
         import torch
 
@@ -658,7 +660,7 @@ class Florence2Service:
                 logger.error("Florence-2 model is not initialised")
                 return {}
             try:
-                # (path, stored size, fed image) - the fed image is the
+                # (path, full size, fed image) - the fed image is the
                 # resized copy handed to the processor.
                 valid_items = []
                 for image_path in image_paths:
@@ -671,7 +673,10 @@ class Florence2Service:
                             original = image.size
                             image.draft("RGB", (max_dim, max_dim))
                             if exif_transpose:
+                                drafted = image.size
                                 image = ImageUtils.apply_exif_orientation(image)
+                                if image.size != drafted:
+                                    original = original[::-1]
                             image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, original, fed))
