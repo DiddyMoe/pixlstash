@@ -710,6 +710,35 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server, client):
     ] == [1, 1, 1, 1]
 
 
+def test_assigning_unscanned_pictures_to_a_person_rehashes_them_in_one_flush(
+    server, client
+):
+    """A picture with no face rows yet is marked to join the person once its
+    faces are found. Marking a selection of them must not flush each one."""
+    picture_ids = _create_pictures(server, 6)
+
+    def _add_character(session):
+        character = Character(name="pending-batch")
+        session.add(character)
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_add_character)
+    url = f"{API}/characters/{character_id}/faces"
+
+    writes = _hash_writes_during(
+        server, lambda: client.post(url, json={"picture_ids": picture_ids})
+    )
+
+    pending = server.vault.db.run_task(
+        lambda session: {
+            pid: session.get(Picture, pid).pending_character_id for pid in picture_ids
+        }
+    )
+    assert pending == dict.fromkeys(picture_ids, character_id)
+    assert writes == 1
+
+
 # ---------------------------------------------------------------------------
 # Columns the writer-thread picture SELECTs fetch
 # ---------------------------------------------------------------------------
