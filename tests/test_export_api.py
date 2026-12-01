@@ -9,13 +9,16 @@ import time
 import unicodedata
 import zipfile
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from pixlstash.utils.service.export_utils import (
+    ExportUtils,
     _safe_archive_stem,
     _unique_export_stem,
 )
@@ -370,6 +373,45 @@ def test_a_watermark_token_exports_its_pictures_watermarked():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    is turned upright before its faces are cut out of it."""
+    # As shown: a red top-left quarter on blue. Stored a quarter turn back,
+    # with EXIF 6 to turn it upright again.
+    shown = Image.new("RGB", (80, 80), "blue")
+    shown.paste("red", (0, 0, 40, 40))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    shown.transpose(Image.Transpose.ROTATE_90).save(tmp_path / "side.png", exif=exif)
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FACE,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 1.0,
+    }
+    face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[0, 0, 40, 40])
+    ExportUtils._write_export_pictures(
+        Sink(),
+        SimpleNamespace(vault=SimpleNamespace(image_root=str(tmp_path))),
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path="side.png", format=None)],
+        params,
+        {7: [face]},
+        {},
+        {},
+    )
+
+    with Image.open(BytesIO(members["image_00001_face_001.png"])) as crop:
+        assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
 
 
 # ---------------------------------------------------------------------------
