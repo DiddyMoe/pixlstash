@@ -35,7 +35,7 @@ from typing import Collection, List, Optional, Sequence
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, case, exists, func, not_, or_, text
+from sqlalchemy import and_, case, exists, false, func, not_, or_, text
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 
@@ -612,7 +612,9 @@ class PredicateFilter(BaseModel):
             if self.only_deleted:
                 preds.append(Picture.deleted.is_(True))
             elif not self.include_deleted:
-                preds.append(Picture.deleted.is_(False))
+                # `=`, not `IS`: SQLite uses the stack-leader partial indexes,
+                # whose WHERE says `deleted = 0`, only for that same form.
+                preds.append(Picture.deleted == false())
 
         if not self.include_unimported:
             preds.append(Picture.imported_at.is_not(None))

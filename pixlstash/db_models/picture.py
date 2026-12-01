@@ -6,7 +6,7 @@ import numpy as np
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, Select, String, desc, func, or_, text
+from sqlalchemy import Float, Index, Select, String, desc, false, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
@@ -1514,7 +1514,9 @@ class Picture(SQLModel, table=True):
         )
         query = query.where(
             *unassigned_conditions,
-            Picture.deleted.is_(False),
+            # `=`, not `IS`: SQLite uses the stack-leader partial indexes,
+            # whose WHERE says `deleted = 0`, only for that same form.
+            Picture.deleted == false(),
         )
 
         if picture_ids is not None:

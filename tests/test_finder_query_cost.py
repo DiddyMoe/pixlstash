@@ -54,6 +54,7 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Tag
+from pixlstash.db_models.picture import SortMechanism
 from pixlstash.db_models.tag import make_tag_sentinel
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
@@ -269,6 +270,44 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         plan = _explain(vault, str(statement), ())
         assert any("ix_face_character_features" in line for line in plan), (
             f"character-features rollup is not using its partial index; plan was {plan}"
+        )
+
+
+@pytest.mark.parametrize("find", ["find", "find_unassigned"])
+def test_smart_score_grid_page_is_served_by_its_stack_leader_index(tmp_path, find):
+    """An unscoped Smart score page reads ``ix_picture_grid_leaders_smart_score``.
+
+    SQLite uses a partial index only when the query's WHERE implies the index's
+    WHERE term by term, and ``deleted IS 0`` does not imply the index's
+    ``deleted = 0``. Smart score has no other grid index, so without this one
+    every live picture is sorted for each page. ``find`` serves the grid and
+    ``find_unassigned`` Unassigned Pictures; both add the unscoped leader
+    term the index is built for.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=12, with_faces=False, done=10)
+        sort = SortMechanism(SortMechanism.Keys.SMART_SCORE)
+
+        def page(session: Session):
+            return getattr(Picture, find)(
+                session,
+                sort_mech=sort,
+                stack_leaders_only=True,
+                ids_only=True,
+                limit=201,
+            )
+
+        with _StatementRecorder(
+            vault.db._engine, "order by picture.smart_score"
+        ) as rec:
+            vault.db.run_immediate_read_task(page)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert any("ix_picture_grid_leaders_smart_score" in line for line in plan), (
+            f"Smart score page is not using its stack-leader index; plan was {plan}"
+        )
+        assert not any("TEMP B-TREE" in line.upper() for line in plan), (
+            f"Smart score page is sorted rather than read in index order; plan was {plan}"
         )
 
 
