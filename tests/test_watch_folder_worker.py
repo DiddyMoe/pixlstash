@@ -1166,6 +1166,33 @@ def test_a_named_pipe_in_the_watch_folder_is_not_offered(watch_server, tmp_path)
     assert list(_imported(watch_server, task._run_task())) == ["picture.png"]
 
 
+def test_the_finder_reads_its_folders_while_the_writer_is_busy(watch_server):
+    """The planner asks every cycle; a long write ahead of the question must
+    not hold the planner, and every finder after this one, until it ends."""
+    database = watch_server.vault.db
+    started, release = threading.Event(), threading.Event()
+
+    def hold(_session):
+        started.set()
+        release.wait(timeout=10)
+
+    held = database.submit_task(hold)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        database, overlap_roots=lambda: ([], [])
+    )
+    planner = threading.Thread(target=finder.find_task)
+    try:
+        assert started.wait(timeout=5), "the writer never started the holding task"
+        planner.start()
+        planner.join(timeout=5)
+        assert not planner.is_alive()
+    finally:
+        release.set()
+        held.result(timeout=10)
+        if planner.ident is not None:
+            planner.join(timeout=10)
+
+
 def test_a_watch_folder_the_path_rules_now_refuse_is_not_scanned(
     watch_server, tmp_path, caplog
 ):
