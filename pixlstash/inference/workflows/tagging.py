@@ -31,6 +31,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     supports_fp16,
 )
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import regular_file_opener
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
@@ -635,7 +636,9 @@ class TaggingWorkflow:
                 img = preloaded_map.get(path)
                 if img is None:
                     with open(path, "rb", opener=regular_file_opener) as handle:
-                        img = Image.open(handle).convert("RGB")
+                        img = ImageUtils.apply_exif_orientation(
+                            Image.open(handle)
+                        ).convert("RGB")
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue

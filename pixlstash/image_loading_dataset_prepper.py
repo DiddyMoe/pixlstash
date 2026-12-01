@@ -5,6 +5,7 @@ import os
 import torch
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.path_utils import regular_file_opener
@@ -27,7 +28,9 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
         if ext in SUPPORTED_IMAGE_EXTS:
             try:
                 with open(img_path, "rb", opener=regular_file_opener) as handle:
-                    image = Image.open(handle).convert("RGB")
+                    image = ImageUtils.apply_exif_orientation(
+                        Image.open(handle)
+                    ).convert("RGB")
                 image = self.preprocess_image(image)
             except Exception as e:
                 logger.error(f"Could not load image path: {img_path}, error: {e}")
