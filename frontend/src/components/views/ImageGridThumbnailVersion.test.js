@@ -309,6 +309,38 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     expect(thumbnailPostIds).toEqual([[end - 2, end - 1, end].map(String)]);
     wrapper.unmount();
   });
+
+  it("asks for thumbnails while a scroll is still going", async () => {
+    // A scroll moves the window every ~50 ms for as long as it lasts.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 2000 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      thumbnail: null,
+      tags: [],
+    }));
+    await settle(wrapper);
+    await new Promise((r) => setTimeout(r, 150));
+    thumbnailPostIds = [];
+
+    for (let step = 1; step <= 8; step++) {
+      vm.visibleStart = step * 50;
+      vm.visibleEnd = step * 50 + 50;
+      await nextTick();
+      vm.updateVisibleThumbnails();
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(thumbnailPostIds.length).toBeGreaterThan(0);
+
+    // Once it stops, the window it stopped on is asked for too. Picture ids
+    // are slot + 1, so the window's last slot is id renderEnd.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(thumbnailPostIds.flat()).toContain(String(vm.renderEnd));
+    wrapper.unmount();
+  });
 });
 
 describe("ImageGrid - the shared badges after a scroll step", () => {
