@@ -309,8 +309,16 @@ class _StatementsOf:
         return getattr(self._db, name)
 
     def run_task(self, func, *args, **kwargs):
+        return self._run_recorded(self._db.run_task, func, *args, **kwargs)
+
+    def run_immediate_read_task(self, func, *args, **kwargs):
+        return self._run_recorded(
+            self._db.run_immediate_read_task, func, *args, **kwargs
+        )
+
+    def _run_recorded(self, run, func, *args, **kwargs):
         if getattr(func, "__name__", None) != self._callback_name:
-            return self._db.run_task(func, *args, **kwargs)
+            return run(func, *args, **kwargs)
 
         def recorded(session, *call_args, **call_kwargs):
             engine = session.get_bind()
@@ -326,7 +334,7 @@ class _StatementsOf:
             finally:
                 event.remove(engine, "before_cursor_execute", _record)
 
-        self.returned = self._db.run_task(recorded, *args, **kwargs)
+        self.returned = run(recorded, *args, **kwargs)
         return self.returned
 
 

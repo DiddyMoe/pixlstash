@@ -312,6 +312,25 @@ def test_the_root_scan_marks_itself_complete_when_it_finishes(server):
     assert len(seen) == 1
 
 
+def test_the_root_scan_reads_the_indexed_pictures_off_the_writer(server, monkeypatch):
+    """Read on the writer, every root picture's row held every write for 7-11 s
+    a pass on a 276k library: a rating or an import commit waited behind it."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "offwriter", "one.png"), (12, 34, 56))
+    writer_tasks: list[str] = []
+    run_task = server.vault.db.run_task
+
+    def recording_run_task(fn, *args, **kwargs):
+        writer_tasks.append(getattr(fn, "__name__", repr(fn)))
+        return run_task(fn, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", recording_run_task)
+    _run_root_scan(server)
+
+    assert writer_tasks, "the scan wrote nothing; the spy no longer sees the writer"
+    assert {"fetch_existing", "fetch_deleted_path_shas"} & set(writer_tasks) == set()
+
+
 def _settle_root(root):
     """Backdate every file under *root* past the settle window, so the scan's
     copy-in-flight deferral is not what a test is accidentally measuring."""
