@@ -86,6 +86,8 @@ let holdThumbnailPost = false;
 // When true the server reports no thumbnail for the picture (still generating).
 let serverHasThumbnail = true;
 let thumbnailPostCount = 0;
+// The ids each thumbnails POST asked for, in order.
+let thumbnailPostIds = [];
 
 function thumbnailsPayload() {
   if (!serverHasThumbnail) return {};
@@ -158,6 +160,7 @@ beforeEach(() => {
   holdThumbnailPost = false;
   serverHasThumbnail = true;
   thumbnailPostCount = 0;
+  thumbnailPostIds = [];
   apiGet.mockReset();
   apiPost.mockReset();
   apiPatch.mockReset();
@@ -165,9 +168,10 @@ beforeEach(() => {
   apiDelete.mockReset();
   apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
   apiPatch.mockResolvedValue({ data: {} });
-  apiPost.mockImplementation(async (url) => {
+  apiPost.mockImplementation(async (url, body) => {
     if (String(url ?? "").includes("/pictures/thumbnails")) {
       thumbnailPostCount += 1;
+      thumbnailPostIds.push(body?.ids ?? []);
       if (holdThumbnailPost) {
         return new Promise((resolve) => {
           heldThumbnailPost = () => resolve({ data: thumbnailsPayload() });
@@ -274,6 +278,38 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(thumbnailPostCount).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("asks a scroll step only for the slots no loaded range covers", async () => {
+    // Each scroll step moves the window a row or two, so the window straddles
+    // the ranges earlier steps loaded without fitting inside any one of them.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 150;
+    vm.visibleEnd = 200;
+    await settle(wrapper);
+    const start = vm.renderStart;
+    const end = vm.renderEnd;
+    const middle = Math.floor((start + end) / 2);
+    await vm.fetchThumbnailsBatch(start, middle);
+    await vm.fetchThumbnailsBatch(middle, end - 3);
+    thumbnailPostIds = [];
+
+    vm.updateVisibleThumbnails();
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Picture ids are slot + 1: the three slots left at the end of the window.
+    expect(thumbnailPostIds).toEqual([[end - 2, end - 1, end].map(String)]);
     wrapper.unmount();
   });
 });
