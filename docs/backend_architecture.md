@@ -6415,10 +6415,10 @@ and updates `file_path` on the existing row instead.
   it that form and never the resolved one. Before 1.11.1 a managed picture's
   bitmap sat beside it as `<stem>_thumb.webp` and a reference picture's under
   `.ref_thumbs/`. Nothing migrates them in one go: `find_thumbnail` moves a
-  legacy bitmap home the first time it is looked for, the startup pass in
-  `maintenance.py` looks for every one, and `remove_thumbnail` deletes at every
-  location a picture's bitmap could be. `is_pixlstash_thumbnail` keeps excluding
-  the old siblings from every walk until they have all moved.
+  legacy bitmap home the first time it is looked for, and `remove_thumbnail`
+  deletes at every location a picture's bitmap could be.
+  `is_pixlstash_thumbnail` keeps excluding the old siblings from every walk
+  until they have all moved.
 - **The library's own root is scanned by the same task, under `folder_id=None`.**
   A laid-out root is a folder tree the owner reorganises in their file manager,
   and until this scan existed a rename there was a row `MissingFilePurgeFinder`
