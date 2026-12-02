@@ -6995,9 +6995,10 @@ worth knowing:
   library's `.pixlstash-thumbnails` folder and keyed by the stored path as a
   thumbnail is (`{stem}_{hash}_oriented{ext}`; a watermarked render ends
   `_watermarked-{digest}{ext}`). Beside the original, that name could be another
-  of the owner's pictures. It is published by rename and shares the watermark
-  cache's validity rule — the cached file must be at least as new as the
-  source, so the next rotate invalidates it by rewriting the original.
+  of the owner's pictures. It is published by rename, stamped with the
+  source's modification time and served only while the file at the path still
+  has that time: the next rotate rewrites the original, and a layout move can
+  bring a different, older file to the path.
   Reference-folder pictures are rendered per request instead: unlinking a
   reference folder removes only its pictures' thumbnails, so a cached render
   would outlive it.

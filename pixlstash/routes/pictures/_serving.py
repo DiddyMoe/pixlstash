@@ -117,7 +117,8 @@ def register_routes(router, server):
         #
         # Disk cache for watermarked and turned images, at
         # ImageUtils.derived_render_path in the library's hidden thumbnail
-        # folder. Valid while the cached file is at least as new as the source.
+        # folder. Valid while its modification time is the source's, which the
+        # write stamps on it.
         # Served directly via FileResponse so the browser can also cache it by
         # ETag.
         is_heic = fmt_lower in ("heic", "heif")
@@ -166,12 +167,14 @@ def register_routes(router, server):
             )
             if os.path.isfile(wm_cache_path):
                 try:
-                    if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
+                    stat = os.stat(wm_cache_path)
+                    if stat.st_mtime_ns == file_stat.st_mtime_ns:
                         media_type = MEDIA_TYPE_BY_FORMAT.get(
                             fmt_lower, "application/octet-stream"
                         )
-                        stat = os.stat(wm_cache_path)
-                        etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
+                        # The suffix names the watermark: a new one's render
+                        # carries the same stamped time.
+                        etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}{suffix}"'
                         if request.headers.get("if-none-match") == etag:
                             return Response(status_code=304)
                         resp = FileResponse(wm_cache_path, media_type=media_type)
@@ -269,15 +272,20 @@ def register_routes(router, server):
                 )
 
             # Persist the derived render to disk so future requests are free.
-            # Its validity rule is mtime against the source, so the next rotate
-            # (which rewrites the original) invalidates it by itself. Published
-            # by rename: a partial file at this path would be newer than its
-            # source, so it would pass that rule and be served.
+            # Stamped with the modification time of the file it was made from,
+            # and served only while the file at the path still has it: a rotate
+            # rewrites the original, and a layout move can bring a different,
+            # older file to the path. Published by rename, so a partial file is
+            # never at the path.
             if wm_cache_path is not None:
                 try:
                     os.makedirs(os.path.dirname(wm_cache_path), exist_ok=True)
                     write_file_atomically(
                         wm_cache_path, lambda fh: fh.write(encoded_bytes)
+                    )
+                    os.utime(
+                        wm_cache_path,
+                        ns=(file_stat.st_atime_ns, file_stat.st_mtime_ns),
                     )
                 except OSError as exc:
                     logger.warning(

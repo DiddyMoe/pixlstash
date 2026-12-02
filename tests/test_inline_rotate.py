@@ -1061,6 +1061,31 @@ def test_startup_cleanup_removes_a_missing_pictures_cached_render(client, server
     assert not os.path.exists(render), "the startup cleanup left the render behind"
 
 
+def test_a_cached_render_is_not_served_for_another_file_at_its_path(client, server):
+    """The render is keyed by the stored path, so it must also be tied to the
+    file it was made from.
+
+    A layout move or a rename in a file manager can put a different file at the
+    path, keeping that file's older modification time. A render that is merely
+    newer than the file says nothing about which file it was made from.
+    """
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    _cached_render(client, server, picture_id)
+    source = _file_path(server, picture_id)
+    before = os.path.getmtime(source) - 60
+    Image.new("RGB", (64, 48), color=(250, 0, 0)).save(source, format="PNG")
+    os.utime(source, (before, before))
+
+    resp = client.get(f"{API}/pictures/{picture_id}.png")
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as served:
+        pixel = served.convert("RGB").getpixel((10, 10))
+    assert pixel == (250, 0, 0), (
+        f"served {pixel}: the render cached for the file that was at this path "
+        "before, not the file there now"
+    )
+
+
 def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
     """The control, and the reason `BROWSER_ORIENTED_FORMATS` is not just empty.
 
