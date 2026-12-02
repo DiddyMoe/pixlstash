@@ -644,6 +644,58 @@ def test_thumbnail_of_a_photo_stored_on_its_side_crops_it_as_shown():
         gc.collect()
 
 
+def test_a_rotate_turns_the_thumbnail_cut_from_that_picture():
+    """The crop cached before a rotate is not served after it."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        # The face box holds red on its left half and green on its right.
+        shown = Image.new("RGB", (80, 80), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 16, 32))
+        shown.paste((0, 255, 0), (16, 0, 32, 32))
+        shown.save(os.path.join(server.vault.image_root, "turned.png"))
+        char_id = client.post("/characters", json={"name": "Turned"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(file_path="turned.png", format="png", width=80, height=80)
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+
+        def _top_right():
+            resp = client.get(f"/characters/{char_id}/thumbnail")
+            assert resp.status_code == 200, resp.text
+            thumbnail = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            return thumbnail.getpixel((192, 64))
+
+        r, g, b = _top_right()
+        assert g > 200 and r < 60, (r, g, b)
+        resp = client.post(
+            "/pictures/rotate", json={"picture_ids": [picture_id], "direction": "cw"}
+        )
+        assert resp.status_code == 200, resp.text
+        # Turned a quarter clockwise, the red half is on top.
+        r, g, b = _top_right()
+        assert r > 200 and g < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
     """A pinned reference picture decides the crop, and clearing it restores the
     automatic pick. Both directions, because a pin that cannot be undone is its

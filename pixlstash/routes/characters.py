@@ -1501,10 +1501,11 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 11: a photo stored on its side is turned upright before the
-            # crop. (10 tightened the crop to the detector's face box; 9 made
-            # it WebP; 8 added ``pinned_picture_id``.)
-            thumbnail_cache_version = 11
+            # 12: the crop records the file it was cut from and that file's
+            # modification time. (11 turned a photo stored on its side upright
+            # before the crop; 10 tightened the crop to the detector's face
+            # box; 9 made it WebP; 8 added ``pinned_picture_id``.)
+            thumbnail_cache_version = 12
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A scoped token crops only a picture it may open, so its crop can
@@ -1597,6 +1598,9 @@ def create_router(server) -> APIRouter:
                             scope_allowed is None
                             or meta.get("crop_picture_id") in scope_allowed
                         )
+                        # A rotate rewrites that picture's file in place.
+                        and os.stat(meta["crop_path"]).st_mtime_ns
+                        == meta["crop_mtime_ns"]
                     ):
                         return conditional_file_response(
                             request, cache_path, media_type="image/webp"
@@ -1706,6 +1710,7 @@ def create_router(server) -> APIRouter:
                 )
             try:
                 with open(picture_path, "rb", opener=regular_file_opener) as handle:
+                    crop_mtime_ns = os.fstat(handle.fileno()).st_mtime_ns
                     if VideoUtils.is_video_file(picture_path):
                         frame_bgr = VideoUtils.read_first_video_frame_bgr(handle)
                         if frame_bgr is None:
@@ -1757,6 +1762,8 @@ def create_router(server) -> APIRouter:
                         meta_payload = dict(best_picture)
                         meta_payload["version"] = thumbnail_cache_version
                         meta_payload["crop_picture_id"] = int(best_pic.id)
+                        meta_payload["crop_path"] = picture_path
+                        meta_payload["crop_mtime_ns"] = crop_mtime_ns
                         json.dump(meta_payload, handle)
                 except Exception as exc:
                     logger.debug(

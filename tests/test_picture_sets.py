@@ -868,6 +868,28 @@ def test_member_routes_refuse_bad_ids_and_empty_replace():
         gc.collect()
 
 
+def _red_and_blue_centres(png_bytes):
+    """The mean (x, y) of a cover's red pixels and of its blue ones."""
+    cover = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+
+    def centre(matches):
+        points = [
+            (x, y)
+            for y in range(cover.height)
+            for x in range(cover.width)
+            if matches(cover.getpixel((x, y)))
+        ]
+        assert points
+        return (
+            sum(x for x, _ in points) / len(points),
+            sum(y for _, y in points) / len(points),
+        )
+
+    red = centre(lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60)
+    blue = centre(lambda p: p[2] > 200 and p[0] < 60 and p[1] < 60)
+    return red, blue
+
+
 def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
     """The cover fan shows a photo stored on its side (EXIF 6) turned upright."""
     temp_dir, client, server = setup_server_with_temp_db(
@@ -901,23 +923,57 @@ def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
 
         resp = client.get(f"/picture_sets/{set_id}/thumbnail")
         assert resp.status_code == 200, resp.text
-        cover = Image.open(io.BytesIO(resp.content)).convert("RGB")
-
-        def mean_row(matches):
-            rows = [
-                y
-                for y in range(cover.height)
-                for x in range(cover.width)
-                if matches(cover.getpixel((x, y)))
-            ]
-            assert rows
-            return sum(rows) / len(rows)
-
-        red = mean_row(lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60)
-        blue = mean_row(lambda p: p[2] > 200 and p[0] < 60 and p[1] < 60)
+        red, blue = _red_and_blue_centres(resp.content)
         # Upright, the halves sit about 90 px apart; sideways, the card's tilt
         # alone puts about 20 px between them.
-        assert blue - red > 50, (red, blue)
+        assert blue[1] - red[1] > 50, (red, blue)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_rotate_turns_the_set_cover():
+    """The cover cached before a member's rotate is not served after it."""
+    temp_dir, client, server = setup_server_with_temp_db(
+        disable_background_workers=True
+    )
+    try:
+        shown = Image.new("RGB", (80, 120), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 80, 60))
+        shown.save(os.path.join(server.vault.image_root, "upright.png"))
+
+        def _add(session):
+            picture = Picture(
+                file_path="upright.png", format="png", width=80, height=120
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+        set_id = client.post("/picture_sets", json={"name": "Turned"}).json()[
+            "picture_set"
+        ]["id"]
+        added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+        assert added.status_code == 200, added.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        red, blue = _red_and_blue_centres(resp.content)
+        assert blue[1] - red[1] > 50, (red, blue)
+
+        rotated = client.post(
+            "/pictures/rotate", json={"picture_ids": [picture_id], "direction": "cw"}
+        )
+        assert rotated.status_code == 200, rotated.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        red, blue = _red_and_blue_centres(resp.content)
+        # Turned a quarter clockwise, the red half sits about 60 px right of the
+        # blue; unturned, the card's tilt alone puts about 30 px between them.
+        assert red[0] - blue[0] > 45, (red, blue)
     finally:
         server.close()
         temp_dir.cleanup()
