@@ -265,6 +265,40 @@ describe("grid selection on a large grid", () => {
     expect(counter.reads).toBeLessThan(GRID_SIZE);
   });
 
+  it("a click does not walk the grid to the previous click's card", () => {
+    const wrapper = mountGrid();
+    const { cards, counter } = countingCards();
+    wrapper.vm.allGridImages = cards;
+    const last = GRID_SIZE - 1;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[last], last, click());
+    readSelectionInputs(wrapper.vm);
+
+    counter.reads = 0;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[0], 0, click());
+
+    expect(counter.reads).toBeLessThan(GRID_SIZE);
+  });
+
+  it("a Shift-click selects the range from the previous click", () => {
+    const wrapper = mountGrid();
+    const { cards, counter } = countingCards();
+    wrapper.vm.allGridImages = cards;
+    const last = GRID_SIZE - 1;
+    const anchor = last - 3;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[anchor], anchor, click());
+    readSelectionInputs(wrapper.vm);
+
+    counter.reads = 0;
+    wrapper.vm.handleThumbnailClick(
+      wrapper.vm.allGridImages[last],
+      last,
+      click({ shiftKey: true }),
+    );
+
+    expect(wrapper.vm.selectedImageIds).toEqual([297, 298, 299, 300]);
+    expect(counter.reads).toBeLessThan(GRID_SIZE);
+  });
+
   it("the Edit stack target finds a stacked card without walking the grid", () => {
     const wrapper = mountGrid();
     const { cards, counter } = countingCards(1);

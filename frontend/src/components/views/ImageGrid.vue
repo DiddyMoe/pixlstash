@@ -8569,13 +8569,11 @@ function handleImageCardClick(img, idx, event) {
   const isShift = event.shiftKey;
   let newSelection;
   const allGrid = allGridImages.value;
-  const anchorIndex =
+  const anchorCard =
     lastSelectedImageId.value != null
-      ? allGrid.findIndex(
-          (item) =>
-            getPictureId(item?.id) === getPictureId(lastSelectedImageId.value),
-        )
-      : -1;
+      ? gridCardById.value.get(getPictureId(lastSelectedImageId.value))
+      : undefined;
+  const anchorIndex = anchorCard ? allGrid.indexOf(anchorCard) : -1;
   if (isCtrl) {
     // Toggle selection
     newSelection = [...selectedImageIds.value];
