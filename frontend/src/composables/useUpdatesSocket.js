@@ -282,10 +282,6 @@ export function useUpdatesSocket({
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
-    repositionImageByScore: (id, score) =>
-      gridContainer.value?.repositionImageByScore?.(id, score),
-    repositionImageBySmartScore: (id) =>
-      gridContainer.value?.repositionImageBySmartScore?.(id),
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),

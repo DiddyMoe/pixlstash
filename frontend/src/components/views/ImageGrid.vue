@@ -7273,8 +7273,6 @@ const {
   isSmartScoreSortActive,
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,
-  repositionImageByScore,
-  repositionImageBySmartScore,
   insertGridImagesById,
   refreshSmartScoreForImage,
   applyScore,
@@ -9035,8 +9033,6 @@ defineExpose({
   // them as one visual change; nothing that reacts to `pixels` should be doing
   // the two refreshes by hand.
   applyRotatedCards,
-  repositionImageByScore,
-  repositionImageBySmartScore,
   refreshSmartScoreForImage,
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
