@@ -2727,6 +2727,51 @@ def test_text_search_encodes_the_query_off_the_db_writer_thread(
     assert searches[0]["clip_query_embedding"] is encodes[1][3]
 
 
+def test_text_search_answers_grid_rows_when_asked_for_them(server, client, monkeypatch):
+    """``GET /pictures/search?fields=grid`` answers the grid's row shape.
+
+    The grid's search view sends ``fields=grid`` as its listing does; a search
+    without it still answers full rows.
+    """
+
+    def seed(session):
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "deleted": False,
+                    "file_path": "/home/me/pictures/fake-1.png",
+                    "description": "a red bicycle",
+                    "text_embedding": np.ones(384, dtype=np.float32).tobytes(),
+                }
+            ],
+        )
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    monkeypatch.setattr(
+        server.vault,
+        "generate_text_embedding",
+        lambda text: np.full(384, 0.5, dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        server.vault,
+        "generate_clip_text_embedding",
+        lambda text: np.full(512, 0.25, dtype=np.float32),
+    )
+    params = {"query": "a red bicycle", "threshold": 0.0}
+
+    resp = client.get("/pictures/search", params={**params, "fields": "grid"})
+    assert resp.status_code == 200, resp.text
+    [row] = resp.json()
+    assert set(row) == Picture.grid_fields() | {"likeness_score", "text_match"}
+
+    resp = client.get("/pictures/search", params=params)
+    assert resp.status_code == 200, resp.text
+    [row] = resp.json()
+    assert row["description"] == "a red bicycle"
+
+
 def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):

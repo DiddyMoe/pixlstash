@@ -594,6 +594,12 @@ def register_routes(router, server):
         # Declared to validate them; search_results reads them from the query string.
         unassigned_by: Literal["character", "set"] | None = Query(None),
         min_score: SqliteInt | None = None,
+        fields: Literal["grid"] | None = Query(
+            None,
+            description="'grid' for the grid's minimal field set plus "
+            "likeness_score and text_match; omit for full metadata.",
+            examples=["grid"],
+        ),
     ):
         results = search_results(
             server,
@@ -604,6 +610,9 @@ def register_routes(router, server):
             threshold=threshold,
         )
         rows = [Picture.serialize_with_likeness(r) for r in results]
+        if fields == "grid":
+            keep = Picture.grid_fields() | {"likeness_score"}
+            rows = [{k: v for k, v in row.items() if k in keep} for row in rows]
         # Per row, whether the picture's own text matched: the result pill counts
         # and narrows on this without a second search (#1197).
         text_matched_ids = (
@@ -615,9 +624,9 @@ def register_routes(router, server):
         )
         for row in rows:
             row["text_match"] = row.get("id") in text_matched_ids
-        # Rows come from `metadata_fields()`, which carries the raw
-        # `Picture.project_id`, and `PictureMetadataResponse` sets
-        # `extra="allow"` so the response model filters nothing (issue #719,
-        # §16.6).
+        # Full rows come from `metadata_fields()`, which carries the raw
+        # `Picture.project_id` (grid rows carry none), and
+        # `PictureMetadataResponse` sets `extra="allow"` so the response model
+        # filters nothing (issue #719, §16.6).
         narrow_picture_project_ids(server, request, rows)
         return rows
