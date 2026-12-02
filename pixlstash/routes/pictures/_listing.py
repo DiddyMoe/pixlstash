@@ -661,8 +661,10 @@ def select_pictures_for_listing(
     def serialize_metadata(pictures):
         result = []
         for pic in pictures:
-            # The loaded columns as they are: metadata_fields holds no binary
-            # column, the only kind of Picture column safe_model_dict converts.
+            # The loaded values as they are: GridPicture, the response model,
+            # declares no binary column or relationship, the only values
+            # safe_model_dict converts, so a caller's own fields naming one
+            # still answers without it.
             pic_d = pic.__dict__
             d = {
                 field: pic_d.get(field) for field in metadata_fields if field != "tags"
