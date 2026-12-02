@@ -6,6 +6,11 @@ services:
     image: pixlstash:latest
     container_name: pixlstash
     restart: unless-stopped
+    # Docker's 10 s default kills the server mid-shutdown. Stopping takes up to
+    # 5 s of request drain, 60 s for a running task to end and 20 s for the
+    # follow-up writes and the database writer; 80 s covers all but a stuck
+    # task and stays under the 90 s a systemd host gives Docker to stop.
+    stop_grace_period: 80s
 
     # Docker's default json-file log never rotates; this keeps at most three
     # 10 MB files (about 30 MB), still readable with `docker logs`.
