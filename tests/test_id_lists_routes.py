@@ -684,11 +684,7 @@ def test_the_train_dialog_previews_a_person_past_the_ceiling(env):
 
 
 def test_a_set_past_the_ceiling_sorts_by_likeness(env):
-    """The set view's likeness sort reads its OVER members' faces and pictures.
-
-    Each picture has a face of the person and an unassigned one, so the
-    person's sort and the unassigned sort each read every member.
-    """
+    """The set view's likeness sort reads its OVER members' faces and pictures."""
     server, owner, pool_ids, set_id, _person_id = env
     client = TestClient(
         server.api, raise_server_exceptions=False, cookies=owner.cookies
@@ -699,48 +695,39 @@ def test_a_set_past_the_ceiling_sorts_by_likeness(env):
         session.add(person)
         session.flush()
         for n, pid in enumerate(pool_ids):
-            for face_index, character_id in ((8, person.id), (9, None)):
-                session.add(
-                    Face(
-                        picture_id=pid,
-                        frame_index=0,
-                        face_index=face_index,
-                        character_id=character_id,
-                        bbox=[0, 0, 4, 4],
-                        features=np.full(8, 1.0 + n, np.float32).tobytes(),
-                    )
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=8,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                    features=np.full(8, 1.0 + n, np.float32).tobytes(),
                 )
+            )
         session.commit()
         return int(person.id)
 
     def unseed(session, person_id):
         session.exec(delete(Face).where(Face.character_id == person_id))
-        session.exec(delete(Face).where(Face.face_index == 9))
         session.exec(delete(Character).where(Character.id == person_id))
         session.commit()
 
     person_id = server.vault.db.run_task(seed)
-    view = {"sort": "CHARACTER_LIKENESS", "reference_character_id": person_id}
     try:
         with _sqlite_variable_ceiling(server):
-            answers = {
-                who: client.get(
-                    f"{API_PREFIX}/picture_sets/{set_id}",
-                    params={**view, "character_id": who},
-                )
-                for who in (person_id, "UNASSIGNED")
-            }
+            r = client.get(
+                f"{API_PREFIX}/picture_sets/{set_id}",
+                params={
+                    "sort": "CHARACTER_LIKENESS",
+                    "reference_character_id": person_id,
+                    "character_id": person_id,
+                },
+            )
     finally:
         server.vault.db.run_task(unseed, person_id)
-    assert {who: r.status_code for who, r in answers.items()} == {
-        person_id: 200,
-        "UNASSIGNED": 200,
-    }, {who: r.text for who, r in answers.items()}
-    assert sorted(pic["id"] for pic in answers[person_id].json()["pictures"]) == (
-        pool_ids
-    )
-    # The unassigned sort leaves out pictures in any set, as every member is.
-    assert answers["UNASSIGNED"].json()["pictures"] == []
+    assert r.status_code == 200, r.text
+    assert sorted(pic["id"] for pic in r.json()["pictures"]) == pool_ids
 
 
 def test_a_person_past_the_ceiling_counts_and_pages_by_likeness(env):

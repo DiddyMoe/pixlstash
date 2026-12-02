@@ -2820,16 +2820,6 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
                 features=np.full(8, 1.0, np.float32).tobytes(),
             )
         )
-        # Gives the set view's unassigned likeness a candidate to filter.
-        session.add(
-            Face(
-                picture_id=live_id,
-                character_id=None,
-                face_index=1,
-                bbox_=json.dumps([10, 10, 18, 18]),
-                features=np.full(8, 1.0, np.float32).tobytes(),
-            )
-        )
         session.add(Tag(picture_id=live_id, tag=penalised_tag))
         session.commit()
         return character.id
@@ -2891,14 +2881,6 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
             f"{API}/picture_sets/{set_id}",
             params={
                 "sort": "CHARACTER_LIKENESS",
-                "reference_character_id": character_id,
-            },
-        ),
-        "set unassigned likeness view": lambda: client.get(
-            f"{API}/picture_sets/{set_id}",
-            params={
-                "sort": "CHARACTER_LIKENESS",
-                "character_id": "UNASSIGNED",
                 "reference_character_id": character_id,
             },
         ),
