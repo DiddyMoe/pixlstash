@@ -303,6 +303,17 @@ describe("Lightbox neighbour preload", () => {
     ]);
   });
 
+  it("fetches the neighbours once the picture on screen has failed to load", async () => {
+    const stills = PICTURES.map((picture) => ({ ...picture, format: "png" }));
+    const wrapper = await openLightboxOn(16, stills);
+
+    await wrapper.find(".lightbox-img").trigger("error");
+    expect(preloaded).toEqual([
+      "http://test/pictures/17.png",
+      "http://test/pictures/15.png",
+    ]);
+  });
+
   it("fetches a video's neighbours straight away, having no load to wait for", async () => {
     const pictures = PICTURES.map((picture) => ({
       ...picture,

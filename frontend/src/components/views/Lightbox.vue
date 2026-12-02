@@ -5015,6 +5015,7 @@ function handleFullImageError(event) {
   if (!failedSrc || failedSrc !== fullImageSrc.value) return;
   console.warn("Full image load error for", event?.target?.src || failedSrc);
   fullImageErrorSrc.value = failedSrc;
+  preloadAdjacentImages();
 }
 
 function handleVideoError(event) {
