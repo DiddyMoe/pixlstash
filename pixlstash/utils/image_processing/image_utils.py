@@ -756,8 +756,16 @@ class ImageUtils:
 
     @staticmethod
     def load_image_or_video(file_path):
-        """Load an image or video (first frame) and return an RGB numpy array.
+        """Load an image or video (first frame) and return an RGB numpy array."""
+        img = ImageUtils.load_image_or_video_pil(file_path)
+        return None if img is None else np.array(img)
 
+    @staticmethod
+    def load_image_or_video_pil(file_path) -> Optional[Image.Image]:
+        """Load an image or video (first frame) as an upright RGB PIL image.
+
+        For callers that work in PIL: going through :meth:`load_image_or_video`
+        and ``Image.fromarray`` copies the pixels twice more, under the GIL.
         The file is opened once, and only when it is a regular file.
         """
         try:
@@ -765,7 +773,7 @@ class ImageUtils:
                 try:
                     with Image.open(handle) as img:
                         img = ImageUtils.apply_exif_orientation(img)
-                        return np.array(img.convert("RGB"))
+                        return img.convert("RGB")
                 except Exception as exc:
                     logger.debug(
                         "PIL failed to load image %s; trying video: %s", file_path, exc
@@ -773,7 +781,7 @@ class ImageUtils:
                 handle.seek(0)
                 frame = VideoUtils.read_first_video_frame_bgr(handle)
             if frame is not None:
-                return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             raise ValueError("Could not read image or first frame from video.")
         except Exception as e:
             logger.error(f"Failed to load image at {file_path} for quality worker: {e}")

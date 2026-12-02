@@ -6,7 +6,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from PIL import Image
 from fastapi import (
     Body,
     HTTPException,
@@ -214,12 +213,9 @@ def register_routes(router, server):
                 if not resolved or not os.path.exists(resolved):
                     return "missing-source", resolved, None, None
 
-                img = ImageUtils.load_image_or_video(resolved)
+                img = ImageUtils.load_image_or_video_pil(resolved)
                 if img is None:
                     return "load-failed", resolved, None, None
-
-                if not isinstance(img, Image.Image):
-                    img = Image.fromarray(img)
 
                 thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
                 if not thumbnail_bytes:

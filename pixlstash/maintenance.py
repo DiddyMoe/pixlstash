@@ -9,7 +9,6 @@ so the methods keep their original ``self.``-bound call sites unchanged.
 
 import os
 
-from PIL import Image
 from sqlmodel import select
 
 from pixlstash.db_models import Picture
@@ -73,15 +72,13 @@ class MaintenanceMixin:
                         "to remove stale picture records that point to missing files."
                     )
                 continue
-            img = ImageUtils.load_image_or_video(resolved)
+            img = ImageUtils.load_image_or_video_pil(resolved)
             if img is None:
                 skipped += 1
                 logger.warning(
                     "Failed to load image for thumbnail generation: %s", resolved
                 )
                 continue
-            if not isinstance(img, Image.Image):
-                img = Image.fromarray(img)
             thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
             if not thumbnail_bytes:
                 skipped += 1

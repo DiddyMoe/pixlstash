@@ -24,7 +24,6 @@ kept showing the wrong picture until a full reload. See :meth:`_announce`.
 import ast
 import os
 
-from PIL import Image
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -82,7 +81,7 @@ class ThumbnailGenerationTask(BaseTask):
         if not resolved or not os.path.exists(resolved):
             return None
 
-        img = ImageUtils.load_image_or_video(resolved)
+        img = ImageUtils.load_image_or_video_pil(resolved)
         if img is None:
             # The file exists but cannot be loaded. Returning None leaves
             # thumbnail_width NULL, which is exactly what MissingThumbnailFinder
@@ -109,8 +108,6 @@ class ThumbnailGenerationTask(BaseTask):
                     resolved,
                 )
             return None
-        if not isinstance(img, Image.Image):
-            img = Image.fromarray(img)
 
         rendered = ImageUtils.render_thumbnail(img, face_bboxes=self._face_bboxes(pic))
         if rendered is None:

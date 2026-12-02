@@ -208,6 +208,21 @@ def test_task_square_crop_follows_faces(tmp_path):
     assert columns["square_crop_x"] > centred
 
 
+def test_task_hands_the_decoded_picture_to_pil_without_a_numpy_copy(
+    tmp_path, monkeypatch
+):
+    def numpy_loader(_path):
+        raise AssertionError("the thumbnail went through the numpy loader")
+
+    monkeypatch.setattr(ImageUtils, "load_image_or_video", staticmethod(numpy_loader))
+    _write_source(tmp_path, "c.png", 1000, 500)
+    pic = SimpleNamespace(id=4, file_path="c.png", width=1000, height=500, faces=[])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    columns = task._resolve_columns(pic)
+    assert columns is not None
+    assert (columns["thumbnail_width"], columns["thumbnail_height"]) == (768, 384)
+
+
 def test_task_returns_none_for_missing_source(tmp_path):
     pic = SimpleNamespace(id=3, file_path="gone.png", width=100, height=100, faces=[])
     task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
