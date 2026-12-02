@@ -18,6 +18,7 @@ from PIL import Image, PngImagePlugin, UnidentifiedImageError
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.db_models.tag import description_caption_content
 from pixlstash.routes._helpers import picture_file_to_send
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.utils.host_open import open_in_file_manager
@@ -1135,7 +1136,7 @@ class ExportUtils:
 
                     caption_text = None
                     if caption_mode_d == "description":
-                        caption_text = pic.description or ""
+                        caption_text = description_caption_content(pic.description)
                         if not caption_text:
                             caption_text = CaptionUtils.build_tag_caption(
                                 pic,
@@ -1327,7 +1328,7 @@ class ExportUtils:
     def _captions_and_tags(
         pics, exclusions: frozenset[str]
     ) -> tuple[list[str], list[list[str]]]:
-        captions = [pic.description or "" for pic in pics]
+        captions = [description_caption_content(pic.description) for pic in pics]
         tags = [
             CaptionUtils.build_tag_caption(pic, exclusions=exclusions).split(", ")
             for pic in pics
