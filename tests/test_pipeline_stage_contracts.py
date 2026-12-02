@@ -566,6 +566,67 @@ def test_a_full_card_on_a_video_is_never_recorded_as_no_faces(tmp_path, monkeypa
         task._extract_features([pic])
 
 
+def _still_task(tmp_path, monkeypatch):
+    """A FaceExtractionTask over one preloaded still; returns ``(task, detected)``.
+
+    *detected* records every batch handed to ``detect_faces_in_images``.
+    """
+    pic = SimpleNamespace(id=6, file_path="still.png", description="still")
+    task = FaceExtractionTask(
+        database=SimpleNamespace(
+            image_root=str(tmp_path), run_immediate_read_task=lambda _fetch: False
+        ),
+        engine=SimpleNamespace(
+            insightface_model_pack="buffalo_l", keep_models_in_memory=True
+        ),
+        pictures=[pic],
+    )
+    task._preloaded_images = {
+        str(tmp_path / "still.png"): (np.zeros((64, 64, 3), dtype=np.uint8), 1.0)
+    }
+    detected = []
+
+    def _detect(_app, images, **_kwargs):
+        detected.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect)
+    )
+    return task, detected
+
+
+def test_a_stop_during_model_init_skips_the_chunk_detection(tmp_path, monkeypatch):
+    """A shutdown that lands while the models load is not held by detection.
+
+    The first GPU detection call of a process compiles kernels (5.6 s with
+    CUDA's cache, 58 s without), and the picture loop discards its result once
+    stopped.
+    """
+    task, detected = _still_task(tmp_path, monkeypatch)
+
+    def _init_then_stop():
+        task._insightface_app = SimpleNamespace(det_model=None, models={})
+        task.on_cancel()
+
+    monkeypatch.setattr(task, "_init_insightface_app", _init_then_stop)
+
+    assert task._run_task()["changed_count"] == 0
+    assert detected == []
+
+
+def test_a_stop_before_the_first_chunk_skips_model_init(tmp_path, monkeypatch):
+    """A stop during the preload wait does not load the models first."""
+    task, detected = _still_task(tmp_path, monkeypatch)
+    inits = []
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: inits.append(1))
+    task.on_cancel()
+
+    assert task._run_task()["changed_count"] == 0
+    assert inits == []
+    assert detected == []
+
+
 # ── an animated GIF is sampled like a clip (#1487) ─────────────────────────
 
 
