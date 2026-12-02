@@ -1358,7 +1358,13 @@ def create_router(server) -> APIRouter:
         sort: str = Query(None),
         descending: bool = Query(True),
         format: list[str] = Query(None),
-        character_id: str | None = Query(None),
+        character_id: str | None = Query(
+            None,
+            description=(
+                "Whose faces the CHARACTER_LIKENESS sort scores: ALL or a "
+                "character id. UNASSIGNED is refused with 400."
+            ),
+        ),
         reference_character_id: SqliteInt | None = Query(None),
         project_id: str | None = Query(None),
         fields: str = Query(None),
@@ -1574,6 +1580,16 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
+                )
+            if character_id == "UNASSIGNED":
+                # UNASSIGNED means in no set as well as no person, which no
+                # member of a set can be, so the answer would always be empty.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "character_id=UNASSIGNED lists pictures in no set; a set's "
+                        "likeness sort takes ALL or a character id"
+                    ),
                 )
             require_readable_character(server, request, reference_character_id)
             pictures = find_pictures_by_character_likeness(
