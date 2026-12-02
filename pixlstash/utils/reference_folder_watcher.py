@@ -28,7 +28,11 @@ from watchdog.events import (
 from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS, has_hidden_component
+from pixlstash.utils.media_files import (
+    SUPPORTED_MEDIA_EXTS,
+    has_hidden_component,
+    is_pixlstash_thumbnail,
+)
 
 logger = get_logger(__name__)
 
@@ -254,7 +258,13 @@ class _ChangeHandler(FileSystemEventHandler):
         # with it every folder this observer watches.
         try:
             ext = os.path.splitext(path)[1].lower()
-            if ext in self._extensions and not self._is_internal(path):
+            # No walk indexes a thumbnail beside its picture, so a legacy one
+            # moved into the cache changes nothing a rescan would find.
+            if (
+                ext in self._extensions
+                and not is_pixlstash_thumbnail(path)
+                and not self._is_internal(path)
+            ):
                 self._callback(self._folder_id)
         except Exception:
             logger.exception(
