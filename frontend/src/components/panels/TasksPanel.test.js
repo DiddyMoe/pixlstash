@@ -1271,6 +1271,7 @@ const TASK_LABELS = {
   DescriptionTask: "Descriptions",
   FaceTask: "Faces",
   ImageEmbeddingTask: "Image embeddings",
+  ReferenceFolderScanTask: "Reference folder scan",
   ScrapheapRunTask: "Scrapheap",
   TagTask: "Tagging",
   TextEmbeddingTask: "Text embeddings",
@@ -1478,6 +1479,26 @@ describe("the GPU queue in the task manager", () => {
     const rows = wrapper.findAll('[data-testid="tm-pixl-child"]');
     expect(rows.map((row) => row.find(".tm-child-name").text())).toEqual([
       "Scrapheap 12500 / 50123",
+    ]);
+  });
+
+  it("shows no figure by a task that reports no count", () => {
+    // A task with nothing of its own to count reports 0 of 0.
+    const tasksStore = setGpu(gpuAnswer({ leases: [] }));
+    tasksStore.workerSnapshots = {
+      ReferenceFolderScanTask: {
+        label: "reference_folder_scan",
+        current: 0,
+        total: 0,
+        running: true,
+        active: true,
+      },
+    };
+    localStorage.setItem("pixlstash:tasks:pixlstash-fold", "1");
+    const wrapper = mount(TasksPanel, globalOpts);
+    const rows = wrapper.findAll('[data-testid="tm-pixl-child"]');
+    expect(rows.map((row) => row.find(".tm-child-name").text())).toEqual([
+      "Reference folder scan",
     ]);
   });
 
