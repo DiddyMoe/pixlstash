@@ -20,6 +20,7 @@ the exception: whoever can write the reference folder can make it a link.
 """
 
 import contextlib
+import glob
 import io
 import json
 import ntpath
@@ -1497,6 +1498,42 @@ def test_a_share_link_sends_a_picture_stored_on_its_side_upright(server, tmp_pat
         assert image.size == (8, 16), watermark
         if not watermark:
             assert image.info.get("workflow") == "{}"
+
+
+def test_a_watermark_read_token_shows_the_watermark_the_owner_has_now(server):
+    """A watermarked render is kept beside the original, and the owner can
+    replace the watermark without touching the picture, so the next request
+    is drawn with the new one."""
+    name = "marked-by-the-owner.png"
+    path = os.path.join(server.vault.image_root, name)
+    Image.new("RGB", (256, 256), (255, 255, 255)).save(path, format="PNG")
+    pid = _add_picture(server, name, fmt="PNG")
+    owner = _owner(server)
+    reader = bearer_client(server, mint_read_token(owner, "read", watermark=True))
+
+    def _corner_with(colour):
+        mark = io.BytesIO()
+        Image.new("RGB", (64, 64), colour).save(mark, format="PNG")
+        uploaded = owner.post(
+            f"{API_PREFIX}/users/me/watermark",
+            files={"file": ("mark.png", mark.getvalue(), "image/png")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        sent = reader.get(f"{API_PREFIX}/pictures/{pid}.png")
+        assert sent.status_code == 200, sent.text
+        # The watermark sits in the bottom-right corner.
+        return Image.open(io.BytesIO(sent.content)).convert("RGB").getpixel((208, 208))
+
+    try:
+        red, _, blue = _corner_with((255, 0, 0))
+        assert red > 200 and blue < 100, (red, blue)
+        red, _, blue = _corner_with((0, 0, 255))
+        assert blue > 200 and red < 100, (red, blue)
+    finally:
+        assert owner.delete(f"{API_PREFIX}/users/me/watermark").status_code == 200
+        stem = os.path.splitext(path)[0]
+        for written in glob.glob(f"{glob.escape(stem)}*"):
+            os.remove(written)
 
 
 def test_an_unchanged_thumbnail_is_answered_304_once_its_hour_is_up(server, tmp_path):

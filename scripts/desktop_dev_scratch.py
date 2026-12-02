@@ -84,7 +84,9 @@ _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 # ponytail: a list of today's writers; a new in-place writer into the library
 # writes through until it is added here.
 _IN_PLACE_CACHE_DIR = "tmp"  # set and face thumbnails
-_IN_PLACE_TWINS = ("_watermarked", "_oriented")  # routes/pictures/_serving.py
+# routes/pictures/_serving.py's renders: "a_oriented.png" and
+# "a_watermarked-<watermark digest>.png" ("a_watermarked.png" by an older build).
+_IN_PLACE_TWIN = re.compile(r"(.+)_(?:oriented|watermarked(?:-[0-9a-f]{16})?)")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS_DIR = Path(pixlstash.__file__).resolve().parent / "migrations"
 
@@ -137,10 +139,8 @@ def _link_library(source: str, target: str, other_libraries: set[str]) -> None:
             # A twin sits beside its original, "a_oriented.png" by "a.png";
             # a picture that merely ends in the suffix is the owner's own.
             stem, ext = os.path.splitext(name)
-            if any(
-                stem.endswith(twin) and stem[: -len(twin)] + ext in names
-                for twin in _IN_PLACE_TWINS
-            ):
+            twin = _IN_PLACE_TWIN.fullmatch(stem)
+            if twin and twin.group(1) + ext in names:
                 continue
             # A symlink is linked as itself, never as its target outside.
             os.link(path, os.path.join(destination, name), follow_symlinks=False)

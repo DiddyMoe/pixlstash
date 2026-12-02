@@ -10,6 +10,7 @@ runs ``enforce_picture_scope`` before the handler body, so no inline scope check
 lives here.
 """
 
+import hashlib
 import os
 import re
 from io import BytesIO
@@ -113,10 +114,10 @@ def register_routes(router, server):
         # Transcode to JPEG on-the-fly so the overlay image loads correctly.
         # Watermark compositing also requires PIL, so we share this branch.
         #
-        # Disk cache for watermarked images: stored as {stem}_watermarked.{ext}
-        # next to the original. Valid while the cached file is at least as new as
-        # the source. Served directly via FileResponse so the browser can also
-        # cache it by ETag.
+        # Disk cache for watermarked images: stored as
+        # {stem}_watermarked-{watermark digest}.{ext} next to the original.
+        # Valid while the cached file is at least as new as the source. Served
+        # directly via FileResponse so the browser can also cache it by ETag.
         is_heic = fmt_lower in ("heic", "heif")
 
         # Does this response have to arrive already turned?
@@ -149,9 +150,16 @@ def register_routes(router, server):
         # folders; this library does not write beside them. They render per
         # request.
         cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
+        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
         if not is_heic and cacheable and (apply_wm or needs_transpose):
             file_stem, file_ext = os.path.splitext(file_path)
-            suffix = "_watermarked" if apply_wm else "_oriented"
+            if apply_wm:
+                # Named for the watermark drawn, which the owner can replace
+                # without touching the picture.
+                digest = hashlib.sha256(wm_bytes or b"").hexdigest()[:16]
+                suffix = f"_watermarked-{digest}"
+            else:
+                suffix = "_oriented"
             wm_cache_path = f"{file_stem}{suffix}{file_ext}"
             if os.path.isfile(wm_cache_path):
                 try:
@@ -217,10 +225,8 @@ def register_routes(router, server):
                         for key, value in pil_img.info.items()
                         if isinstance(value, str)
                     }
-                    if apply_wm:
-                        wm_bytes = _get_user_watermark_bytes()
-                        if wm_bytes:
-                            pil_img = apply_watermark(pil_img, wm_bytes)
+                    if wm_bytes:
+                        pil_img = apply_watermark(pil_img, wm_bytes)
                     # HEIC/HEIF → JPEG (browser compat);
                     # other formats preserve original so content-type matches URL.
                     if is_heic:
