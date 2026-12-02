@@ -10,11 +10,13 @@ drops what they deleted - the same code path a reference folder gets, with
 
 import os
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 
 import pytest
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Picture, Tag
@@ -368,6 +370,34 @@ def _update_picture(server, picture_id, **columns):
         session.commit()
 
     server.vault.db.run_task(_set)
+
+
+def test_a_root_pass_that_finds_nothing_changed_loads_no_picture_rows(server):
+    """With sidecar sync off, a pass that finds no indexed file gone reads
+    only the indexed paths: building every row cost 5-7 s a pass on a 276k
+    library. Kept ahead of the tests that leave rows the walk never lists,
+    since those rows send every later pass through the full read."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "unchanged", "u.png"), (61, 62, 63))
+    _settle_root(root)
+    _run_root_scan(server)
+    assert _managed(server, "unchanged/")
+    caller = threading.get_ident()
+    loaded = []
+
+    def on_load(target, _context):
+        # The scan's reads run on this thread; the server's own work does not.
+        if threading.get_ident() == caller:
+            loaded.append(target.id)
+
+    event.listen(Picture, "load", on_load)
+    try:
+        result = _run_root_scan(server)
+    finally:
+        event.remove(Picture, "load", on_load)
+
+    assert (result["new_count"], result["removed_count"]) == (0, 0)
+    assert loaded == []
 
 
 def test_an_empty_root_is_not_read_as_a_deleted_library(server):

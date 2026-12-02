@@ -410,12 +410,13 @@ class ReferenceFolderScanTask(BaseTask):
         # pass only to drop. The rows are detached once this returns, and
         # ``raiseload`` makes any other column fail loudly instead of reading
         # as missing.
+        owner = (
+            Picture.reference_folder_id.is_(None)
+            if self._is_root
+            else Picture.reference_folder_id == folder_id
+        )
+
         def fetch_existing(session: Session) -> list[Picture]:
-            owner = (
-                Picture.reference_folder_id.is_(None)
-                if self._is_root
-                else Picture.reference_folder_id == folder_id
-            )
             query = (
                 select(Picture)
                 .where(owner)
@@ -437,9 +438,11 @@ class ReferenceFolderScanTask(BaseTask):
             )
             return list(session.exec(query).all())
 
-        existing_pictures: list[Picture] = self._db.run_immediate_read_task(
-            fetch_existing
-        )
+        def fetch_existing_paths(session: Session) -> list:
+            return list(
+                session.exec(select(Picture.id, Picture.file_path).where(owner))
+            )
+
         # Keyed by the path os.walk produces. For a reference folder that is
         # the stored absolute path as-is; for the root the stored path is
         # relative, so it is resolved here and a row whose path escapes the
@@ -454,17 +457,35 @@ class ReferenceFolderScanTask(BaseTask):
             if below_drive[:1] == os.sep and below_drive[1:2] != os.sep
             else None
         )
-        existing_by_path: dict[str, Picture] = {}
-        for p in existing_pictures:
-            if not p.file_path:
-                continue
-            key = p.file_path
-            if self._is_root:
-                key = os.path.normpath(os.path.join(resolved, p.file_path))
-                under_root = root_prefix is not None and key.startswith(root_prefix)
-                if not under_root and not path_is_within(key, resolved):
+
+        def key_existing(rows: list) -> dict[str, Picture]:
+            existing_by_path: dict[str, Picture] = {}
+            for p in rows:
+                if not p.file_path:
                     continue
-            existing_by_path[key] = p
+                key = p.file_path
+                if self._is_root:
+                    key = os.path.normpath(os.path.join(resolved, p.file_path))
+                    under_root = root_prefix is not None and key.startswith(root_prefix)
+                    if not under_root and not path_is_within(key, resolved):
+                        continue
+                existing_by_path[key] = p
+            return existing_by_path
+
+        # The root with sidecar sync off reads only (id, path) first. Below,
+        # only following moves and removing rows read another column, and both
+        # start from an indexed path missing from disk_paths, so a pass with
+        # one takes the full read before anything below runs.
+        reconcile_sidecars = not self._is_root or sync_tags or sync_descriptions
+        existing_by_path = key_existing(
+            self._db.run_immediate_read_task(
+                fetch_existing if reconcile_sidecars else fetch_existing_paths
+            )
+        )
+        if not reconcile_sidecars and existing_by_path.keys() - disk_paths:
+            existing_by_path = key_existing(
+                self._db.run_immediate_read_task(fetch_existing)
+            )
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -961,11 +982,7 @@ class ReferenceFolderScanTask(BaseTask):
         # the picture. A picture's FIRST indexing reads the sidecar beside it
         # either way (`_build_picture` -> `attach_sidecars`), as the local
         # import does.
-        sidecar_candidates = (
-            ()
-            if self._is_root and not (sync_tags or sync_descriptions)
-            else existing_by_path.items()
-        )
+        sidecar_candidates = existing_by_path.items() if reconcile_sidecars else ()
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
