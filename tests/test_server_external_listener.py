@@ -196,7 +196,6 @@ def test_lifespan_reports_remote_access_active_with_password(monkeypatch, caplog
         {
             "external_server_enabled": True,
             "port": 9537,
-            "generate_thumbnails_on_startup": False,
         },
         password_set=True,
     )
@@ -223,7 +222,6 @@ def test_lifespan_warns_remote_access_inactive_without_password(monkeypatch, cap
         {
             "external_server_enabled": True,
             "port": 9537,
-            "generate_thumbnails_on_startup": False,
         },
         password_set=False,
     )

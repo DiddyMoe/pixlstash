@@ -5402,7 +5402,6 @@ heading, so it reads as a question rather than as one more line of start-up.
    - Once the vault's workers have started, `_start_edit_copies()` imports any edit saved while the server was down (`reconcile_all`), then sweeps Open-with edit sessions untouched for a day, and starts the `EditCopyWatcher` (`Server.DEFAULT_WATCH_EDIT_COPIES`, off in the test suite). `close()` stops it before the vault closes; `stop()` waits out an import in flight and no callback starts after it, so nothing writes into a closed database.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
-   - Optional `_generate_missing_thumbnails()`.
     - Logs server readiness and serves requests.
 5. `InferenceEngine` is created lazily (first task flow that needs it, e.g. via `Vault.get_worker_future(...)`, or explicitly via `Vault.ensure_ready()`).
 6. On shutdown:
