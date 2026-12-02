@@ -2774,8 +2774,9 @@ filtered by.
   character selected would be shown fewer than the number they clicked. The
   order matters and is the whole behaviour: `resetFilters()` clears
   `workflowFilter` too, so it runs *before* the chip is set.
-  `filterStore.workflowFilter` is in `ImageGrid`'s filter watcher, which is
-  what makes the chip's × refetch — arrival works without it by accident (the
+  `filterStore.workflowFilter` is one of `ImageGrid`'s `gridFilterSources`,
+  which its view watcher also watches, and that is what makes the chip's ×
+  refetch — arrival works without it by accident (the
   route change remounts the grid), removal does not. A card with no pictures
   draws the figure as plain text; there is nothing to show.
 - **`workflowFilter` is a list** (#1797), OR'd like the Checkpoint filter,
