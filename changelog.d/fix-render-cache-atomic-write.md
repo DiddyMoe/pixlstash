@@ -1,0 +1,1 @@
+- Fixed: a rotated or watermarked picture whose cached copy was cut short (a full disk, or the server stopped mid-write) no longer shows as a broken image on every later view.

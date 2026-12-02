@@ -27,6 +27,7 @@ The assertions here are the ones that fail if that stops being true:
    in-scope and an out-of-scope id is refused **whole**.
 """
 
+import errno
 import gc
 import io
 import json
@@ -58,7 +59,7 @@ from pixlstash.db_models import (
     UserToken,
 )
 from pixlstash.db_models.reference_folder import ReferenceFolder
-from pixlstash.routes.pictures import _thumbnails
+from pixlstash.routes.pictures import _serving, _thumbnails
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
@@ -904,6 +905,61 @@ def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, serv
         "the media route served the PNG unturned. No browser applies a PNG's "
         "eXIf orientation, so this response is the only thing that can turn it "
         " - the lightbox shows these bytes beside an already-turned thumbnail"
+    )
+
+
+def test_a_render_write_that_fails_partway_is_not_served_later(
+    client, server, monkeypatch
+):
+    """The turned render is cached at a path whose validity rule is "newer than
+    the source", so a half-written file there would be served from then on.
+
+    The disk fills while the first request writes the render: every binary
+    write-mode open made during that request writes half and raises ENOSPC.
+    The next request must get the whole picture again, not the half.
+    """
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+
+    faulted = []
+    real_open = io.open
+
+    class _DiskFills:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+            return False
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def write(self, data):
+            faulted.append(len(data))
+            self._handle.write(data[: len(data) // 2])
+            self._handle.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def _open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        return _DiskFills(handle) if "w" in mode and "b" in mode else handle
+
+    with monkeypatch.context() as patched:
+        patched.setattr(io, "open", _open)
+        patched.setattr(_serving, "open", _open, raising=False)
+        first = client.get(f"{API}/pictures/{picture_id}.png")
+    assert first.status_code == 200, first.text
+    assert faulted, "the request never wrote its render, so nothing was tested"
+
+    second = client.get(f"{API}/pictures/{picture_id}.png")
+    assert second.status_code == 200, second.text
+    assert second.content == first.content, (
+        f"the second request served {len(second.content)} bytes of a "
+        f"{len(first.content)}-byte render: the half the full disk let through"
     )
 
 

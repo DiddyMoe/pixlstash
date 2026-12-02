@@ -26,6 +26,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import checked_opener
+from pixlstash.utils.snapshot_compression import write_file_atomically
 from pixlstash.utils.sqlite_ints import parse_sqlite_int
 from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
 
@@ -267,11 +268,14 @@ def register_routes(router, server):
 
             # Persist the derived render to disk so future requests are free.
             # Its validity rule is mtime against the source, so the next rotate
-            # (which rewrites the original) invalidates it by itself.
+            # (which rewrites the original) invalidates it by itself. Published
+            # by rename: a partial file at this path would be newer than its
+            # source, so it would pass that rule and be served.
             if wm_cache_path is not None:
                 try:
-                    with open(wm_cache_path, "wb") as _f:
-                        _f.write(encoded_bytes)
+                    write_file_atomically(
+                        wm_cache_path, lambda fh: fh.write(encoded_bytes)
+                    )
                 except OSError as exc:
                     logger.warning(
                         "Could not write derived-render cache for id=%s: %s",
