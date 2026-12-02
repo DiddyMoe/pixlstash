@@ -140,6 +140,18 @@ def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
     assert content == "cat, dog"
 
 
+def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
+    """A caption saved by another tool in a legacy encoding is outside input;
+    the write-back replaces it rather than failing on the compare read."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    written = write_sidecar(str(target), "cat, dog")
+
+    assert written is not None
+    assert target.read_text(encoding="utf-8") == "cat, dog"
+
+
 # ---------------------------------------------------------------------------
 # Sidecar suffix is a path component - it must not allow traversal (CWE-22)
 # ---------------------------------------------------------------------------

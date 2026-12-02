@@ -498,9 +498,17 @@ def write_sidecar(path: str, content: str) -> float | None:
     replaced without being read.
     """
     # Regular files only: opening a named pipe to read waits for a writer.
+    # Decoded as `read_caption_text` decodes it: a caption another tool saved
+    # in a legacy encoding must compare, not raise.
     if os.path.isfile(path):
         try:
-            with open(path, "r", encoding="utf-8", opener=regular_file_opener) as fh:
+            with open(
+                path,
+                "r",
+                encoding="utf-8-sig",
+                errors="replace",
+                opener=regular_file_opener,
+            ) as fh:
                 if fh.read() == content:
                     return get_sidecar_mtime(path)
         except OSError as exc:
