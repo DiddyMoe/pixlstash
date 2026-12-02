@@ -12,6 +12,7 @@ vi.mock("vuetify/components", async () => {
 
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { reactive } from "vue";
 
 import Lightbox from "./Lightbox.vue";
 import { getStackColor } from "../../utils/utils.js";
@@ -211,6 +212,19 @@ describe("Lightbox filmstrip scrolls independently", () => {
     await flush();
     await flush();
     expect(reads).toBe(0);
+  });
+
+  it("lays the strip out from its own copy, not by watching every card", async () => {
+    // As deeply reactive as the grid's own list.
+    const gridList = reactive(
+      PICTURES.map((picture) => ({ ...picture, width: 1600, height: 900 })),
+    );
+    const wrapper = await openLightboxOn(16, gridList);
+    const widths = strip(wrapper).props("widths").slice();
+    gridList[40].width = 100;
+    gridList[40].height = 1000;
+    await flush();
+    expect(strip(wrapper).props("widths")).toEqual(widths);
   });
 });
 
