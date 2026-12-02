@@ -54,6 +54,7 @@ from pixlstash.db_models.generation import Generation, GenerationInput
 from pixlstash.server import Server
 from pixlstash.services.model_shelf_service import shelf_uuid
 from pixlstash.services.workflow_identity import WORKFLOW_KEY_VERSION
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
@@ -908,6 +909,10 @@ class TestTheReadOnlyWorkflowListing:
         self, env, monkeypatch
     ):
         server, client, _pic_id = env
+        # The embedding sweep on these uploads fetches the aesthetic scorer on
+        # its first load, a lookup the listing does not make; set before the
+        # uploads so a load already past this check resolves before the patch.
+        monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
         alpha, beta, set_id = self._setup(server, client)
         shared = auto_workflow_id(CORE_SHARED, "")
         other = auto_workflow_id(CORE_OTHER, "")
