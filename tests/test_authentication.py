@@ -386,6 +386,66 @@ def test_a_session_ends_when_the_token_that_created_it_expires(server, monkeypat
         assert owner.get(f"{API_PREFIX}/protected").status_code == 200
 
 
+def test_every_session_but_the_desktop_one_ends_30_days_after_sign_in(
+    server, monkeypatch
+):
+    """A session ends 30 days after sign-in, whatever credential signed it in.
+
+    A password session and sessions from a token with no expiry and from one
+    that expires later work just before the limit and are refused at it, and
+    a session nobody presents again is forgotten by a sign-in at that moment.
+    The seeded desktop session has no expiry.
+    """
+    monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
+
+    class _Clock(datetime):
+        at = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    signed_in_at = _Clock.at
+    monkeypatch.setattr(auth_module, "datetime", _Clock)
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        lasting = _create_token(owner, description="lasting", scope="ALL")
+        later = _create_token(
+            owner,
+            description="later",
+            scope="ALL",
+            expires_at=(signed_in_at + timedelta(days=90)).isoformat(),
+        )
+        signed_in = [owner]
+        for created in (lasting, later):
+            client = TestClient(server.api)
+            response = client.post(
+                f"{API_PREFIX}/login", json={"token": created["token"]}
+            )
+            assert response.status_code == 200, response.text
+            signed_in.append(client)
+        abandoned = TestClient(server.api)
+        _claim_owner(abandoned)
+        abandoned_id = abandoned.cookies.get("session_id")
+        assert server.auth.seed_desktop_session() == DESKTOP_TOKEN
+        desktop = TestClient(server.api)
+        desktop.cookies.set("session_id", DESKTOP_TOKEN)
+
+        _Clock.at = signed_in_at + timedelta(days=30) - timedelta(seconds=1)
+        for client in signed_in:
+            assert client.get(f"{API_PREFIX}/protected").status_code == 200
+
+        _Clock.at = signed_in_at + timedelta(days=30)
+        for client in signed_in:
+            assert client.get(f"{API_PREFIX}/protected").status_code == 401
+
+        with TestClient(server.api) as fresh:
+            _claim_owner(fresh)
+            assert fresh.get(f"{API_PREFIX}/protected").status_code == 200
+        assert abandoned_id not in server.auth.active_session_ids
+        assert desktop.get(f"{API_PREFIX}/protected").status_code == 200
+
+
 def test_revoking_resource_tokens_leaves_unrelated_sessions_alone(server):
     """Revoking a resource's share tokens does not end other sessions."""
     with TestClient(server.api) as owner:

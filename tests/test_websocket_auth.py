@@ -1322,6 +1322,37 @@ def test_a_token_sessions_socket_closes_when_the_token_expires(
             pass
 
 
+def test_a_password_sessions_socket_closes_when_the_session_ends(
+    server, monkeypatch, quick_socket_exit
+):
+    """A socket opened by a password session closes (1008) when the session
+    reaches its 30-day limit. A session signed in later keeps its socket."""
+
+    class _Clock(datetime):
+        at = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    ends_at = _Clock.at + timedelta(days=30)
+    monkeypatch.setattr(auth_module, "datetime", _Clock)
+    ending = _signed_in(server)
+    _Clock.at = ends_at - timedelta(seconds=2)
+    later = _signed_in(server)
+    with _updates_socket(ending) as ending_ws, _updates_socket(later) as later_ws:
+        ended = _tracked_socket(server, ending_ws, "ending-session")
+        ended_codes = _record_close_codes(monkeypatch, ended)
+        kept_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, later_ws, "later-session")
+        )
+        _Clock.at = ends_at
+
+        assert _closed_once(server, ended, ended_codes)
+        _tracked_socket(server, later_ws, "later-session-after")
+        assert kept_codes == []
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 
