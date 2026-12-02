@@ -192,6 +192,14 @@ describe("grid open gesture", () => {
     expect(tick).toHaveBeenCalledWith("menu");
   });
 
+  it("a click on the only selected picture keeps the selection as it is", () => {
+    const wrapper = mountGrid();
+    wrapper.vm.handleThumbnailClick(IMG, 0, click());
+    const selection = wrapper.vm.selectedImageIds;
+    wrapper.vm.handleThumbnailClick(IMG, 0, click());
+    expect(wrapper.vm.selectedImageIds).toBe(selection);
+  });
+
   it("a double-click while the lightbox is already up does not reopen it", () => {
     const wrapper = mountGrid();
     wrapper.vm.handleThumbnailClick(IMG, 0, click());
