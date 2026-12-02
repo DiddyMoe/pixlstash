@@ -249,10 +249,11 @@ describe("several pictures' tags", () => {
 
   it("ask for the tagger's thresholds on the first picture's read only", async () => {
     await mountTags([1, 2, 3]);
+    const signal = expect.any(AbortSignal);
     expect(listTagPredictions.mock.calls).toEqual([
-      [1, { status: "REJECTED", includeMeta: true }],
-      [2, { status: "REJECTED", includeMeta: false }],
-      [3, { status: "REJECTED", includeMeta: false }],
+      [1, { status: "REJECTED", includeMeta: true, signal }],
+      [2, { status: "REJECTED", includeMeta: false, signal }],
+      [3, { status: "REJECTED", includeMeta: false, signal }],
     ]);
   });
 });
@@ -275,7 +276,9 @@ describe("one picture's tags", () => {
 
   it("tint by the tagger's confidence, surest first, a hand-added tag at full", async () => {
     const wrapper = await mountTags([5]);
-    expect(listTagPredictions).toHaveBeenCalledWith(5, {});
+    expect(listTagPredictions).toHaveBeenCalledWith(5, {
+      signal: expect.any(AbortSignal),
+    });
     const names = wrapper
       .findAll(".rail-tags__chips .rail-chip--conf")
       .map((c) => c.attributes("data-tag"));
