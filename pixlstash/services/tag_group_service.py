@@ -85,11 +85,6 @@ class TagGroupError(Exception):
         self.detail = detail
 
 
-def _library_tags_stmt():
-    """Every tag a picture outside the Scrapheap carries, sentinels excluded."""
-    return select(_picture_counts().subquery().c.tag)
-
-
 def read_map_in_session(session: Session) -> dict[str, Any]:
     """The map as the browser reads it, not the whole vocabulary.
 
@@ -109,17 +104,14 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
             )
         ).all()
     )
-    library_filings = session.exec(
-        select(TagGroupMember.tag, TagGroupMember.group_id).where(
-            TagGroupMember.tag.in_(_library_tags_stmt())
+    library = _picture_counts().subquery()
+    library_tags = session.exec(
+        select(library.c.tag, TagGroupMember.group_id).outerjoin(
+            TagGroupMember, TagGroupMember.tag == library.c.tag
         )
     ).all()
-    library_total = int(
-        session.exec(
-            select(func.count()).select_from(_library_tags_stmt().subquery())
-        ).one()
-    )
-    ungrouped = library_total - len(library_filings)
+    library_filings = [row for row in library_tags if row.group_id is not None]
+    ungrouped = len(library_tags) - len(library_filings)
     return {
         "groups": [
             {

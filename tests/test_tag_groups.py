@@ -31,6 +31,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -1398,6 +1399,34 @@ def test_a_listing_page_counts_the_library_tags_once(client, server):
     plans = _listing_plans(client, server, group="all")
     assert len(plans) == 1, plans
     assert plans[0].count("SCAN tag USING COVERING INDEX ix_tag_tag") == 1, plans
+
+
+def test_the_map_counts_the_library_tags_once(client, server):
+    """The filings and the unfiled count come from one walk of the tag index.
+
+    Every filing change reads the map inside the writer's task, so a second
+    walk holds the writer for as long again.
+    """
+    _assign(client, ["plan-a"], _create(client, "Meta"))
+    reader = threading.get_ident()
+    plans = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        # The map is read on this thread; the shared server's sweeps run on others.
+        if threading.get_ident() == reader and not executemany:
+            rows = cursor.connection.execute(
+                f"EXPLAIN QUERY PLAN {statement}", parameters
+            ).fetchall()
+            plans.append(" | ".join(str(row[-1]) for row in rows))
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", explain)
+    try:
+        tag_group_service.list_tag_groups(server.vault.db)
+    finally:
+        event.remove(engine, "before_cursor_execute", explain)
+    scans = " | ".join(plans).count("SCAN tag USING COVERING INDEX ix_tag_tag")
+    assert scans == 1, plans
 
 
 def test_the_listing_answers_by_group_none_and_all(client, server):
