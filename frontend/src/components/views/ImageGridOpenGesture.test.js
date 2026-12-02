@@ -313,6 +313,28 @@ describe("grid selection on a large grid", () => {
     expect(wrapper.vm.stackEdit).toEqual({ kind: "collapsed", count: 3 });
     expect(counter.reads).toBeLessThan(GRID_SIZE);
   });
+
+  it("a click in an expanded stack reads that stack's cards, not the grid", () => {
+    const wrapper = mountGrid();
+    const { cards, counter } = countingCards(3);
+    wrapper.vm.allGridImages = cards;
+    wrapper.vm.expandedStackIds = new Set(["9"]);
+    const last = GRID_SIZE - 1;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[last], last, click());
+    readSelectionInputs(wrapper.vm);
+
+    counter.reads = 0;
+    wrapper.vm.handleThumbnailClick(
+      wrapper.vm.allGridImages[last - 1],
+      last - 1,
+      click(),
+    );
+    readSelectionInputs(wrapper.vm);
+
+    expect(wrapper.vm.keepCoverOnlyStackCount).toBe(1);
+    expect(wrapper.vm.partialStackGroupingReason).not.toBeNull();
+    expect(counter.reads).toBeLessThan(GRID_SIZE);
+  });
 });
 
 // The review board is a separate overlay from the lightbox, and the grid's keys

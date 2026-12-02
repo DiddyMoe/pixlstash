@@ -1870,6 +1870,22 @@ function cardsByIds(ids) {
     .filter(Boolean);
 }
 
+// The loaded cards of each stack, in grid order, for the selection's stack
+// checks: built once per list change, so a selection change reads only the
+// stacks it names.
+const gridCardsByStackId = computed(() => {
+  const byStack = new Map();
+  for (const img of allGridImages.value) {
+    if (img?.id == null) continue;
+    const stackId = getPictureStackId(img);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
+});
+
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
 const impossibleSnackbarVisible = ref(false);
@@ -5473,7 +5489,6 @@ const partialStackGroupingReason = computed(() => {
     .filter((id) => Number.isFinite(id) && id > 0);
   if (!ids.length) return null;
   const idSet = new Set(ids);
-  const images = allGridImages.value || [];
   const byId = gridCardById.value;
 
   // Which stacks does the selection touch? (Members share stack_id even when
@@ -5492,11 +5507,9 @@ const partialStackGroupingReason = computed(() => {
     if (!expandedStackIds.value.has(stackId)) continue;
     // An expanded stack is whole-stack only when every rendered member is
     // selected.
-    const memberIds = images
-      .filter(
-        (img) => img && img.id != null && getPictureStackId(img) === stackId,
-      )
-      .map((img) => Number(img.id));
+    const memberIds = (gridCardsByStackId.value.get(stackId) ?? []).map((img) =>
+      Number(img.id),
+    );
     const allSelected =
       memberIds.length > 0 && memberIds.every((mid) => idSet.has(mid));
     if (!allSelected) return PARTIAL_STACK_GROUPING_MESSAGE;
@@ -5538,16 +5551,20 @@ const selectionLockReason = computed(() => {
 // Both computations are pure and live in `utils/keepCoverOnly.js`, where they
 // are unit-tested without a mounted grid; the whole-stack locked refusal in
 // particular is a rule that has to hold, not a rule that has to render.
-// A selection with no stacked card names no stack, so the walk over the whole
-// grid that gathers stack members is skipped for it.
-const keepCoverOnlyStacks = computed(() =>
-  cardsByIds(selectedImageIds.value).some((img) => getPictureStackId(img))
-    ? selectedKeepCoverOnlyStacks({
-        selectedIds: selectedImageIds.value,
-        images: allGridImages.value,
-      })
-    : [],
-);
+// `selectedKeepCoverOnlyStacks` is handed only the members of the stacks the
+// selection names; it reads no other card.
+const keepCoverOnlyStacks = computed(() => {
+  const stackIds = new Set(
+    cardsByIds(selectedImageIds.value).map(getPictureStackId).filter(Boolean),
+  );
+  if (!stackIds.size) return [];
+  return selectedKeepCoverOnlyStacks({
+    selectedIds: selectedImageIds.value,
+    images: [...stackIds].flatMap(
+      (stackId) => gridCardsByStackId.value.get(stackId) ?? [],
+    ),
+  });
+});
 
 const keepCoverOnlyStackCount = computed(
   () => keepCoverOnlyStacks.value.length,
