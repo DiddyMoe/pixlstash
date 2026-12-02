@@ -8,10 +8,14 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 
+const { resetHandlers } = vi.hoisted(() => ({ resetHandlers: new Set() }));
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   isReadOnly: ref(false),
-  onSessionReset: () => () => {},
+  onSessionReset: (handler) => {
+    resetHandlers.add(handler);
+    return () => resetHandlers.delete(handler);
+  },
   newOperationBatchId: () => "cli-test",
 }));
 vi.mock("../../api/config", () => ({ patchUserConfig: vi.fn() }));
@@ -65,6 +69,7 @@ let wrapper;
 let clock = 0;
 
 beforeEach(() => {
+  resetHandlers.clear();
   setActivePinia(createPinia());
   vi.mocked(listTags).mockResolvedValue(VOCABULARY);
   vi.mocked(listComfyuiModels).mockResolvedValue([
@@ -424,5 +429,24 @@ describe("SearchTokenField", () => {
     expect(useFilterStore().tagFilter).toEqual([]);
     expect(wrapper.find("input.stf-input").exists()).toBe(true);
     expect(wrapper.find("button.stf-clear").exists()).toBe(false);
+  });
+});
+
+describe("SearchTokenField across a session change", () => {
+  it("suggests none of the previous session's tags", async () => {
+    await mountField();
+    await type("rai");
+    expect(optionTexts()[1]).toContain("310 pictures");
+    wrapper.unmount();
+
+    // Logout, login or a share link, within the 30 s the lists are kept.
+    for (const handler of resetHandlers) handler("test");
+    vi.mocked(listTags).mockResolvedValue([{ tag: "railway", count: 3 }]);
+    await mountField();
+    await type("rai");
+
+    const tags = optionTexts().slice(1).join(" | ");
+    expect(tags).toContain("railway");
+    expect(tags).not.toContain("310 pictures");
   });
 });
