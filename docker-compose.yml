@@ -7,6 +7,14 @@ services:
     container_name: pixlstash
     restart: unless-stopped
 
+    # Docker's default json-file log never rotates; this keeps at most three
+    # 10 MB files (about 30 MB), still readable with `docker logs`.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     # GPU access via nvidia-container-runtime.
     # Requires: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
     runtime: nvidia
