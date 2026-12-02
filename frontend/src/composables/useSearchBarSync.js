@@ -1,6 +1,5 @@
 import { watch } from "vue";
 import { useSearchStore } from "../stores/useSearchStore";
-import { useGridStore } from "../stores/useGridStore";
 
 /**
  * Keep the search bar's input in step with the committed query, and decide
@@ -12,17 +11,12 @@ import { useGridStore } from "../stores/useGridStore";
  */
 export function useSearchBarSync() {
   const searchStore = useSearchStore();
-  const gridStore = useGridStore();
 
   watch(
     () => searchStore.searchQuery,
-    (newVal, oldVal) => {
+    (newVal) => {
       if (searchStore.searchInput !== newVal) {
         searchStore.searchInput = newVal || "";
-      }
-      // Clearing a search widens the result set, so the grid has to repaint.
-      if (!newVal && oldVal) {
-        gridStore.refreshGridVersion();
       }
     },
   );

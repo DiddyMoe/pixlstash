@@ -10021,11 +10021,11 @@ function suggestSearch({
       set: selectionStore.selectedSet,
     };
     emit("clear-search", "");
-    // The clear-search emit bumps gridVersion, but that watcher throttles
-    // itself to one refresh per 1200ms - and this search is the direct result
-    // of a click, so it must not be the one that gets dropped. Fetching here as
-    // well is safe: the two calls share a fetch key and the second de-dups
-    // against the first.
+    // With no text query to clear, the clear-search emit bumps gridVersion,
+    // but that watcher throttles itself to one refresh per 1200ms - and this
+    // search is the direct result of a click, so it must not be the one that
+    // gets dropped. Fetching here as well is safe: the two calls share a fetch
+    // key and the second de-dups against the first.
     nextTick(() => {
       void (async () => {
         const outcome = await fetchAllGridImages({ force: true });

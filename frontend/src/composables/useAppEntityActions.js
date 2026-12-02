@@ -143,10 +143,14 @@ export function useAppEntityActions({
   // Visibility lives in the store so the grid toolbar can open it directly.
 
   function handleClearSearch() {
+    // Clearing a text query reloads the grid through the grid's own watch of
+    // the query. A picture or face search has no query to clear, so the grid
+    // is told to reload.
+    const hadQuery = Boolean(searchStore.searchQuery);
     searchStore.searchQuery = "";
     searchStore.searchInput = "";
     searchStore.isSearchHistoryOpen = false;
-    gridStore.refreshGridVersion();
+    if (!hadQuery) gridStore.refreshGridVersion();
   }
 
   function handleResetToAll() {

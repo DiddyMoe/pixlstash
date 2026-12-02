@@ -834,13 +834,18 @@ export function useUpdatesSocket({
   );
 
   // A grid rebuild has reconciled whatever the pills were offering, so the
-  // queued ids are stale.
+  // queued ids are stale. Clearing a search rebuilds the grid through the
+  // grid's own watch of the query, without a gridVersion bump.
+  function dropStalePillIds() {
+    wsStore.clearPendingExternalImportIds();
+    wsStore.clearSortChangedExternalIds();
+    heldSortChangedIds.clear();
+  }
+  watch(() => gridStore.gridVersion, dropStalePillIds);
   watch(
-    () => gridStore.gridVersion,
-    () => {
-      wsStore.clearPendingExternalImportIds();
-      wsStore.clearSortChangedExternalIds();
-      heldSortChangedIds.clear();
+    () => searchStore.searchQuery,
+    (query, previous) => {
+      if (!query && previous) dropStalePillIds();
     },
   );
 

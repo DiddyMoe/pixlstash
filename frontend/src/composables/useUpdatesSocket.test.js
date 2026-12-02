@@ -69,6 +69,7 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
+import { useSearchStore } from "../stores/useSearchStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
@@ -561,6 +562,24 @@ describe("the view-changed pill while the tagger runs", () => {
     tasksStore.workerSnapshots = {};
     await host.vm.$nextTick();
     expect(wsStore.sortChangedExternalIds).toEqual([]);
+  });
+
+  it("drops both pills' ids when a search is cleared", async () => {
+    const { api, wsStore, tasksStore } = mountApi();
+    const searchStore = useSearchStore();
+    searchStore.searchQuery = "cat";
+    await host.vm.$nextTick();
+    tasksStore.workerSnapshots = { TagTask: { active: true, total: 8 } };
+    await host.vm.$nextTick();
+    api.onFlagSortChanged([5]);
+    wsStore.addPendingExternalImportIds([6]);
+
+    searchStore.searchQuery = "";
+    await host.vm.$nextTick();
+    tasksStore.workerSnapshots = {};
+    await host.vm.$nextTick();
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+    expect(wsStore.pendingExternalImportIds).toEqual([]);
   });
 
   // The hold is a plain Set inside the composable, so it dies with the

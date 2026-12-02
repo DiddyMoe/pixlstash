@@ -17,7 +17,9 @@ import {
   isSupportedImageFile,
   isSupportedVideoFile,
 } from "../../utils/media.js";
-import { ref, nextTick } from "vue";
+import { effectScope, ref, nextTick } from "vue";
+import { useSearchBarSync } from "../../composables/useSearchBarSync.js";
+import { useAppEntityActions } from "../../composables/useAppEntityActions.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -399,6 +401,53 @@ describe("a filter change while the grid loads", () => {
       wrapper.unmount();
       reads.release();
     }
+  });
+});
+
+// The app's clear (the result bar's Clear, Esc, a sidebar click) and the
+// search bar's sync are wired here as App.vue wires them.
+describe("clearing a search", () => {
+  /** Each grid load opens by counting the view it is about to stream. */
+  const loadsStarted = () =>
+    apiGet.mock.calls.filter(([url]) =>
+      String(url).startsWith("/pictures/count?stack_leaders_only=true"),
+    ).length;
+
+  async function loadsAfterClear({ query }) {
+    answer({
+      count: COUNT_FIVE,
+      stream: () => Promise.resolve({ data: { pictures: [] } }),
+    });
+    const scope = effectScope();
+    const { handleClearSearch } = scope.run(() => {
+      useSearchBarSync();
+      return useAppEntityActions({ gridContainer: ref(null) });
+    });
+    useSearchStore().searchQuery = query;
+    const wrapper = await settle();
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      // Past the 1200 ms the grid ignores gridVersion for after mounting.
+      await wait(500);
+      apiGet.mockClear();
+      handleClearSearch();
+      // Past the grid's 1 s debounce, where a second load would start.
+      await wait(1500);
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      return loadsStarted();
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+    }
+  }
+
+  it("loads the grid once", async () => {
+    expect(await loadsAfterClear({ query: "cat" })).toBe(1);
+  });
+
+  // A picture or face search has no text query; the clear still has to reload.
+  it("still reloads when there is no text query to clear", async () => {
+    expect(await loadsAfterClear({ query: "" })).toBe(1);
   });
 });
 
