@@ -81,6 +81,7 @@ def test_get_stack_pictures_in_order():
         pics = resp.json()
         assert isinstance(pics, list)
         assert len(pics) == 2
+        assert [p["stack_id"] for p in pics] == [stack_id, stack_id]
     finally:
         server.close()
         temp_dir.cleanup()

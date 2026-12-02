@@ -35,7 +35,6 @@ from pixlstash.scoring import (
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness_sql,
 )
-from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_scope_allowed_character_ids,
@@ -662,7 +661,9 @@ def select_pictures_for_listing(
     def serialize_metadata(pictures):
         result = []
         for pic in pictures:
-            pic_d = safe_model_dict(pic)
+            # The loaded columns as they are: metadata_fields holds no binary
+            # column, the only kind of Picture column safe_model_dict converts.
+            pic_d = pic.__dict__
             d = {
                 field: pic_d.get(field) for field in metadata_fields if field != "tags"
             }
