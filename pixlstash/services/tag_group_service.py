@@ -151,8 +151,6 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
 
     def narrowed(stmt):
         stmt = stmt.where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-        if unfiled_only:
-            stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
         return stmt.group_by(Tag.tag)
 
     every = select(Tag.tag.label("tag"), func.count().label("n"))
@@ -172,12 +170,21 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
         ),
     ).subquery()
     pictures = func.sum(counted.c.n)
-    return (
+    counts = (
         select(counted.c.tag.label("tag"), pictures.label("pictures"))
         .group_by(counted.c.tag)
         .having(pictures > 0)
         .subquery()
     )
+    if unfiled_only:
+        # On the grouped rows, once per tag: under the grouping SQLite probes
+        # the member list once per tag-index entry.
+        counts = (
+            select(counts)
+            .where(~counts.c.tag.in_(select(TagGroupMember.tag)))
+            .subquery()
+        )
+    return counts
 
 
 def list_tags_in_session(

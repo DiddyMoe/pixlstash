@@ -1375,6 +1375,20 @@ def test_a_group_listing_reads_binned_pictures_once_not_once_per_member(client, 
         assert "(picture_id=? AND tag=?)" not in plan, plan
 
 
+def test_the_unfiled_listing_checks_filings_once_per_tag_not_per_tag_row(
+    client, server
+):
+    """The unfiled filter probes the member list after the counts are grouped.
+
+    Under the grouping it probes once per tag-index entry, millions of times in
+    a large library, instead of once per distinct tag.
+    """
+    _assign(client, ["plan-a"], _create(client, "Meta"))
+    for plan in _listing_plans(client, server, group="none"):
+        probe = plan.index("tag_group_member_1 FOR IN-OPERATOR")
+        assert probe > plan.rindex("FOR GROUP BY"), plan
+
+
 def test_the_listing_answers_by_group_none_and_all(client, server):
     meta = _create(client, "Meta")
     first = _upload(client)
