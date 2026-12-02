@@ -404,15 +404,15 @@ describe("a filter change while the grid loads", () => {
   });
 });
 
+/** Each grid load opens by counting the view it is about to stream. */
+const loadsStarted = () =>
+  apiGet.mock.calls.filter(([url]) =>
+    String(url).startsWith("/pictures/count?stack_leaders_only=true"),
+  ).length;
+
 // The app's clear (the result bar's Clear, Esc, a sidebar click) and the
 // search bar's sync are wired here as App.vue wires them.
 describe("clearing a search", () => {
-  /** Each grid load opens by counting the view it is about to stream. */
-  const loadsStarted = () =>
-    apiGet.mock.calls.filter(([url]) =>
-      String(url).startsWith("/pictures/count?stack_leaders_only=true"),
-    ).length;
-
   async function loadsAfterClear({ query }) {
     answer({
       count: COUNT_FIVE,
@@ -448,6 +448,37 @@ describe("clearing a search", () => {
   // A picture or face search has no text query; the clear still has to reload.
   it("still reloads when there is no text query to clear", async () => {
     expect(await loadsAfterClear({ query: "" })).toBe(1);
+  });
+});
+
+// Show all pictures writes the view, resets every filter and bumps
+// gridVersion, all in one turn.
+describe("show all pictures", () => {
+  it("loads the grid once", async () => {
+    answer({
+      count: COUNT_FIVE,
+      stream: () => Promise.resolve({ data: { pictures: [] } }),
+    });
+    const scope = effectScope();
+    const { handleResetToAll } = scope.run(() =>
+      useAppEntityActions({ gridContainer: ref(null) }),
+    );
+    useFilterStore().tagFilter = ["cat"];
+    const wrapper = await settle();
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      // Past the 1200 ms the grid ignores gridVersion for after mounting.
+      await wait(500);
+      apiGet.mockClear();
+      handleResetToAll();
+      // Past the grid's 1 s debounce, where a later load would start.
+      await wait(1500);
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      expect(loadsStarted()).toBe(1);
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+    }
   });
 });
 

@@ -7730,6 +7730,39 @@ function _resetGridState() {
   initialRender.value = true;
 }
 
+// Watched with the view, not on their own: a gesture that changes both in
+// one turn (Show all pictures also resets every filter) then loads once.
+const gridFilterSources = [
+  () => filterStore.mediaTypeFilter,
+  () => filterStore.comfyuiModelFilter,
+  () => filterStore.comfyuiLoraFilter,
+  () => filterStore.minScoreFilter,
+  () => filterStore.maxScoreFilter,
+  () => filterStore.unscoredOnlyFilter,
+  () => filterStore.favouriteOnlyFilter,
+  () => filterStore.smartScoreBucketFilter,
+  () => filterStore.resolutionBucketFilter,
+  () => filterStore.tagFilter,
+  () => filterStore.tagRejectedFilter,
+  () => filterStore.tagConfidenceAboveFilter,
+  () => filterStore.tagConfidenceBelowFilter,
+  () => filterStore.faceBboxFilter,
+  () => filterStore.impossibleSources,
+  () => filterStore.stackStateFilter,
+  () => filterStore.tagStateFilter,
+  () => filterStore.sharedOnlyFilter,
+  () => filterStore.importedFromFilter,
+  () => filterStore.noCharacterFilter,
+  () => filterStore.noSetFilter,
+  // *Show all N pictures* (F7). Without it the chip's × emptied the strip
+  // and left the grid on one workflow's pictures until something unrelated
+  // moved: arrival only ever worked by accident, because `router.push("/")`
+  // remounts this component (it is `v-else` in `App.vue`) and a remount
+  // fetches anyway. Removal has no such accident behind it.
+  () => filterStore.workflowFilter,
+  () => filterStore.faceClusterFilter,
+];
+
 watch(
   [
     () => selectionStore.selectedCharacter,
@@ -7758,8 +7791,14 @@ watch(
     () => sortStore.selectedDescending,
     () => sortStore.selectedSimilarityCharacter,
     () => sortStore.stackThreshold,
+    ...gridFilterSources,
   ],
   (next, prev) => {
+    const firstFilter = next.length - gridFilterSources.length;
+    const changedIn = (from, to) =>
+      next.slice(from, to).some((value, i) => value !== prev?.[from + i]);
+    const viewChanged = changedIn(0, firstFilter);
+    const filtersChanged = changedIn(firstFilter);
     // Dropping the armed searches has to happen HERE, before the refetch below,
     // and not in a watcher of its own: `fetchAllGridImages` picks its fetchMode
     // synchronously, so a later watcher would clear the search only after this
@@ -7771,57 +7810,26 @@ watch(
     if (next[0] !== prev?.[0] || next[1] !== prev?.[1]) {
       dropSearchesForViewChange(next[0], next[1]);
     }
-    if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
+    if (viewChanged && scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
     _resetGridState();
-    updateSelectedGroupName();
+    if (viewChanged) updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
     if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {
       fetchAllPicturesCount();
     }
-    debouncedFetchAllGridImages.cancel();
-    fetchAllGridImages({ force: true, showProgress: true });
-  },
-);
-
-watch(
-  [
-    () => filterStore.mediaTypeFilter,
-    () => filterStore.comfyuiModelFilter,
-    () => filterStore.comfyuiLoraFilter,
-    () => filterStore.minScoreFilter,
-    () => filterStore.maxScoreFilter,
-    () => filterStore.unscoredOnlyFilter,
-    () => filterStore.favouriteOnlyFilter,
-    () => filterStore.smartScoreBucketFilter,
-    () => filterStore.resolutionBucketFilter,
-    () => filterStore.tagFilter,
-    () => filterStore.tagRejectedFilter,
-    () => filterStore.tagConfidenceAboveFilter,
-    () => filterStore.tagConfidenceBelowFilter,
-    () => filterStore.faceBboxFilter,
-    () => filterStore.impossibleSources,
-    () => filterStore.stackStateFilter,
-    () => filterStore.tagStateFilter,
-    () => filterStore.sharedOnlyFilter,
-    () => filterStore.importedFromFilter,
-    () => filterStore.noCharacterFilter,
-    () => filterStore.noSetFilter,
-    // *Show all N pictures* (F7). Without it the chip's × emptied the strip
-    // and left the grid on one workflow's pictures until something unrelated
-    // moved: arrival only ever worked by accident, because `router.push("/")`
-    // remounts this component (it is `v-else` in `App.vue`) and a remount
-    // fetches anyway. Removal has no such accident behind it.
-    () => filterStore.workflowFilter,
-    () => filterStore.faceClusterFilter,
-  ],
-  () => {
-    _resetGridState();
-    visibleStart.value = 0;
-    visibleEnd.value = 0;
-    fetchAllGridImages({ force: true, showProgress: true }).then(() => {
-      updateVisibleThumbnails();
-    });
+    if (filtersChanged) {
+      visibleStart.value = 0;
+      visibleEnd.value = 0;
+    }
+    if (viewChanged) {
+      // After this flush, not now: a gridVersion bump in the same turn (Show
+      // all pictures makes one) queues its debounced reload after this watcher
+      // has run, and the load below already covers it.
+      nextTick(() => debouncedFetchAllGridImages.cancel());
+    }
+    const load = fetchAllGridImages({ force: true, showProgress: true });
+    if (filtersChanged) load.then(() => updateVisibleThumbnails());
   },
 );
 
