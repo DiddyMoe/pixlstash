@@ -183,7 +183,8 @@ def register_routes(router, server):
                 open(file_path, "rb", opener=regular_file_opener) as handle,
                 Image.open(handle) as pil_img,
             ):
-                rgb_image = pil_img.convert("RGB")
+                # The review card lays the region over the picture as shown.
+                rgb_image = ImageUtils.apply_exif_orientation(pil_img).convert("RGB")
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that
             # still carries anomaly tags). There is nothing to localise, so the
