@@ -1233,7 +1233,8 @@ made. A move (`assign`) and an import both write False.
   `read_map_in_session`: groups with `tag_count`, the filings of library tags, and
   `ungrouped_count` and `all_count`. `list_tags_in_session` serves the listing.
   Its `none` and `all` modes count library pictures per tag; a group id counts only
-  that group's tags, so the cost follows the group, not the vocabulary.
+  that group's tags, less the Scrapheap's tag rows read once, so the cost follows the
+  group and the Scrapheap, not the vocabulary.
 - **Undo.** Every write goes through `_write_members`, which sets a whole batch of
   filings in chunks (one DELETE, one UPDATE per (group, provenance) pair, one
   executemany INSERT) rather than a statement per tag. `assign` writes only the tags whose group changes (a tag already in the

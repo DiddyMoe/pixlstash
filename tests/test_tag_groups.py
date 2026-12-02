@@ -37,6 +37,7 @@ from xml.sax.saxutils import escape
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import delete, select
 
 from pixlstash.db_models import (
@@ -1339,6 +1340,39 @@ def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server)
     assert by_meta["tags"] == [{"tag": "bin-shared", "count": 1, "group_id": meta}]
     unfiled = _listing(client, group="none", sort="name", limit=500).json()
     assert "bin-only" not in [t["tag"] for t in unfiled["tags"]]
+
+
+def _listing_plans(client, server, **params):
+    """EXPLAIN QUERY PLAN of each statement ``GET /tag_groups/tags`` runs."""
+    plans = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        if "tag_group_member" in statement and not executemany:
+            rows = cursor.connection.execute(
+                f"EXPLAIN QUERY PLAN {statement}", parameters
+            ).fetchall()
+            plans.append(" | ".join(str(row[-1]) for row in rows))
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", explain)
+    try:
+        assert _listing(client, **params).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", explain)
+    assert plans
+    return plans
+
+
+def test_a_group_listing_reads_binned_pictures_once_not_once_per_member(client, server):
+    """The Scrapheap's rows are read per binned picture, not per picture x member.
+
+    With the group's member list as a key on ``(picture_id, tag)``, a group of
+    thousands of tags in a library with thousands of binned pictures took seconds.
+    """
+    meta = _create(client, "Meta")
+    _assign(client, ["plan-a", "plan-b"], meta)
+    for plan in _listing_plans(client, server, group=str(meta)):
+        assert "(picture_id=? AND tag=?)" not in plan, plan
 
 
 def test_the_listing_answers_by_group_none_and_all(client, server):

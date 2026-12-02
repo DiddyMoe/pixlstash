@@ -151,16 +151,20 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
 
     def narrowed(stmt):
         stmt = stmt.where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-        if within is not None:
-            stmt = stmt.where(Tag.tag.in_(within))
         if unfiled_only:
             stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
         return stmt.group_by(Tag.tag)
 
+    every = select(Tag.tag.label("tag"), func.count().label("n"))
+    if within is not None:
+        # This branch only: on the Scrapheap branch SQLite makes the list a key
+        # on (picture_id, tag) and searches once per binned picture per tag.
+        # HAVING drops the tags only that branch counts.
+        every = every.where(Tag.tag.in_(within))
     # Counted from the tag index alone, less the Scrapheap's rows: joined to
     # the kept pictures instead, the count walks every one of them.
     counted = union_all(
-        narrowed(select(Tag.tag.label("tag"), func.count().label("n"))),
+        narrowed(every),
         narrowed(
             select(Tag.tag, -func.count())
             .join(Picture, Picture.id == Tag.picture_id)
