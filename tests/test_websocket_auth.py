@@ -1454,6 +1454,34 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
     assert asyncio.run(run()), "a close that never returned kept the handler running"
 
 
+def test_a_socket_close_that_raises_is_logged():
+    """A termination's error is logged with its reason, since no caller waits
+    on the termination to see it."""
+    auth = _auth_service(exit_seconds=0.05)
+    failure = OSError("example peer reset")
+
+    class _BrokenSocket:
+        application_state = WebSocketState.CONNECTED
+
+        async def close(self, code, reason):
+            raise failure
+
+    async def run():
+        auth._schedule_websocket_termination(
+            _BrokenSocket(), asyncio.get_running_loop(), None, **_RESTORE_CLOSE
+        )
+        for _ in range(200):
+            if auth._logger.error.called:
+                return
+            await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+    assert auth._logger.error.called, "the failed close left no log line"
+    args, kwargs = auth._logger.error.call_args
+    assert _RESTORE_CLOSE["reason"] in args
+    assert kwargs["exc_info"] is failure
+
+
 # ---------------------------------------------------------------------------
 # The HTTP authz gate must NEVER run on a WebSocket route
 # ---------------------------------------------------------------------------
