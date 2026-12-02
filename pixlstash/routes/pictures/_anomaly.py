@@ -37,10 +37,12 @@ from PIL import Image, UnidentifiedImageError
 logger = get_logger(__name__)
 
 # Bounded in-process LRU cache for computed regions, keyed by
-# (picture_id, sanitised tag, tagger version). A full Grad-CAM pass per request
-# is wasteful; the result is deterministic for a given picture+tag+model, so it
-# is cheap to memoise. lru_cache does not fit (the image bytes are not part of
-# the key and are not hashable), so a small OrderedDict LRU is used instead.
+# (picture_id, sanitised tag, tagger version, file modification time: a rotate
+# rewrites the file in place and turns the region with it). A full Grad-CAM
+# pass per request is wasteful; the result is deterministic for a given
+# picture+tag+model, so it is cheap to memoise. lru_cache does not fit (the
+# image bytes are not part of the key and are not hashable), so a small
+# OrderedDict LRU is used instead.
 _ANOMALY_REGION_CACHE_MAX = 512
 _anomaly_region_cache: "OrderedDict[tuple, dict]" = OrderedDict()
 _anomaly_region_cache_lock = threading.Lock()
@@ -164,10 +166,6 @@ def register_routes(router, server):
                 status_code=503, detail="Anomaly tagger is unavailable."
             )
 
-        cached = _cache_get((pic_id, tag_key, int(service.version())))
-        if cached is not None:
-            return {"picture_id": pic_id, "tag": tag_clean, **cached}
-
         rel_path = picture_service.fetch_picture_file_path(server.vault.db, pic_id)
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
@@ -177,6 +175,11 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             )
+
+        file_mtime_ns = os.stat(file_path).st_mtime_ns
+        cached = _cache_get((pic_id, tag_key, int(service.version()), file_mtime_ns))
+        if cached is not None:
+            return {"picture_id": pic_id, "tag": tag_clean, **cached}
 
         try:
             with (
@@ -236,5 +239,5 @@ def register_routes(router, server):
                 detail=f"Unknown anomaly tag: '{tag_clean}'",
             )
 
-        _cache_put((pic_id, tag_key, result.version), result.region)
+        _cache_put((pic_id, tag_key, result.version, file_mtime_ns), result.region)
         return {"picture_id": pic_id, "tag": tag_clean, **result.region}
