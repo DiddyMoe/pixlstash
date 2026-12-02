@@ -460,20 +460,14 @@ class ReferenceFolderScanTask(BaseTask):
                 existing_by_path[key] = p
             return existing_by_path
 
-        # The root with sidecar sync off reads only (id, path) first. Below,
-        # only following moves and removing rows read another column, and both
-        # start from an indexed path missing from disk_paths, so a pass with
-        # one takes the full read before anything below runs.
+        # The root with sidecar sync off reads only (id, path) here, and the
+        # full rows once the removals are known (below).
         reconcile_sidecars = not self._is_root or sync_tags or sync_descriptions
         existing_by_path = key_existing(
             self._db.run_immediate_read_task(
                 fetch_existing if reconcile_sidecars else fetch_existing_paths
             )
         )
-        if not reconcile_sidecars and existing_by_path.keys() - disk_paths:
-            existing_by_path = key_existing(
-                self._db.run_immediate_read_task(fetch_existing)
-            )
 
         # Root mode: unindexed files too young to be anyone's but the writer's.
         # On disk, so never "removed"; not indexed, so never "new" - see
@@ -610,6 +604,15 @@ class ReferenceFolderScanTask(BaseTask):
                 len(removed_paths),
             )
             removed_paths = set()
+        # Only following moves and removing rows read a column past the path,
+        # and both start from removed_paths, so a pass without one never needs
+        # the full rows - however many rows the filters above keep. A row gone
+        # between the two reads is no longer this pass's to remove.
+        if removed_paths and not reconcile_sidecars:
+            existing_by_path = key_existing(
+                self._db.run_immediate_read_task(fetch_existing)
+            )
+            removed_paths &= existing_by_path.keys()
 
         # --- Override the ledger on an explicit re-import ---
         # Clear the permanent-deletion ledger rows for the re-imported paths so a

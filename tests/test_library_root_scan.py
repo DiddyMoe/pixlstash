@@ -389,16 +389,9 @@ def _update_picture(server, picture_id, **columns):
     server.vault.db.run_task(_set)
 
 
-def test_a_root_pass_that_finds_nothing_changed_loads_no_picture_rows(server):
-    """With sidecar sync off, a pass that finds no indexed file gone reads
-    only the indexed paths: building every row cost 5-7 s a pass on a 276k
-    library. Kept ahead of the tests that leave rows the walk never lists,
-    since those rows send every later pass through the full read."""
-    root = server.vault.image_root
-    _make_image(os.path.join(root, "unchanged", "u.png"), (61, 62, 63))
-    _settle_root(root)
-    _run_root_scan(server)
-    assert _managed(server, "unchanged/")
+def _root_scan_loading_pictures(server):
+    """Run a root pass; return its result and the ids of the Picture rows it
+    built."""
     caller = threading.get_ident()
     loaded = []
 
@@ -412,9 +405,66 @@ def test_a_root_pass_that_finds_nothing_changed_loads_no_picture_rows(server):
         result = _run_root_scan(server)
     finally:
         event.remove(Picture, "load", on_load)
+    return result, loaded
+
+
+def test_a_root_pass_that_finds_nothing_changed_loads_no_picture_rows(server):
+    """With sidecar sync off, a pass that finds no indexed file gone reads
+    only the indexed paths: building every row cost 5-7 s a pass on a 276k
+    library."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "unchanged", "u.png"), (61, 62, 63))
+    _settle_root(root)
+    _run_root_scan(server)
+    assert _managed(server, "unchanged/")
+
+    result, loaded = _root_scan_loading_pictures(server)
 
     assert (result["new_count"], result["removed_count"]) == (0, 0)
     assert loaded == []
+
+
+def test_a_row_every_pass_keeps_does_not_load_every_picture_row(server):
+    """A row under a dot-folder is missing from every walk and kept by every
+    pass, so it alone must not send each pass through the full read."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, ".kept", "k.png"), (71, 72, 73))
+    kept_id = _insert_managed(server, ".kept/k.png", pixel_sha="kept-dot", size_bytes=1)
+    _settle_root(root)
+    _run_root_scan(server)
+
+    result, loaded = _root_scan_loading_pictures(server)
+
+    assert result["removed_count"] == 0
+    assert [p.id for p in _managed(server, ".kept/")] == [kept_id]
+    assert loaded == []
+
+
+def test_a_row_deleted_between_the_scans_two_reads_is_not_its_to_remove(
+    server, monkeypatch
+):
+    """The removals are decided from the indexed paths and the full rows read
+    after; a row another writer deletes in between is gone from the second."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "raced", "stay.png"), (81, 82, 83))
+    raced_id = _insert_managed(
+        server, "raced/gone.png", pixel_sha="raced-gone", size_bytes=1
+    )
+    _settle_root(root)
+    read = server.vault.db.run_immediate_read_task
+
+    def deleting_first(fn, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "fetch_existing":
+            server.vault.db.run_task(
+                lambda s: (s.delete(s.get(Picture, raced_id)), s.commit())
+            )
+        return read(fn, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", deleting_first)
+    result = _run_root_scan(server)
+
+    assert result["removed_count"] == 0
+    assert _managed(server, "raced/gone.png") == []
 
 
 def test_an_empty_root_is_not_read_as_a_deleted_library(server):
