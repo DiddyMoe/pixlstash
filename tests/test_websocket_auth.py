@@ -26,6 +26,7 @@ from fastapi import Response
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
+from pixlstash import auth as auth_module
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
@@ -1281,6 +1282,44 @@ def test_a_token_socket_closes_when_the_token_expires(
             assert _closed_once(server, by_token, expiring_codes)
         _tracked_socket(server, lasting_ws, "lasting-after")
         assert lasting_codes == []
+
+
+def test_a_token_sessions_socket_closes_when_the_token_expires(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """A socket opened by a session signed in with a token closes (1008) when
+    the token expires, and the session then opens no new socket. The password
+    session's socket is still served."""
+    expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(second=30)
+    minted = _mint(owner_client, scope="ALL", expires_at=expiry.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+
+    class _Clock(datetime):
+        at = expiry - timedelta(seconds=2)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    monkeypatch.setattr(auth_module, "datetime", _Clock)
+    with (
+        _updates_socket(owner_client) as kept_ws,
+        _updates_socket(token_session) as session_ws,
+    ):
+        kept_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, kept_ws, "password-session")
+        )
+        ended = _tracked_socket(server, session_ws, "token-session")
+        ended_codes = _record_close_codes(monkeypatch, ended)
+
+        assert _closed_once(server, ended, ended_codes)
+        _tracked_socket(server, kept_ws, "password-session-after")
+        assert kept_codes == []
+
+    _Clock.at = expiry + timedelta(seconds=1)
+    with pytest.raises(WebSocketDisconnect):
+        with token_session.websocket_connect(WS_UPDATES):
+            pass
 
 
 class _ClosingSocket:

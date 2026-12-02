@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from pixlstash import auth as auth_module
@@ -321,6 +322,68 @@ def test_deleting_a_token_leaves_unrelated_sessions_alone(server):
             # The other token's session and the password session are untouched.
             assert kept_client.get(f"{API_PREFIX}/protected").status_code == 200
             assert owner.get(f"{API_PREFIX}/protected").status_code == 200
+
+
+def test_a_session_ends_when_the_token_that_created_it_expires(server, monkeypatch):
+    """Every cookie check refuses a token's session from the moment the token
+    expires.
+
+    Each check gets a session of its own, since the first refusal forgets the
+    session. A session from a token with no expiry and the password session
+    are the controls: the same later clock leaves them working.
+    """
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(
+            second=30, microsecond=0
+        )
+        expiring = _create_token(
+            owner, description="expiring", scope="ALL", expires_at=expiry.isoformat()
+        )
+        lasting = _create_token(owner, description="lasting", scope="ALL")
+
+        def signed_in(created):
+            client = TestClient(server.api)
+            response = client.post(
+                f"{API_PREFIX}/login", json={"token": created["token"]}
+            )
+            assert response.status_code == 200, response.text
+            return client
+
+        by_middleware, by_check, by_lookup, by_require = (
+            signed_in(expiring) for _ in range(4)
+        )
+        lasting_client = signed_in(lasting)
+        assert by_middleware.get(f"{API_PREFIX}/protected").status_code == 200
+
+        class _AtExpiry(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return expiry
+
+        monkeypatch.setattr(auth_module, "datetime", _AtExpiry)
+
+        assert by_middleware.get(f"{API_PREFIX}/protected").status_code == 401
+        assert by_middleware.cookies.get("session_id") not in (
+            server.auth.active_session_ids
+        )
+        assert by_check.get(f"{API_PREFIX}/check-session").status_code == 401
+
+        def cookie_only(client):
+            return SimpleNamespace(
+                state=SimpleNamespace(),
+                cookies={"session_id": client.cookies.get("session_id")},
+                headers={},
+            )
+
+        assert server.auth.get_user_id(cookie_only(by_lookup)) is None
+        with pytest.raises(HTTPException) as refused:
+            server.auth.require_user_id(cookie_only(by_require))
+        assert refused.value.status_code == 401
+
+        assert lasting_client.get(f"{API_PREFIX}/protected").status_code == 200
+        assert lasting_client.get(f"{API_PREFIX}/check-session").status_code == 200
+        assert owner.get(f"{API_PREFIX}/protected").status_code == 200
 
 
 def test_revoking_resource_tokens_leaves_unrelated_sessions_alone(server):
