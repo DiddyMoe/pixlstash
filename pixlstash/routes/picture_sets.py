@@ -1359,7 +1359,7 @@ def create_router(server) -> APIRouter:
         descending: bool = Query(True),
         format: list[str] = Query(None),
         character_id: str | None = Query(None),
-        reference_character_id: str | None = Query(None),
+        reference_character_id: SqliteInt | None = Query(None),
         project_id: str | None = Query(None),
         fields: str = Query(None),
         min_score: SqliteInt | None = Query(None),

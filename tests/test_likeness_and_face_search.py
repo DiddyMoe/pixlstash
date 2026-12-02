@@ -1147,6 +1147,20 @@ def test_likeness_search_by_set_with_no_embedded_members_is_422(set_env):
         assert "embedding" in resp.json()["detail"]
 
 
+def test_likeness_sort_refuses_a_reference_that_is_not_an_integer(set_env):
+    client, _server, _ids, sets = set_env
+    likeness = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "abc"}
+
+    for path in (
+        f"{API_PREFIX}/pictures",
+        f"{API_PREFIX}/pictures/stream",
+        f"{API_PREFIX}/picture_sets/{sets['main']}",
+    ):
+        resp = client.get(path, params=likeness)
+        assert resp.status_code == 422, f"{path}: {resp.status_code} {resp.text}"
+        assert "reference_character_id" in resp.text, path
+
+
 def test_likeness_search_rejects_more_than_one_source(set_env):
     client, _server, ids, sets = set_env
 

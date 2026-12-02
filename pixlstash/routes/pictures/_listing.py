@@ -800,7 +800,12 @@ def select_pictures_for_listing(
     set_ids_raw = query_params.pop("set_ids", None)
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
-    reference_character_id = query_params.pop("reference_character_id", None)
+    reference_character_id_raw = query_params.pop("reference_character_id", None)
+    reference_character_id = (
+        _query_int(reference_character_id_raw, "reference_character_id")
+        if reference_character_id_raw is not None
+        else None
+    )
     min_score_raw = query_params.pop("min_score", None)
     min_score = (
         _query_int(min_score_raw, "min_score") if min_score_raw is not None else None
