@@ -2920,7 +2920,7 @@ def test_read_only_listing_paths_neither_wait_on_the_writer_nor_write(
 def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(
     client, server
 ):
-    """The tag list, the import folders and the history answer during a write.
+    """The tag lists, the import folders and the history answer during a write.
 
     Every open tab refetches the history after each burst of tagger events, and
     the tag list counts every tag in the library. Queued on the single writer,
@@ -2935,6 +2935,10 @@ def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(
         "import folders": lambda: client.get(f"{API}/import-folders"),
         "history": lambda: client.get(f"{API}/operations"),
         "undo state": lambda: client.get(f"{API}/operations/undo-state"),
+        "picture tags": lambda: client.get(f"{API}/pictures/{picture_id}/tags"),
+        "bulk tags": lambda: client.post(
+            f"{API}/pictures/tags/bulk_fetch", json={"picture_ids": [picture_id]}
+        ),
     }
     responses = {}
     blocked = []
@@ -2951,6 +2955,8 @@ def test_the_tag_list_folders_and_history_answer_while_the_writer_is_held(
     for label, response in responses.items():
         assert response.status_code == 200, f"{label}: {response.text}"
     assert "heldwriter" in {row["tag"] for row in responses["tag list"].json()}
+    assert "heldwriter" in {t["tag"] for t in responses["picture tags"].json()["tags"]}
+    assert "heldwriter" in {t["tag"] for t in responses["bulk tags"].json()[0]["tags"]}
     assert responses["history"].json(), "the history came back empty"
     assert responses["undo state"].json()["can_undo"] is True
 
