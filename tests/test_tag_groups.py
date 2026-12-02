@@ -42,6 +42,7 @@ from sqlmodel import delete, select
 from pixlstash.db_models import (
     LibrarySettings,
     Operation,
+    Picture,
     Tag,
     TagGroup,
     TagGroupMember,
@@ -177,10 +178,15 @@ def _map(server):
 
 
 def _library_tags(server):
-    """Every distinct tag a picture carries, sentinels excluded: the library's set."""
+    """Every distinct tag a picture outside the Scrapheap carries, sentinels excluded."""
 
     def _read(session):
-        names = session.exec(select(Tag.tag).distinct()).all()
+        names = session.exec(
+            select(Tag.tag)
+            .distinct()
+            .join(Picture, Picture.id == Tag.picture_id)
+            .where(Picture.deleted.is_(False))
+        ).all()
         return {n for n in names if not n.startswith("__tag")}
 
     return server.vault.db.run_task(_read)
@@ -1312,6 +1318,27 @@ def test_the_map_lists_library_tags_and_counts_the_rest(client, server):
     assert counts[meta] == 2 and counts[general] == 1
     assert body["ungrouped_count"] == len(library - set(filed))
     assert body["all_count"] == len(library | set(filed))
+
+
+def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server):
+    """A tag only binned pictures carry is no library tag, and they add no count."""
+    meta = _create(client, "Meta")
+    kept = _upload(client)
+    binned = _upload(client)
+    _seed_tags(server, kept, ["bin-shared"])
+    _seed_tags(server, binned, ["bin-shared", "bin-only"])
+    _assign(client, ["bin-shared"], meta)
+    assert client.delete(f"{API}/pictures/{binned}").status_code == 200
+
+    body = client.get(f"{API}/tag_groups").json()
+    library = _library_tags(server)
+    filed = set(_map(server)["tags"])
+    assert body["ungrouped_count"] == len(library - filed)
+    assert body["all_count"] == len(library | filed)
+    by_meta = _listing(client, group=str(meta)).json()
+    assert by_meta["tags"] == [{"tag": "bin-shared", "count": 1, "group_id": meta}]
+    unfiled = _listing(client, group="none", sort="name", limit=500).json()
+    assert "bin-only" not in [t["tag"] for t in unfiled["tags"]]
 
 
 def test_the_listing_answers_by_group_none_and_all(client, server):

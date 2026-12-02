@@ -29,7 +29,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, desc, func, null, union_all, update
 from sqlmodel import Session, select
 
-from pixlstash.db_models import TagGroup, TagGroupMember
+from pixlstash.db_models import Picture, TagGroup, TagGroupMember
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
@@ -86,12 +86,8 @@ class TagGroupError(Exception):
 
 
 def _library_tags_stmt():
-    """Every distinct tag some picture carries, pending-retag sentinels excluded."""
-    return (
-        select(Tag.tag)
-        .distinct()
-        .where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-    )
+    """Every tag a picture outside the Scrapheap carries, sentinels excluded."""
+    return select(_picture_counts().c.tag)
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
@@ -149,16 +145,35 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
     """A subquery of (tag, pictures) for library tags, optionally narrowed.
 
     *within* limits it to the tags of a select; *unfiled_only* to tags no
-    member row names. Pending-retag sentinels never count.
+    member row names. Pending-retag sentinels and pictures in the Scrapheap
+    never count, and a tag only binned pictures carry is left out.
     """
-    stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
+
+    def narrowed(stmt):
+        stmt = stmt.where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
+        if within is not None:
+            stmt = stmt.where(Tag.tag.in_(within))
+        if unfiled_only:
+            stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
+        return stmt.group_by(Tag.tag)
+
+    # Counted from the tag index alone, less the Scrapheap's rows: joined to
+    # the kept pictures instead, the count walks every one of them.
+    counted = union_all(
+        narrowed(select(Tag.tag.label("tag"), func.count().label("n"))),
+        narrowed(
+            select(Tag.tag, -func.count())
+            .join(Picture, Picture.id == Tag.picture_id)
+            .where(Picture.deleted.is_(True))
+        ),
+    ).subquery()
+    pictures = func.sum(counted.c.n)
+    return (
+        select(counted.c.tag.label("tag"), pictures.label("pictures"))
+        .group_by(counted.c.tag)
+        .having(pictures > 0)
+        .subquery()
     )
-    if within is not None:
-        stmt = stmt.where(Tag.tag.in_(within))
-    if unfiled_only:
-        stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    return stmt.group_by(Tag.tag).subquery()
 
 
 def list_tags_in_session(
