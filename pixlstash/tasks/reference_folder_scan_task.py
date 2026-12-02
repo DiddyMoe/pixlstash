@@ -310,9 +310,6 @@ class ReferenceFolderScanTask(BaseTask):
         _thumb_suffix = f"_thumb{THUMBNAIL_EXTENSION}"
         other_roots = self._other_resolved_paths
         disk_paths: set[str] = set()
-        # Root mode: files too young to be anyone's but the writer's. On disk,
-        # so never "removed"; not indexed, so never "new" - see _ROOT_SETTLE_S.
-        settling: set[str] = set()
         settle_before = time.time() - _ROOT_SETTLE_S
         # Every subtree this walk did not look inside. "Absent from disk_paths"
         # is what this task hard-deletes a Picture row for -- tags, scores,
@@ -386,16 +383,6 @@ class ReferenceFolderScanTask(BaseTask):
                 full_path = os.path.join(root, file_name)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
-                    if self._is_root:
-                        try:
-                            if os.stat(full_path).st_mtime > settle_before:
-                                settling.add(full_path)
-                        except OSError as exc:
-                            # Gone between listing and stat - the next scan
-                            # sees whatever is true then.
-                            logger.debug(
-                                "Root scan: could not stat %s: %s", full_path, exc
-                            )
 
         # Fetch all picture paths already indexed for this reference folder,
         # including scrapheap (deleted=True) pictures.  Scrapheap pictures must
@@ -487,6 +474,21 @@ class ReferenceFolderScanTask(BaseTask):
             existing_by_path = key_existing(
                 self._db.run_immediate_read_task(fetch_existing)
             )
+
+        # Root mode: unindexed files too young to be anyone's but the writer's.
+        # On disk, so never "removed"; not indexed, so never "new" - see
+        # _ROOT_SETTLE_S. An indexed file is neither new nor a move's far end,
+        # so its age decides nothing.
+        settling: set[str] = set()
+        if self._is_root:
+            for path in disk_paths - existing_by_path.keys():
+                try:
+                    if os.stat(path).st_mtime > settle_before:
+                        settling.add(path)
+                except OSError as exc:
+                    # Gone since the walk - the next scan sees whatever is
+                    # true then.
+                    logger.debug("Root scan: could not stat %s: %s", path, exc)
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion

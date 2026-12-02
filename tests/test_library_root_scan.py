@@ -216,6 +216,23 @@ def test_a_removal_waits_while_a_copy_is_still_settling(server):
     assert [p.id for p in _managed(server, "cp/")] == [pic.id]
 
 
+def test_an_indexed_file_written_just_now_does_not_hold_back_a_removal(server):
+    """Only an unindexed young file can be the far end of a copy; an indexed
+    one saved over a moment ago keeps no deleted file's row."""
+    root = server.vault.image_root
+    gone = _make_image(os.path.join(root, "edit", "gone.png"), (31, 32, 33))
+    _make_image(os.path.join(root, "edit", "edited.png"), (34, 35, 36))
+    _settle_root(root)
+    _run_root_scan(server)
+    assert len(_managed(server, "edit/")) == 2
+
+    os.remove(gone)
+    os.utime(os.path.join(root, "edit", "edited.png"))  # young, and indexed
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "edit/")] == ["edit/edited.png"]
+
+
 def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
     root = server.vault.image_root
     for folder in (".pixlstash-thumbnails", ".staging", "snapshots", "tmp"):
