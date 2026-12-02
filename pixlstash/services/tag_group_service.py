@@ -87,7 +87,7 @@ class TagGroupError(Exception):
 
 def _library_tags_stmt():
     """Every tag a picture outside the Scrapheap carries, sentinels excluded."""
-    return select(_picture_counts().c.tag)
+    return select(_picture_counts().subquery().c.tag)
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
@@ -141,12 +141,12 @@ def list_tag_groups(db) -> dict[str, Any]:
     return db.run_immediate_read_task(read_map_in_session)
 
 
-def _picture_counts(*, within=None, unfiled_only: bool = False):
-    """A subquery of (tag, pictures) for library tags, optionally narrowed.
+def _picture_counts(*, within=None):
+    """A select of (tag, pictures) for library tags, optionally narrowed.
 
-    *within* limits it to the tags of a select; *unfiled_only* to tags no
-    member row names. Pending-retag sentinels and pictures in the Scrapheap
-    never count, and a tag only binned pictures carry is left out.
+    *within* limits it to the tags of a select. Pending-retag sentinels and
+    pictures in the Scrapheap never count, and a tag only binned pictures
+    carry is left out.
     """
 
     def narrowed(stmt):
@@ -170,21 +170,11 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
         ),
     ).subquery()
     pictures = func.sum(counted.c.n)
-    counts = (
+    return (
         select(counted.c.tag.label("tag"), pictures.label("pictures"))
         .group_by(counted.c.tag)
         .having(pictures > 0)
-        .subquery()
     )
-    if unfiled_only:
-        # On the grouped rows, once per tag: under the grouping SQLite probes
-        # the member list once per tag-index entry.
-        counts = (
-            select(counts)
-            .where(~counts.c.tag.in_(select(TagGroupMember.tag)))
-            .subquery()
-        )
-    return counts
 
 
 def list_tags_in_session(
@@ -224,16 +214,16 @@ def list_tags_in_session(
         if group_id > _SQLITE_MAX_INT or session.get(TagGroup, group_id) is None:
             raise TagGroupError(404, f"No tag group with id {group}")
 
+    if group_id is None:
+        # "all" reads the counts in both branches; SQLite materialises a CTE
+        # read twice, so the tag index is walked once.
+        counts = _picture_counts().cte("tag_counts")
+    else:
+        counts = _picture_counts(
+            within=select(TagGroupMember.tag).where(TagGroupMember.group_id == group_id)
+        ).subquery()
     branches = []
     if group != "none":
-        if group_id is None:
-            counts = _picture_counts()
-        else:
-            counts = _picture_counts(
-                within=select(TagGroupMember.tag).where(
-                    TagGroupMember.group_id == group_id
-                )
-            )
         filed = select(
             TagGroupMember.tag.label("tag"),
             TagGroupMember.group_id.label("group_id"),
@@ -247,13 +237,15 @@ def list_tags_in_session(
             filed = filed.where(TagGroupMember.group_id == group_id)
         branches.append(filed)
     if group in ("all", "none"):
-        unfiled = _picture_counts(unfiled_only=True)
         branches.append(
             select(
-                unfiled.c.tag.label("tag"),
+                counts.c.tag.label("tag"),
                 null().label("group_id"),
-                unfiled.c.pictures.label("pictures"),
+                counts.c.pictures.label("pictures"),
             )
+            # On the grouped rows, once per tag: under the grouping SQLite
+            # probes the member list once per tag-index entry.
+            .where(~counts.c.tag.in_(select(TagGroupMember.tag)))
         )
     source = (
         branches[0].subquery()
@@ -265,13 +257,24 @@ def list_tags_in_session(
     )
     if q:
         matches = matches.where(source.c.tag.contains(q, autoescape=True))
-    total = session.exec(select(func.count()).select_from(matches.subquery())).one()
     order = (
         (desc(source.c.pictures), source.c.tag)
         if sort == "pictures"
         else (source.c.tag,)
     )
-    page = session.exec(matches.order_by(*order).offset(offset).limit(limit)).all()
+    page = session.exec(
+        matches.add_columns(func.count().over().label("total"))
+        .order_by(*order)
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    if page:
+        total = page[0].total
+    elif offset:
+        # Past the end no row carries the total.
+        total = session.exec(select(func.count()).select_from(matches.subquery())).one()
+    else:
+        total = 0
     return {
         "total": int(total),
         "tags": [

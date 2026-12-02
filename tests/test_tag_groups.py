@@ -1389,6 +1389,17 @@ def test_the_unfiled_listing_checks_filings_once_per_tag_not_per_tag_row(
         assert probe > plan.rindex("FOR GROUP BY"), plan
 
 
+def test_a_listing_page_counts_the_library_tags_once(client, server):
+    """The page carries its total, and "all" counts once for both its halves.
+
+    Each count walks the whole tag index: a separate total and per-half counts
+    walked it four times for one page of "all".
+    """
+    plans = _listing_plans(client, server, group="all")
+    assert len(plans) == 1, plans
+    assert plans[0].count("SCAN tag USING COVERING INDEX ix_tag_tag") == 1, plans
+
+
 def test_the_listing_answers_by_group_none_and_all(client, server):
     meta = _create(client, "Meta")
     first = _upload(client)
@@ -1456,6 +1467,8 @@ def test_the_listing_pages_sorts_and_matches_a_substring(client, server):
         assert page["total"] == 5
         paged += [t["tag"] for t in page["tags"]]
     assert paged == [t["tag"] for t in by_pictures["tags"]]
+    # A page past the end (a filing moved away before "load more") keeps the total.
+    assert names(sort="pictures", limit=2, offset=6) == {"total": 5, "tags": []}
     # Case-insensitive substring; a miss is an empty page, not an error.
     assert names(q="PG-")["total"] == 5
     assert [t["tag"] for t in names(q="pg-d")["tags"]] == ["pg-d"]

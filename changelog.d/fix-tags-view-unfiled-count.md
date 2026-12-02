@@ -1,3 +1,4 @@
-- Fixed: on a large library, the Tags view's Unfiled and All tabs were slow to
-  open, because every tag on every picture was checked against the tag groups.
-  Each tag is now checked once.
+- Fixed: on a large library, the Tags view was slow to open, search and page,
+  because each page counted every tag on every picture up to four times and
+  checked each one against the tag groups. Each page now counts them once and
+  checks each tag once.
