@@ -260,10 +260,14 @@ class ImageUtils:
         return os.path.join(image_root, file_path)
 
     @staticmethod
-    def _hashed_thumbnail_name(file_path: str) -> str:
+    def _path_keyed_stem(file_path: str) -> str:
         path_hash = hashlib.sha256(file_path.encode()).hexdigest()[:16]
         stem = os.path.splitext(os.path.basename(file_path))[0]
-        return f"{stem}_{path_hash}_thumb{THUMBNAIL_EXTENSION}"
+        return f"{stem}_{path_hash}"
+
+    @staticmethod
+    def _hashed_thumbnail_name(file_path: str) -> str:
+        return f"{ImageUtils._path_keyed_stem(file_path)}_thumb{THUMBNAIL_EXTENSION}"
 
     @staticmethod
     def get_thumbnail_path(
@@ -292,6 +296,21 @@ class ImageUtils:
             return f"{base}_thumb{THUMBNAIL_EXTENSION}"
         return os.path.join(
             image_root, THUMBNAIL_DIR_NAME, ImageUtils._hashed_thumbnail_name(file_path)
+        )
+
+    @staticmethod
+    def derived_render_path(image_root: str, file_path: str, suffix: str) -> str:
+        """Where the media route caches a re-encoded copy of a library picture.
+
+        Under :data:`THUMBNAIL_DIR_NAME`, named for the stored path as a
+        thumbnail is: beside the original, ``<stem><suffix><ext>`` can be the
+        name of another of the owner's pictures, and every walk would index it.
+        *suffix* names the render (``_oriented``, ``_watermarked-<digest>``);
+        the extension is the picture's own.
+        """
+        name = ImageUtils._path_keyed_stem(file_path) + suffix
+        return os.path.join(
+            image_root, THUMBNAIL_DIR_NAME, name + os.path.splitext(file_path)[1]
         )
 
     @staticmethod

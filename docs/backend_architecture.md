@@ -6989,11 +6989,16 @@ outside `BROWSER_ORIENTED_FORMATS` **already transposed**, and JPEG untouched
 because transposing it too would turn it twice on screen. Three consequences
 worth knowing:
 
-- The render is disk-cached beside the original as `{stem}_oriented{ext}`, on
-  the same validity rule as the watermark cache — the cached file must be at
-  least as new as the source, so the next rotate invalidates it by rewriting the
-  original. Reference-folder pictures are rendered per request instead: this
-  library does not write beside the user's own files.
+- The render is disk-cached at `ImageUtils.derived_render_path`, in the
+  library's `.pixlstash-thumbnails` folder and keyed by the stored path as a
+  thumbnail is (`{stem}_{hash}_oriented{ext}`; a watermarked render ends
+  `_watermarked-{digest}{ext}`). Beside the original, that name could be another
+  of the owner's pictures. It is published by rename and shares the watermark
+  cache's validity rule — the cached file must be at least as new as the
+  source, so the next rotate invalidates it by rewriting the original.
+  Reference-folder pictures are rendered per request instead: unlinking a
+  reference folder removes only its pictures' thumbnails, so a cached render
+  would outlive it.
 - **Re-encoding drops PNG text chunks, so they are carried across explicitly.**
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a

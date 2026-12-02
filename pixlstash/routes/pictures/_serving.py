@@ -115,10 +115,11 @@ def register_routes(router, server):
         # Transcode to JPEG on-the-fly so the overlay image loads correctly.
         # Watermark compositing also requires PIL, so we share this branch.
         #
-        # Disk cache for watermarked images: stored as
-        # {stem}_watermarked-{watermark digest}.{ext} next to the original.
-        # Valid while the cached file is at least as new as the source. Served
-        # directly via FileResponse so the browser can also cache it by ETag.
+        # Disk cache for watermarked and turned images, at
+        # ImageUtils.derived_render_path in the library's hidden thumbnail
+        # folder. Valid while the cached file is at least as new as the source.
+        # Served directly via FileResponse so the browser can also cache it by
+        # ETag.
         is_heic = fmt_lower in ("heic", "heif")
 
         # Does this response have to arrive already turned?
@@ -147,13 +148,12 @@ def register_routes(router, server):
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
-        # Reference-folder pictures are the user's own files in the user's own
-        # folders; this library does not write beside them. They render per
-        # request.
+        # Reference-folder pictures render per request: unlinking a reference
+        # folder removes only its pictures' thumbnails, so a cached render
+        # would outlive it.
         cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
         wm_bytes = _get_user_watermark_bytes() if apply_wm else None
         if not is_heic and cacheable and (apply_wm or needs_transpose):
-            file_stem, file_ext = os.path.splitext(file_path)
             if apply_wm:
                 # Named for the watermark drawn, which the owner can replace
                 # without touching the picture.
@@ -161,7 +161,9 @@ def register_routes(router, server):
                 suffix = f"_watermarked-{digest}"
             else:
                 suffix = "_oriented"
-            wm_cache_path = f"{file_stem}{suffix}{file_ext}"
+            wm_cache_path = ImageUtils.derived_render_path(
+                server.vault.image_root, pic.file_path, suffix
+            )
             if os.path.isfile(wm_cache_path):
                 try:
                     if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
@@ -273,6 +275,7 @@ def register_routes(router, server):
             # source, so it would pass that rule and be served.
             if wm_cache_path is not None:
                 try:
+                    os.makedirs(os.path.dirname(wm_cache_path), exist_ok=True)
                     write_file_atomically(
                         wm_cache_path, lambda fh: fh.write(encoded_bytes)
                     )

@@ -908,6 +908,43 @@ def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, serv
     )
 
 
+def test_a_turned_render_is_not_cached_over_a_neighbouring_picture(client, server):
+    """The render's cache file must never be one of the owner's own pictures.
+
+    Folder adoption keeps original names, so ``rot1_oriented.png`` beside
+    ``rot1.png`` can be a picture in its own right. Older than the source, a
+    cache file of that name is stale and gets rewritten: the neighbour's bytes
+    would be replaced by the turned ``rot1``.
+    """
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    source = _file_path(server, picture_id)
+    stem, ext = os.path.splitext(source)
+    neighbour = f"{stem}_oriented{ext}"
+    neighbour_bytes = b"the owner's own picture"
+    with open(neighbour, "wb") as handle:
+        handle.write(neighbour_bytes)
+    try:
+        before = os.path.getmtime(source) - 60
+        os.utime(neighbour, (before, before))
+
+        resp = client.get(f"{API}/pictures/{picture_id}.png")
+        assert resp.status_code == 200, resp.text
+        with Image.open(io.BytesIO(resp.content)) as served:
+            assert served.size == (48, 64), "expected the turned render"
+        with open(neighbour, "rb") as handle:
+            assert handle.read() == neighbour_bytes, (
+                "the media route cached its render over a neighbouring picture "
+                "whose name is the original's plus _oriented"
+            )
+        stored = _picture_row(server, picture_id)["file_path"]
+        assert os.path.isfile(
+            ImageUtils.derived_render_path(server.vault.image_root, stored, "_oriented")
+        ), "the render was not cached at all"
+    finally:
+        os.remove(neighbour)
+
+
 def test_a_render_write_that_fails_partway_is_not_served_later(
     client, server, monkeypatch
 ):

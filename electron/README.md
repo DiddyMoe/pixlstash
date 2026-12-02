@@ -61,8 +61,9 @@ copy (`scripts/desktop_dev_scratch.py`): the app's settings, hub and the hub's
 `icons/` store (workflow thumbnails and model icons) go to
 `~/.config/pixlstash-desktop-dev-scratch`, and every library is copied into a
 hidden `.<folder>.pixlstash-dev-scratch` beside it, its `vault.db` copied and its
-pictures hard-linked (the caches the backend writes in place, `tmp/` and the
-`_watermarked`/`_oriented` twins, are left out and regenerated). A branch's
+pictures hard-linked (the caches written in place, `tmp/` and the
+`_watermarked`/`_oriented` twins an older build wrote beside a picture, are left
+out and regenerated). A branch's
 migrations therefore only upgrade the copy, and the next run starts again from
 the real data at the revision the installed app reads. A copied library that
 another branch already migrated past this checkout is migrated back down on the

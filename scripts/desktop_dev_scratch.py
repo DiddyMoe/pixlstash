@@ -14,9 +14,9 @@ every registered library. A library is copied into a hidden
 snapshotted, every other file hard-linked, which costs no disk space but needs
 the copy on the library's own filesystem. A picture is
 rewritten by writing a new file and renaming it over the old one, so that never
-reaches the original; the few caches written in place instead (``tmp/`` and the
-``_watermarked``/``_oriented`` twins) are left out, and the dev run regenerates
-them. Symlinks are copied as symlinks. The copied hub's registrations are
+reaches the original; the few caches written in place instead (``tmp/``, and
+the ``_watermarked``/``_oriented`` twins an older build wrote beside a picture)
+are left out, and the dev run regenerates them. Symlinks are copied as symlinks. The copied hub's registrations are
 relocated onto the copies; a library that is unreachable, mid-import or inside
 another library is forgotten in the copy rather than left pointing at the real
 folder.
@@ -84,8 +84,9 @@ _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 # ponytail: a list of today's writers; a new in-place writer into the library
 # writes through until it is added here.
 _IN_PLACE_CACHE_DIR = "tmp"  # set and face thumbnails
-# routes/pictures/_serving.py's renders: "a_oriented.png" and
-# "a_watermarked-<watermark digest>.png" ("a_watermarked.png" by an older build).
+# The media route's renders as older builds wrote them, in place beside the
+# picture: "a_oriented.png" and "a_watermarked-<watermark digest>.png" (or
+# "a_watermarked.png"). A dev run of such a build would write through the link.
 _IN_PLACE_TWIN = re.compile(r"(.+)_(?:oriented|watermarked(?:-[0-9a-f]{16})?)")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS_DIR = Path(pixlstash.__file__).resolve().parent / "migrations"
