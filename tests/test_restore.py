@@ -647,6 +647,44 @@ def test_restore_resource_picture_replaces_dependents(server):
     )
 
 
+def test_restore_resource_picture_keeps_the_face_model_pack(server):
+    """A restored face keeps the pack that made its embedding.
+
+    The face-refresh sweep selects any embedded face whose ``model_pack`` is
+    not the configured one, NULL included, so a face restored without it is
+    detected again for nothing.
+    """
+    _create_file(server, "pack_pic.jpg")
+    pic = _add_picture(server, filename="pack_pic.jpg")
+
+    def _add_face(session):
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                features=b"\x00" * 16,
+                model_pack="buffalo_l",
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_add_face)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert not report.errors, f"restore_resource errors: {report.errors}"
+
+    packs = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            text("SELECT model_pack FROM face WHERE picture_id = :pid").bindparams(
+                pid=pic.id
+            )
+        ).all()
+    )
+    assert [row.model_pack for row in packs] == ["buffalo_l"]
+
+
 # ---------------------------------------------------------------------------
 # Per-resource restore: picture_set restores members
 # ---------------------------------------------------------------------------
