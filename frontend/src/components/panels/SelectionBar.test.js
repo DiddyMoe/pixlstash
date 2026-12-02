@@ -135,6 +135,19 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
     expect(wrapper.find(".ate-btn").text()).toBe("Add to set");
   });
 
+  it("offers Unfavourite only when every selected card is a favourite", async () => {
+    const fav = (id, favourite) => ({ id, favourite });
+    wrapper = mountBar({
+      selectedCards: [fav(1, true), fav(2, true), fav(3, true)],
+    });
+    expect(verb(wrapper, "favourite").attributes("aria-pressed")).toBe("true");
+
+    await wrapper.setProps({
+      selectedCards: [fav(1, true), fav(2, false), fav(3, true)],
+    });
+    expect(verb(wrapper, "favourite").attributes("aria-pressed")).toBe("false");
+  });
+
   it("names the export by the selection and forwards its confirm", async () => {
     wrapper = mountBar();
     expect(verb(wrapper, "export").attributes("aria-label")).toBe(

@@ -1245,7 +1245,7 @@
           :available-plugins="availablePlugins"
           :tagger-plugins="taggerPlugins"
           :captioner-plugins="captionerPlugins"
-          :all-grid-images="allGridImages"
+          :selected-cards="selectedCards"
           :selected-character="String(selectionStore.selectedCharacter)"
               :impossible-sources="filterStore.impossibleSources"
           :clearing-impossible="clearingImpossibleTags"
@@ -1852,6 +1852,23 @@ const badgeIconSizes = computed(() => {
 });
 
 const allGridImages = ref([]);
+
+// The cards by id, for `cardsByIds`. Rating and favouriting replace a card
+// object rather than mutate it, so the rail looks its pictures up afresh.
+const gridCardById = computed(() => {
+  const byId = new Map();
+  for (const img of allGridImages.value) {
+    if (img?.id != null) byId.set(String(img.id), img);
+  }
+  return byId;
+});
+
+/** The loaded cards for these ids, in the order given; unloaded ones skipped. */
+function cardsByIds(ids) {
+  return (ids ?? [])
+    .map((id) => gridCardById.value.get(String(id)))
+    .filter(Boolean);
+}
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
@@ -5283,12 +5300,7 @@ const selectedMediaSupport = computed(() => {
     return { hasImages: false, hasVideos: false };
   }
 
-  const images = Array.isArray(allGridImages.value) ? allGridImages.value : [];
-  const imageById = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const imageById = gridCardById.value;
 
   let hasImages = false;
   let hasVideos = false;
@@ -5311,15 +5323,12 @@ const selectedMediaSupport = computed(() => {
 // The selection's picture records, in selection order, for the gates that need
 // to look at the files rather than only count them.
 function selectedPictureRecords() {
-  const ids = Array.isArray(selectedImageIds.value) ? selectedImageIds.value : [];
-  if (!ids.length) return [];
-  const byId = new Map(
-    (Array.isArray(allGridImages.value) ? allGridImages.value : [])
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
-  return ids.map((id) => byId.get(String(id))).filter(Boolean);
+  return cardsByIds(selectedImageIds.value);
 }
+
+// The same records for the selection bar, held so its prop changes only with
+// the selection or the grid.
+const selectedCards = computed(() => selectedPictureRecords());
 
 // Why the context menu's rotate items are greyed, or null while at least one
 // selected picture can be rotated in place.
@@ -5465,11 +5474,7 @@ const partialStackGroupingReason = computed(() => {
   if (!ids.length) return null;
   const idSet = new Set(ids);
   const images = allGridImages.value || [];
-  const byId = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const byId = gridCardById.value;
 
   // Which stacks does the selection touch? (Members share stack_id even when
   // expanded - only the collapsed leader tile carries a >1 stack_count, so we
@@ -5533,11 +5538,15 @@ const selectionLockReason = computed(() => {
 // Both computations are pure and live in `utils/keepCoverOnly.js`, where they
 // are unit-tested without a mounted grid; the whole-stack locked refusal in
 // particular is a rule that has to hold, not a rule that has to render.
+// A selection with no stacked card names no stack, so the walk over the whole
+// grid that gathers stack members is skipped for it.
 const keepCoverOnlyStacks = computed(() =>
-  selectedKeepCoverOnlyStacks({
-    selectedIds: selectedImageIds.value,
-    images: allGridImages.value,
-  }),
+  cardsByIds(selectedImageIds.value).some((img) => getPictureStackId(img))
+    ? selectedKeepCoverOnlyStacks({
+        selectedIds: selectedImageIds.value,
+        images: allGridImages.value,
+      })
+    : [],
 );
 
 const keepCoverOnlyStackCount = computed(
@@ -5561,9 +5570,7 @@ const stackEdit = computed(() => {
   const stackId = selectedStackId.value;
   if (!stackId) return { kind: "stacks", stacks: stackIds.length };
   const ids = selectedImageIds.value;
-  const first = allGridImages.value.find(
-    (img) => img?.id != null && String(img.id) === String(ids[0]),
-  );
+  const first = gridCardById.value.get(String(ids[0]));
   if (!expandedStackIds.value.has(stackId)) {
     return { kind: "collapsed", count: getStackBadgeCount(first) };
   }
@@ -5607,13 +5614,18 @@ function moveLightboxStackMember(where) {
   );
 }
 
+const gridVisibleIds = computed(
+  () =>
+    new Set(
+      allGridImages.value
+        .map((img) => Number(img?.id))
+        .filter((id) => Number.isFinite(id) && id > 0),
+    ),
+);
+
 const selectedExpandedCount = computed(() => {
   const selectedSet = new Set(selectedPictureIds());
-  const visibleIds = new Set(
-    allGridImages.value
-      .map((img) => Number(img?.id))
-      .filter((id) => Number.isFinite(id) && id > 0),
-  );
+  const visibleIds = gridVisibleIds.value;
   const isFullVisibleSelection =
     visibleIds.size > 0 &&
     selectedSet.size === visibleIds.size &&
@@ -5656,7 +5668,7 @@ const selectedExpandedCount = computed(() => {
 
   const seenStacks = new Set();
   let total = 0;
-  for (const img of allGridImages.value) {
+  for (const img of cardsByIds([...selectedSet])) {
     if (!img || !img.id) continue;
     if (!selectedSet.has(Number(img.id))) continue;
     const stackId = getPictureStackId(img);
@@ -7178,6 +7190,7 @@ const {
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    gridCardById,
   },
   props,
   emit,
@@ -9045,23 +9058,6 @@ defineExpose({
   handleLightboxChange,
   handleTagsApplied,
 });
-
-// The cards by id, for `cardsByIds`. Rating and favouriting replace a card
-// object rather than mutate it, so the rail looks its pictures up afresh.
-const gridCardById = computed(() => {
-  const byId = new Map();
-  for (const img of allGridImages.value) {
-    if (img?.id != null) byId.set(String(img.id), img);
-  }
-  return byId;
-});
-
-/** The loaded cards for these ids, in the order given; unloaded ones skipped. */
-function cardsByIds(ids) {
-  return (ids ?? [])
-    .map((id) => gridCardById.value.get(String(id)))
-    .filter(Boolean);
-}
 
 // Queue a deferred in-place grid reconcile to run when the lightbox closes.
 // Used by the realtime-sync decision table: while the lightbox is open we never

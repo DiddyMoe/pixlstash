@@ -67,6 +67,7 @@ export function useStackOrdering(
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    gridCardById,
   },
   props,
   emit,
@@ -1405,11 +1406,7 @@ export function useStackOrdering(
       ? allGridImages.value
       : [];
     if (!images.length) return null;
-    const imageById = new Map(
-      images
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = gridCardById.value;
     let stackId = null;
     for (const id of ids) {
       const img = imageById.get(String(id));
@@ -1429,14 +1426,7 @@ export function useStackOrdering(
       ? selectedImageIds.value
       : [];
     if (!ids.length) return [];
-    const images = Array.isArray(allGridImages.value)
-      ? allGridImages.value
-      : [];
-    const imageById = new Map(
-      images
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = gridCardById.value;
     const stackIds = new Set();
     for (const id of ids) {
       const img = imageById.get(String(id));

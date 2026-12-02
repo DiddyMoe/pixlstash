@@ -204,6 +204,75 @@ describe("grid open gesture", () => {
   });
 });
 
+// What the selection bar and the picture menu read after a click. Each was an
+// index over the whole grid, so on a large library every selection change cost
+// seconds; the grid's cached id map makes it a lookup per selected picture.
+describe("grid selection on a large grid", () => {
+  const GRID_SIZE = 300;
+
+  function countingCards(stackedTail = 0) {
+    const counter = { reads: 0 };
+    const cards = Array.from({ length: GRID_SIZE }, (_, i) => {
+      const id = i + 1;
+      const stacked = i >= GRID_SIZE - stackedTail;
+      const card = stacked ? { stack_id: 9, stack_count: 3 } : {};
+      Object.defineProperty(card, "id", {
+        enumerable: true,
+        get() {
+          counter.reads += 1;
+          return id;
+        },
+      });
+      return card;
+    });
+    return { cards, counter };
+  }
+
+  function readSelectionInputs(vm) {
+    return [
+      vm.selectedMediaSupport,
+      vm.selectionRotateBlockReason,
+      vm.selectionCompareBlockReason,
+      vm.partialStackGroupingReason,
+      vm.keepCoverOnlyStackCount,
+      vm.keepCoverOnlyLockReason,
+      vm.stackEdit,
+      vm.selectedExpandedCount,
+      vm.selectedStackId,
+      vm.selectedMultipleStackIds,
+    ];
+  }
+
+  it("a click reads the selected cards, not every card in the grid", () => {
+    const wrapper = mountGrid();
+    const { cards, counter } = countingCards();
+    wrapper.vm.allGridImages = cards;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[0], 0, click());
+    readSelectionInputs(wrapper.vm);
+
+    counter.reads = 0;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[1], 1, click());
+    readSelectionInputs(wrapper.vm);
+
+    expect(counter.reads).toBeLessThan(GRID_SIZE);
+  });
+
+  it("the Edit stack target finds a stacked card without walking the grid", () => {
+    const wrapper = mountGrid();
+    const { cards, counter } = countingCards(1);
+    wrapper.vm.allGridImages = cards;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[0], 0, click());
+    void wrapper.vm.stackEdit;
+
+    counter.reads = 0;
+    const last = GRID_SIZE - 1;
+    wrapper.vm.handleThumbnailClick(wrapper.vm.allGridImages[last], last, click());
+
+    expect(wrapper.vm.stackEdit).toEqual({ kind: "collapsed", count: 3 });
+    expect(counter.reads).toBeLessThan(GRID_SIZE);
+  });
+});
+
 // The review board is a separate overlay from the lightbox, and the grid's keys
 // and drag go inert under it through the REVIEW store's own flag. The keyboard
 // and drag-drop tests inject that flag as a mock ref, so only a real store can
