@@ -352,41 +352,45 @@ export async function searchPictures(
  *   which is markedly more expensive than the plain read.
  * @param {string|number} [options.cacheBuster] - forces a fresh read past any
  *   HTTP cache; pass a changing value only when a stale answer is unacceptable.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} the metadata (the response body).
  */
 export async function getPictureMetadata(
   id,
-  { smartScore = false, cacheBuster } = {},
+  { smartScore = false, cacheBuster, signal } = {},
 ) {
   const params = new URLSearchParams();
   if (smartScore) params.set("smart_score", "true");
   if (cacheBuster != null) params.set("cb", String(cacheBuster));
   const query = params.toString();
-  return unwrap(apiClient.get(
+  return unwrap(getCancellable(
     query
       ? `/pictures/${id}/metadata?${query}`
       : `/pictures/${id}/metadata`,
+    signal,
   ));
 }
 
 /**
  * List the faces detected in a picture.
  * @param {number|string} id
+ * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<Array<Object>|Object>} the response body: either a bare
  *   array of faces or an object nesting them under `faces`, depending on
  *   server version.
  */
-export async function listPictureFaces(id) {
-  return unwrap(apiClient.get(`/pictures/${id}/faces`));
+export async function listPictureFaces(id, { signal } = {}) {
+  return unwrap(getCancellable(`/pictures/${id}/faces`, signal));
 }
 
 /**
  * List the object detections on a picture.
  * @param {number|string} id
+ * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<Array<Object>>} the detection rows (the response body).
  */
-export async function listPictureDetections(id) {
-  return unwrap(apiClient.get(`/pictures/${id}/detections`));
+export async function listPictureDetections(id, { signal } = {}) {
+  return unwrap(getCancellable(`/pictures/${id}/detections`, signal));
 }
 
 /**
@@ -395,12 +399,13 @@ export async function listPictureDetections(id) {
  * @param {Object} [options]
  * @param {string} [options.query] - the active text search; marks each word
  *   the search matched (`matched: true`). Omitted when no text search is on.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} `{ state: "none"|"pending"|"read", lines }`, where
  *   `lines` is `[[{ text, box: [x, y, w, h] as fractions, matched }]]`.
  */
-export async function getPictureText(id, { query } = {}) {
+export async function getPictureText(id, { query, signal } = {}) {
   const suffix = query ? `?query=${encodeURIComponent(query)}` : "";
-  return unwrap(apiClient.get(`/pictures/${id}/text${suffix}`));
+  return unwrap(getCancellable(`/pictures/${id}/text${suffix}`, signal));
 }
 
 /**

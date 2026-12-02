@@ -15,6 +15,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { reactive } from "vue";
 
 import Lightbox from "./Lightbox.vue";
+import { apiClient } from "../../utils/apiClient";
 import { getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -312,5 +313,44 @@ describe("Lightbox neighbour preload", () => {
       "http://test/pictures/17.png",
       "http://test/pictures/15.png",
     ]);
+  });
+});
+
+describe("Lightbox step reads", () => {
+  // Whether each of the reads a step makes for a picture has been cancelled.
+  const readsOf = (id) =>
+    Object.fromEntries(
+      [
+        `/pictures/${id}/faces`,
+        `/pictures/${id}/detections`,
+        `/pictures/${id}/metadata?smart_score=true`,
+        `/comfyui/pictures/${id}/recipe`,
+        `/pictures/${id}/text`,
+      ].map((url) => [
+        url,
+        apiClient.get.mock.calls.find(([called]) => called === url)?.[1]
+          ?.signal?.aborted,
+      ]),
+    );
+
+  it("cancels the reads of a picture stepped past, not those of the next", async () => {
+    apiClient.get.mockClear();
+    const wrapper = await openLightboxOn(16);
+    strip(wrapper).vm.$emit("select", 16);
+    await flush();
+    expect(readsOf(16)).toEqual({
+      "/pictures/16/faces": true,
+      "/pictures/16/detections": true,
+      "/pictures/16/metadata?smart_score=true": true,
+      "/comfyui/pictures/16/recipe": true,
+      "/pictures/16/text": true,
+    });
+    expect(readsOf(17)).toEqual({
+      "/pictures/17/faces": false,
+      "/pictures/17/detections": false,
+      "/pictures/17/metadata?smart_score=true": false,
+      "/comfyui/pictures/17/recipe": false,
+      "/pictures/17/text": false,
+    });
   });
 });
