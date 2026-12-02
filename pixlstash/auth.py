@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import functools
 import hashlib
 import ipaddress
 import os
@@ -796,6 +795,11 @@ class AuthService:
         # socket before cancelling it. uvicorn hands the handler its disconnect
         # as it sends the close, so only a stuck handler waits this out.
         self._RESTORE_SOCKET_EXIT_SECONDS = 2.0
+        # The longest a socket waits between comparisons of the wall clock with
+        # its credential's expiry. The loop's timers run on the monotonic
+        # clock, which a clock step does not move and a suspend may not
+        # advance, so one timer set for the whole remainder can fire late.
+        self._SOCKET_EXPIRY_RECHECK_SECONDS = 60.0
         # In-memory guest session tracking: session_id → last_active_at (monotonic seconds).
         # Entries expire after _GUEST_SESSION_INACTIVE_TTL (30 days) and are pruned lazily
         # in record_guest_activity().  When the cache reaches _guest_max_tracked_sessions
@@ -871,18 +875,7 @@ class AuthService:
             lease = self._next_restore_admission_id()
             expiry = None
             if auth.expires_at is not None:
-                remaining = auth.expires_at - datetime.now(timezone.utc)
-                expiry = loop.call_later(
-                    max(0.0, remaining.total_seconds()),
-                    functools.partial(
-                        self._schedule_websocket_termination,
-                        websocket,
-                        loop,
-                        task,
-                        code=1008,
-                        reason="Credential expired",
-                    ),
-                )
+                expiry = self._arm_websocket_expiry(loop, lease, auth.expires_at)
             self._active_restore_websockets[lease] = (
                 websocket,
                 loop,
@@ -902,6 +895,41 @@ class AuthService:
             _websocket, _loop, _task, _auth, expiry = entry
             if expiry is not None:
                 expiry.cancel()
+
+    def _arm_websocket_expiry(
+        self, loop, lease: int, expires_at: datetime
+    ) -> asyncio.TimerHandle:
+        """Schedule the next expiry check of socket *lease* on its loop."""
+        remaining = (expires_at - datetime.now(timezone.utc)).total_seconds()
+        return loop.call_later(
+            min(max(0.0, remaining), self._SOCKET_EXPIRY_RECHECK_SECONDS),
+            self._check_websocket_expiry,
+            lease,
+        )
+
+    def _check_websocket_expiry(self, lease: int) -> None:
+        """Close socket *lease* (1008) once its credential has expired.
+
+        Before then the check is scheduled again, at most
+        ``_SOCKET_EXPIRY_RECHECK_SECONDS`` ahead.
+        """
+        with self._restore_admission_condition:
+            entry = self._active_restore_websockets.get(lease)
+            if entry is None:
+                return
+            websocket, loop, task, auth, _expiry = entry
+            if datetime.now(timezone.utc) < auth.expires_at:
+                self._active_restore_websockets[lease] = (
+                    websocket,
+                    loop,
+                    task,
+                    auth,
+                    self._arm_websocket_expiry(loop, lease, auth.expires_at),
+                )
+                return
+        self._schedule_websocket_termination(
+            websocket, loop, task, code=1008, reason="Credential expired"
+        )
 
     def _close_websockets_of_ended_credentials(
         self, token_public_ids: Iterable[str] = ()
