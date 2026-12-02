@@ -19,7 +19,10 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
-import { ref } from "vue";
+import { effectScope, ref } from "vue";
+import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useAppEntityActions } from "../../composables/useAppEntityActions.js";
+import { useSearchBarSync } from "../../composables/useSearchBarSync.js";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
   dedupStoreMock: { scan: { status: "idle" } },
@@ -278,6 +281,41 @@ describe("completing the person suggestion search", () => {
     ).toBe(true);
 
     wrapper.unmount();
+  });
+});
+
+// Arming clears the search bar through the app's own clear, wired here as
+// App.vue wires it, and that clear reloads the grid by itself.
+describe("arming the person suggestion search", () => {
+  async function searchesAfterArming(query) {
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const scope = effectScope();
+    const { handleClearSearch } = scope.run(() => {
+      useSearchBarSync();
+      return useAppEntityActions({ gridContainer: ref(null) });
+    });
+    useSearchStore().searchQuery = query;
+    const wrapper = mountGrid({ onClearSearch: handleClearSearch });
+    try {
+      // Past the 1200 ms the grid ignores gridVersion for after mounting.
+      await wait(1300);
+      apiPost.mockClear();
+      wrapper.vm.suggestPicturesForCharacter({ id: 9, name: "Walter" });
+      // Past the grid's 1 s debounce, where a second search would start.
+      await wait(1500);
+      return faceSearchCount();
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+    }
+  }
+
+  it("runs the search once when it clears a text query", async () => {
+    expect(await searchesAfterArming("cat")).toBe(1);
+  });
+
+  it("runs the search once when there is no text query", async () => {
+    expect(await searchesAfterArming("")).toBe(1);
   });
 });
 

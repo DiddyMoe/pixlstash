@@ -10028,15 +10028,19 @@ function suggestSearch({
       character: selectionStore.selectedCharacter,
       set: selectionStore.selectedSet,
     };
+    // Clearing a text query reloads the grid through the view watcher, which
+    // already sees this search armed, so this waits on that load. With no
+    // query the emit bumps gridVersion instead, whose watcher throttles itself
+    // to one refresh per 1200ms; this search is the direct result of a click,
+    // so it loads now and drops the debounced reload the bump queued.
+    const queryReloads = Boolean(searchStore.searchQuery);
     emit("clear-search", "");
-    // With no text query to clear, the clear-search emit bumps gridVersion,
-    // but that watcher throttles itself to one refresh per 1200ms - and this
-    // search is the direct result of a click, so it must not be the one that
-    // gets dropped. Fetching here as well is safe: the two calls share a fetch
-    // key and the second de-dups against the first.
     nextTick(() => {
+      if (!queryReloads) debouncedFetchAllGridImages.cancel();
       void (async () => {
-        const outcome = await fetchAllGridImages({ force: true });
+        const outcome = await fetchAllGridImages(
+          queryReloads ? { join: true } : { force: true },
+        );
         if (
           subject.value?.id === id &&
           outcome?.error?.gridFetchPhase === phase
