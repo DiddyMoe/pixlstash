@@ -27,13 +27,14 @@ from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.server import Server
 from pixlstash.services import move_reconciliation_service
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.path_mapper import PathMapper
+from pixlstash.utils.path_utils import path_is_within
 
 # Same reasoning as tests/test_reference_folder_moves.py: the planner is live
 # for the module server, and each of these would race a scan run by hand.
@@ -408,6 +409,45 @@ def test_rows_under_a_folder_the_scan_never_entered_are_kept(server):
 
     for relative, picture_id in kept.items():
         assert [p.id for p in _managed(server, relative)] == [picture_id], relative
+
+
+def test_only_a_row_stored_outside_the_root_takes_the_containment_check(
+    server, monkeypatch
+):
+    """A row spelled under the root is keyed without a containment call; one
+    whose path leaves the root for a sibling named like it is still left out,
+    so its copy of a renamed picture's pixels does not block the move.
+
+    The call per row held a 276k-picture root pass for over a second.
+    """
+    root = server.vault.image_root
+    original = _make_image(os.path.join(root, "keyed", "k.png"), (41, 42, 43))
+    _run_root_scan(server)
+    (pic,) = _managed(server, "keyed/")
+    beside = f"../{os.path.basename(root)}-beside/b.png"
+    beside_id = _insert_managed(
+        server, beside, pixel_sha=pic.pixel_sha, size_bytes=pic.size_bytes
+    )
+    os.rename(original, os.path.join(root, "keyed", "k2.png"))
+    _settle_root(root)
+    checked = []
+
+    def recording(path, base):
+        if base == root:
+            checked.append(path)
+        return path_is_within(path, base)
+
+    monkeypatch.setattr(reference_folder_scan_task, "path_is_within", recording)
+    try:
+        _run_root_scan(server)
+
+        assert [p.id for p in _managed(server, "keyed/k2.png")] == [pic.id]
+        assert [p.id for p in _managed(server, beside)] == [beside_id]
+        assert [path for path in checked if path.startswith(root + os.sep)] == []
+    finally:
+        server.vault.db.run_task(
+            lambda s: (s.delete(s.get(Picture, beside_id)), s.commit())
+        )
 
 
 def test_a_gif_in_the_root_is_indexed_and_kept(server):

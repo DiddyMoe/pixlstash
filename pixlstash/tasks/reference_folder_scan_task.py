@@ -57,7 +57,11 @@ from pixlstash.services.move_reconciliation_service import record_pending_review
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.links import is_link_or_missing
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
-from pixlstash.utils.path_utils import path_is_within, regular_file_opener
+from pixlstash.utils.path_utils import (
+    path_is_within,
+    plain_spelling,
+    regular_file_opener,
+)
 from pixlstash.utils.quality.tag_exclusion import (
     filter_tag_names,
     is_excluded,
@@ -440,6 +444,16 @@ class ReferenceFolderScanTask(BaseTask):
         # the stored absolute path as-is; for the root the stored path is
         # relative, so it is resolved here and a row whose path escapes the
         # root is left out - not in disk_paths either, so never "removed".
+        # A key spelled under the root needs no containment call. Only for a
+        # root with one separator after its drive: under a bare UNC share or a
+        # `//` POSIX root, path_is_within answers otherwise for such a key.
+        root = os.path.normpath(resolved)
+        below_drive = os.path.splitdrive(plain_spelling(root))[1]
+        root_prefix = (
+            os.path.join(root, "")
+            if below_drive[:1] == os.sep and below_drive[1:2] != os.sep
+            else None
+        )
         existing_by_path: dict[str, Picture] = {}
         for p in existing_pictures:
             if not p.file_path:
@@ -447,7 +461,8 @@ class ReferenceFolderScanTask(BaseTask):
             key = p.file_path
             if self._is_root:
                 key = os.path.normpath(os.path.join(resolved, p.file_path))
-                if not path_is_within(key, resolved):
+                under_root = root_prefix is not None and key.startswith(root_prefix)
+                if not under_root and not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
 
