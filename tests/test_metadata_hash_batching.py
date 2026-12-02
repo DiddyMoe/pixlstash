@@ -739,6 +739,45 @@ def test_assigning_unscanned_pictures_to_a_person_rehashes_them_in_one_flush(
     assert writes == 1
 
 
+def test_a_set_member_write_checks_its_pictures_in_one_read(server, client):
+    """Adding to or replacing a set's members checks every id in one read.
+
+    A ``session.get`` per id is a whole-row SELECT, embeddings included, on the
+    single writer thread inside the open write transaction: seconds of writer
+    hold for a 10,000-picture selection.
+    """
+    picture_ids = _create_pictures(server, 6)
+    gone = _create_pictures(server, 1)[0]
+
+    def _scrap(session):
+        session.get(Picture, gone).deleted = True
+        session.commit()
+
+    server.vault.db.run_task(_scrap)
+    set_id = server.vault.db.run_task(_create_picture_set)
+    url = f"{API}/picture_sets/{set_id}/members"
+    requested = [*picture_ids, gone, 987654]
+
+    def body_and_single_reads(send) -> tuple[dict, int]:
+        with _HashHookStatementCounter(server) as counter:
+            server.vault.db.run_task(lambda session: counter.bind_current_thread())
+            response = send()
+        assert response.status_code == 200, response.text
+        single_reads = sum(
+            sql.endswith("from picture where picture.id = ?")
+            for sql in counter.full_statements
+        )
+        return response.json(), single_reads
+
+    # The scrapped picture and the unknown id are skipped, as before.
+    assert body_and_single_reads(
+        lambda: client.post(url, json={"picture_ids": requested})
+    ) == ({"status": "success", "added": 6}, 0)
+    assert body_and_single_reads(
+        lambda: client.put(url, json={"picture_ids": requested[1:]})
+    ) == ({"status": "success", "members": 5, "removed": 1}, 0)
+
+
 # ---------------------------------------------------------------------------
 # Columns the writer-thread picture SELECTs fetch
 # ---------------------------------------------------------------------------
