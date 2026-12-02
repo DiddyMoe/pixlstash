@@ -34,6 +34,7 @@ from pixlstash.utils.caption_file_utils import (
     detect_folder_suffixes,
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
+    listed_name_keys,
     parse_caption_tags,
     recorded_sidecar,
     resolve_typed_sidecar,
@@ -983,6 +984,7 @@ class ReferenceFolderScanTask(BaseTask):
         # either way (`_build_picture` -> `attach_sidecars`), as the local
         # import does.
         sidecar_candidates = existing_by_path.items() if reconcile_sidecars else ()
+        listings: dict[str, frozenset[str] | None] = {}
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
@@ -993,6 +995,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
+                listings,
                 stored_path=pic.tags_file,
                 stored_mtime=pic.tags_file_mtime,
                 sync=sync_tags,
@@ -1003,6 +1006,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
+                listings,
                 stored_path=pic.description_file,
                 stored_mtime=pic.description_file_mtime,
                 sync=sync_descriptions,
@@ -1185,6 +1189,7 @@ class ReferenceFolderScanTask(BaseTask):
         file_path: str,
         sidecar_type: str,
         suffix: str | None,
+        listings: dict[str, frozenset[str] | None],
         *,
         stored_path: str | None,
         stored_mtime: float | None,
@@ -1213,9 +1218,19 @@ class ReferenceFolderScanTask(BaseTask):
         path_key = "tags_file" if is_tags else "description_file"
         mtime_key = "tags_file_mtime" if is_tags else "description_file_mtime"
 
-        current_path = recorded_sidecar(
-            file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix)
+        current_path = recorded_sidecar(file_path, stored_path)
+        if current_path is None:
+            listed = None
+            if suffix is None:
+                # Either kind syncing seeds both suffixes, so no export follows
+                # a miss here: a caption made after the listing is read next pass.
+                folder = os.path.dirname(file_path)
+                if folder not in listings:
+                    listings[folder] = listed_name_keys(folder)
+                listed = listings[folder]
+            current_path = resolve_typed_sidecar(
+                file_path, sidecar_type, suffix, listed
+            )
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:

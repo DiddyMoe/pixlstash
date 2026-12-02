@@ -17,6 +17,7 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 import os
 import re
 import tempfile
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection
 
@@ -206,8 +207,33 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
     return kind, excerpt
 
 
+def _listing_key(name: str) -> str:
+    # Looser than any filesystem's own rule for one name (case, dotless i,
+    # NFC/NFD): a false match only costs the probe it would have run anyway,
+    # a missed one hides a caption.
+    return unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", name).upper().casefold()
+    )
+
+
+def listed_name_keys(directory: str) -> frozenset[str] | None:
+    """The names in *directory*, as `resolve_typed_sidecar`'s *listed* takes them.
+
+    ``None`` when the directory cannot be listed, so the caller probes instead.
+    """
+    try:
+        names = os.listdir(directory)
+    except OSError as exc:
+        logger.debug("Could not list %s; probing its sidecars: %s", directory, exc)
+        return None
+    return frozenset(_listing_key(name) for name in names)
+
+
 def resolve_typed_sidecar(
-    image_path: str, sidecar_type: str, configured_suffix: str | None
+    image_path: str,
+    sidecar_type: str,
+    configured_suffix: str | None,
+    listed: Collection[str] | None = None,
 ) -> str | None:
     """Return the existing sidecar path of *sidecar_type* for *image_path*.
 
@@ -216,6 +242,9 @@ def resolve_typed_sidecar(
     the first existing file that *classifies* as the requested type is returned
     (so a bare ``.txt`` is only treated as tags when its content looks like
     tags, and as a description otherwise).  Returns ``None`` when nothing exists.
+
+    *listed*, `listed_name_keys` of the image's directory, skips probing a
+    known suffix whose name is not in it.
     """
     if configured_suffix:
         try:
@@ -232,6 +261,10 @@ def resolve_typed_sidecar(
 
     for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ()):  # type: ignore[arg-type]
         candidate = sidecar_path(image_path, suffix)
+        if listed is not None and (
+            _listing_key(os.path.basename(candidate)) not in listed
+        ):
+            continue
         if not os.path.isfile(candidate):
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
