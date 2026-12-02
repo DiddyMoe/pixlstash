@@ -15,10 +15,13 @@ from io import BytesIO
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
+from pixlstash.routes.pictures._serving import BROWSER_ORIENTED_FORMATS
 from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.watermark import apply_watermark
 
@@ -83,16 +86,25 @@ def create_router(server) -> APIRouter:
         file_path, file_stat = sendable
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
+        # The browser turns only a JPEG it is sent as stored, as on the media
+        # route (``routes/pictures/_serving.py``).
+        orientation = int(getattr(pic, "orientation", None) or 1)
+        reencoding = fmt_lower in ("heic", "heif") or apply_wm
+        needs_transpose = orientation != 1 and (
+            reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
+        )
 
         # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
-        # For watermarked images, re-encode in the original format so the URL
-        # extension and Content-Type remain consistent.
-        if fmt_lower in ("heic", "heif") or apply_wm:
+        # For watermarked or turned images, re-encode in the original format so
+        # the URL extension and Content-Type remain consistent.
+        if reencoding or needs_transpose:
             # A watermark can change without the file changing, so only a
             # plain conversion gets a validator.
             headers = {"Cache-Control": "no-cache, must-revalidate"}
             if not apply_wm:
-                headers["ETag"] = f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}"'
+                headers["ETag"] = (
+                    f'W/"{file_stat.st_size}-{int(file_stat.st_mtime)}-{orientation}"'
+                )
                 if request.headers.get("if-none-match") == headers["ETag"]:
                     return Response(status_code=304, headers=headers)
             try:
@@ -100,6 +112,17 @@ def create_router(server) -> APIRouter:
                     open(file_path, "rb", opener=checked_opener(file_stat)) as source,
                     Image.open(source) as pil_img,
                 ):
+                    pil_img.load()
+                    # Turned first, so the watermark lands the right way up.
+                    if needs_transpose:
+                        pil_img = ImageUtils.apply_exif_orientation(pil_img)
+                    # A re-save drops a PNG's text chunks (ComfyUI's workflow
+                    # and prompt), which the file sent as stored carried.
+                    png_text = {
+                        key: value
+                        for key, value in pil_img.info.items()
+                        if isinstance(value, str)
+                    }
                     if apply_wm:
                         wm_bytes = share_service.get_user_watermark_bytes(
                             server.hub_engine, matched_token.user_id
@@ -122,6 +145,11 @@ def create_router(server) -> APIRouter:
                             save_kwargs = {"quality": 92}
                         else:
                             save_kwargs = {}
+                            if out_fmt.upper() == "PNG" and png_text:
+                                png_info = PngInfo()
+                                for text_key, text_value in png_text.items():
+                                    png_info.add_text(text_key, text_value)
+                                save_kwargs["pnginfo"] = png_info
                         out_mime = MEDIA_TYPE_BY_FORMAT.get(
                             fmt_lower, "application/octet-stream"
                         )

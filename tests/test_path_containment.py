@@ -1458,6 +1458,47 @@ def test_a_converted_original_is_answered_304_until_its_rendering_changes(
     assert unchanged.status_code == 304
 
 
+def test_a_share_link_sends_a_picture_stored_on_its_side_upright(server, tmp_path):
+    """A browser turns only a JPEG by its tag, so a share link sends any other
+    picture with a recorded turn already turned, watermarked or not, and a PNG
+    keeps the text it was sent with as stored."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    png = folder / "sideways.png"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    text = PngImagePlugin.PngInfo()
+    text.add_text("workflow", "{}")
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(
+        png, format="PNG", exif=exif, pnginfo=text
+    )
+    pic_id = _add_picture(
+        server, str(png), _add_reference_folder(server, str(folder)), "PNG"
+    )
+
+    def _record_turn(session):
+        session.get(Picture, pic_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_record_turn)
+    owner = _owner(server)
+    anonymous = TestClient(server.api)
+    for watermark in (False, True):
+        share = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=watermark,
+        )
+        sent = anonymous.get(f"http://testserver/share/{share}.png")
+        assert sent.status_code == 200, sent.text
+        image = Image.open(io.BytesIO(sent.content))
+        assert image.size == (8, 16), watermark
+        if not watermark:
+            assert image.info.get("workflow") == "{}"
+
+
 def test_an_unchanged_thumbnail_is_answered_304_once_its_hour_is_up(server, tmp_path):
     """A thumbnail may be reused for an hour and is then revalidated, so a
     matching If-None-Match, from the response that built the bitmap or one
