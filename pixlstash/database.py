@@ -1377,6 +1377,8 @@ class VaultDatabase:
         # start) of the task in hand, and the last discarded session.
         self._current_task = None
         self._last_session_failure = None
+        # See write_generation. Only the writer thread advances it.
+        self._write_generation = 0
         # Fences immediate reads against the live-DB file swap (see
         # exclusive_engine_access / run_immediate_read_task) and against the
         # engine release in close().
@@ -1410,6 +1412,17 @@ class VaultDatabase:
     def tag_exclusion_generation(self) -> int:
         """The counter of the excluded names now in force."""
         return self._tag_exclusion_state[1]
+
+    @property
+    def write_generation(self) -> int:
+        """A counter that advances after every write other connections can see.
+
+        It moves after each writer commit and each control task (the restore
+        file swap). A read that starts after the value was taken sees every
+        write the value covers, so a result read under one value stays right
+        until the value changes.
+        """
+        return self._write_generation
 
     def set_tag_exclusions(self, names, generation: int = 0) -> None:
         """Replace the excluded tag names that new sessions carry.
@@ -1811,6 +1824,8 @@ class VaultDatabase:
                 # connections to the disposed pool, possibly via the
                 # after_flush metadata-hash hook).
                 result, error = self._invoke(task, label)
+                # It may have replaced the database file.
+                self._write_generation += 1
             elif self._engine is None:
                 result, error = (
                     None,
@@ -1850,6 +1865,7 @@ class VaultDatabase:
         try:
             session = Session(self._engine)
             _attach_session_hooks(session)
+            event.listen(session, "after_commit", self._note_commit)
             session.info[TAG_EXCLUSIONS_INFO_KEY] = self.tag_exclusions
             # Part of opening the session: a failing hook discards it and
             # fails this task's future instead of killing the writer thread.
@@ -1876,6 +1892,10 @@ class VaultDatabase:
                 error.add_note(f"Closing the session also failed: {close_error!r}")
             self._discard_session(session, label, "close", close_error)
         return result, error
+
+    def _note_commit(self, _session) -> None:
+        """Advance ``write_generation`` once a writer session's commit is done."""
+        self._write_generation += 1
 
     def _discard_session(self, session, label: str, step: str, exc: BaseException):
         """Log and record a failed session step, then invalidate the session."""

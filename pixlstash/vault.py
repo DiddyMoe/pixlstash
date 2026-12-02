@@ -293,6 +293,9 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        # (key, {count function: result}) of the last progress snapshot; see
+        # _build_worker_progress_snapshot.
+        self._progress_counts = (None, {})
         self._keep_models_in_memory = True
         self._max_vram_gb = None
         self._wd14_tagger_enabled = False
@@ -2579,65 +2582,66 @@ class Vault:
 
     def _build_worker_progress_snapshot(self) -> dict:
         progress = {}
-        # Counted once per snapshot. It used to be re-counted for every worker
-        # type (39 full counts per poll), although only the picture-scoped
-        # branches below read it.
-        library_total = int(
-            self.db.run_immediate_read_task(self._count_total_pictures) or 0
-        )
         # Held pictures are left out of every count whose finder leaves them
         # out, or the row stays short of done for as long as the hold lasts.
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
+        # The counts read the vault database, the held pictures and the tag
+        # exclusions and nothing else, so they are reused until one of those
+        # changes. The key is taken before any count runs: a write that lands
+        # while they run leaves it stale, and the next poll counts again.
+        key = (
+            self.db.write_generation,
+            frozenset(suppressed_ids),
+            self.db.tag_exclusions,
+        )
+        cached_key, counts = self._progress_counts
+        if cached_key != key:
+            counts = {}
+            self._progress_counts = (key, counts)
+
+        def count(count_fn, *args):
+            if count_fn not in counts:
+                counts[count_fn] = self.db.run_immediate_read_task(count_fn, *args)
+            return counts[count_fn]
+
+        # Counted once per snapshot. It used to be re-counted for every worker
+        # type (39 full counts per poll), although only the picture-scoped
+        # branches below read it.
+        library_total = int(count(self._count_total_pictures) or 0)
         for worker_type in TaskType.all():
             # When set by a branch below, this overrides the finder-based
             # activity check (used by user-triggered tasks that have no finder).
             worker_active_override = None
             total = library_total
             if worker_type == TaskType.DESCRIPTION:
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_descriptions)
-                    or 0
-                )
+                missing = int(count(self._count_missing_descriptions) or 0)
                 label = "descriptions_generated"
             elif worker_type == TaskType.TAGGER:
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tags) or 0
-                )
+                missing = int(count(self._count_missing_tags) or 0)
                 label = "pictures_tagged"
             elif worker_type == TaskType.TAG_PREDICTION_BACKFILL:
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_tag_predictions, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_tag_predictions, suppressed_ids) or 0
                 )
                 label = "tag_prediction_backfill"
             elif worker_type == TaskType.QUALITY:
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_quality) or 0
-                )
+                missing = int(count(self._count_missing_quality) or 0)
                 label = "quality_scored"
             elif worker_type == TaskType.FACE_EXTRACTION:
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_feature_extractions, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_feature_extractions, suppressed_ids) or 0
                 )
                 label = "faces_extracted"
             elif worker_type == TaskType.TEXT_EMBEDDING:
-                described = int(
-                    self.db.run_immediate_read_task(self._count_total_described) or 0
-                )
+                described = int(count(self._count_total_described) or 0)
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_text_embeddings, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_text_embeddings, suppressed_ids) or 0
                 )
                 total = max(described, 0)
                 label = "text_embeddings"
             elif worker_type == TaskType.IMAGE_EMBEDDING:
+                # Not reused: what it counts follows the aesthetic scorer's
+                # retry hold, which lifts without a write.
                 missing = int(
                     self.db.run_immediate_read_task(
                         self._count_missing_image_embeddings
@@ -2647,23 +2651,12 @@ class Vault:
                 label = "image_embeddings"
             elif worker_type == TaskType.LIKENESS_PARAMETERS:
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_pending_likeness_parameters, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_pending_likeness_parameters, suppressed_ids) or 0
                 )
                 label = "likeness_parameters"
             elif worker_type == TaskType.LIKENESS:
-                total = int(
-                    self.db.run_immediate_read_task(
-                        self._count_total_likeness_candidates
-                    )
-                    or 0
-                )
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_pending_likeness_queue)
-                    or 0
-                )
+                total = int(count(self._count_total_likeness_candidates) or 0)
+                missing = int(count(self._count_pending_likeness_queue) or 0)
                 label = "likeness_pairs"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
@@ -2736,10 +2729,7 @@ class Vault:
                     worker_active_override = False
             elif worker_type == TaskType.COMFYUI_EXTRACTION:
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_comfyui_extraction, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_comfyui_extraction, suppressed_ids) or 0
                 )
                 label = "comfyui_extraction"
             elif worker_type == TaskType.MISSING_FILE_PURGE:
@@ -2753,28 +2743,18 @@ class Vault:
                 # has archives to rewrite: the same misleading shape the dedup
                 # scan avoids below, but worse here because the user is waiting
                 # for it to end.
-                total = int(
-                    self.db.run_immediate_read_task(self._count_total_snapshots) or 0
-                )
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_unscrubbed_snapshots)
-                    or 0
-                )
+                total = int(count(self._count_total_snapshots) or 0)
+                missing = int(count(self._count_unscrubbed_snapshots) or 0)
                 label = "snapshot_identity_scrub"
             elif worker_type == TaskType.TEXT_SCORE:
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_text_score, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_text_score, suppressed_ids) or 0
                 )
                 label = "text_score"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
-                total, missing = self.db.run_immediate_read_task(
-                    OcrTask.count_progress, suppressed_ids
-                ) or (0, 0)
+                total, missing = count(OcrTask.count_progress, suppressed_ids) or (0, 0)
                 label = "text_read"
             elif worker_type == TaskType.DETECTION:
                 # User-triggered (no finder): surface live progress straight from
@@ -2856,10 +2836,7 @@ class Vault:
                 # working through them 128 at a time; every batch made the
                 # row pop back in, apparently finished.
                 missing = int(
-                    self.db.run_immediate_read_task(
-                        self._count_missing_orientations, suppressed_ids
-                    )
-                    or 0
+                    count(self._count_missing_orientations, suppressed_ids) or 0
                 )
                 label = "orientations_read"
             elif worker_type == TaskType.SMART_SCORE:
@@ -2867,7 +2844,7 @@ class Vault:
                 # `planner_managed` below it read "N / N" from the first second
                 # of a full re-score to the last, so the row said the library
                 # was done while every picture in it was being scored again.
-                total, missing = self.db.run_immediate_read_task(
+                total, missing = count(
                     SmartScoreTask.count_progress, suppressed_ids
                 ) or (0, 0)
                 label = "smart_scored"
@@ -2875,9 +2852,7 @@ class Vault:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
                 # import does the same. The Tasks tab and Appearance read it.
-                missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_thumbnails) or 0
-                )
+                missing = int(count(self._count_missing_thumbnails) or 0)
                 label = "thumbnails_generated"
             else:
                 # A worker with no count of its own reports none. Borrowing the

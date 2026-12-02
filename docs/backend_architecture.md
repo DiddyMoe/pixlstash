@@ -1488,7 +1488,7 @@ Most finders still fetch the full ORM row; only `MissingThumbnailFinder` and `Mi
 
 **Content edits use `invalidate_on_anomaly_change`.** It snapshots the anomaly inputs of the pictures a block touches and clears only those whose inputs moved. The dedup metadata union (auto-stack) wraps its tag copy in it, so a member that receives an anomaly tag from the group is re-scored.
 
-**The Tasks panel counts what the scorer can work on.** `_build_worker_progress_snapshot` reads `SmartScoreTask.count_progress`: embedded, non-deleted pictures, and how many of them are unscored, in one query. A planner-managed worker with no count of its own reports `0 / 0` rather than borrowing the library total. Borrowing it is how the Smart score row read "N / N", finished, through a whole re-score. The library total is counted once per snapshot, not once per task type.
+**The Tasks panel counts what the scorer can work on.** `_build_worker_progress_snapshot` reads `SmartScoreTask.count_progress`: embedded, non-deleted pictures, and how many of them are unscored, in one query. A planner-managed worker with no count of its own reports `0 / 0` rather than borrowing the library total. Borrowing it is how the Smart score row read "N / N", finished, through a whole re-score. The library total is counted once per snapshot, not once per task type. The snapshot keeps its counts and reuses them while `VaultDatabase.write_generation` (advanced after each writer commit and each control task), the held set and the tag exclusions are unchanged, so an idle server's poll runs no library-wide query. The image-embedding count runs on every poll: what it counts follows the aesthetic scorer's retry hold, which lifts without a write.
 
 ### VRAM arbitration
 

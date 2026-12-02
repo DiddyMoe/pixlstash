@@ -352,6 +352,47 @@ def test_a_worker_with_no_count_of_its_own_reports_none(monkeypatch):
         gc.collect()
 
 
+def test_a_poll_recounts_the_library_only_after_a_write(monkeypatch):
+    """A poll with nothing committed since the last one runs no library count.
+
+    Each count is a library-wide query, seconds of SQL per poll on a large
+    library, and an idle server was paying it on every poll of every open tab.
+    """
+    temp_dir, _client, server = _setup()
+    try:
+        vault = server.vault
+        # Nothing else may commit between the polls.
+        vault._work_planner.stop()
+        counted = []
+        read = vault.db.run_immediate_read_task
+
+        def _recording_read(fn, *args, **kwargs):
+            name = getattr(fn, "__name__", "")
+            if name.startswith("_count_") or name == "count_progress":
+                counted.append(name)
+            return read(fn, *args, **kwargs)
+
+        monkeypatch.setattr(vault.db, "run_immediate_read_task", _recording_read)
+
+        before = vault.get_worker_progress()[TaskType.QUALITY.value]["total"]
+        counted.clear()
+        vault.get_worker_progress()
+        # The image-embedding count also follows a retry hold, not only writes.
+        assert counted == ["_count_missing_image_embeddings"]
+
+        def _insert(session: Session):
+            session.add(Picture(file_path="/tmp/poll-write.png"))
+            session.commit()
+
+        vault.db.run_task(_insert)
+        after = vault.get_worker_progress()[TaskType.QUALITY.value]["total"]
+        assert after == before + 1
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_version_endpoint_returns_200():
     temp_dir, client, server = _setup()
     try:
