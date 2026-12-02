@@ -661,7 +661,20 @@ describe("the view-changed pill while the tagger runs", () => {
       wsStore[clear]();
       wsStore[add]([1]);
       expect(wsStore[list]).toEqual([1]);
+      wsStore[clear]();
     }
+  });
+
+  // The tag-filter path above and the grid's sort-affecting update both raise
+  // the view-changed pill, and either can name pictures an import just queued.
+  it("does not offer a picture the new-pictures pill holds", () => {
+    const { wsStore } = mountApi();
+    wsStore.addPendingExternalImportIds([5, 6]);
+
+    wsStore.addSortChangedExternalIds([5, 7]);
+
+    expect(wsStore.sortChangedExternalIds).toEqual([7]);
+    expect(wsStore.sortChangedExternalCount).toBe(1);
   });
 });
 

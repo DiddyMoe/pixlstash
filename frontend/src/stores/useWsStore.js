@@ -96,10 +96,10 @@ export const useWsStore = defineStore("ws", () => {
     () => sortChangedExternalIds.value.length,
   );
 
-  function addIds(list, seen, ids) {
+  function addIds(list, seen, ids, skip) {
     if (!Array.isArray(ids) || !ids.length) return;
     for (const id of ids) {
-      if (id != null && !seen.has(id)) {
+      if (id != null && !seen.has(id) && !skip?.has(id)) {
         seen.add(id);
         list.value.push(id);
       }
@@ -116,8 +116,15 @@ export const useWsStore = defineStore("ws", () => {
     pendingExternalImportIds.value = [];
   }
 
+  // A picture the "new pictures" pill holds is placed by that pill's click,
+  // so this pill does not offer it too, whichever path raises it.
   function addSortChangedExternalIds(ids) {
-    addIds(sortChangedExternalIds, sortChangedExternalSeen, ids);
+    addIds(
+      sortChangedExternalIds,
+      sortChangedExternalSeen,
+      ids,
+      pendingExternalImportSeen,
+    );
   }
 
   function clearSortChangedExternalIds() {
