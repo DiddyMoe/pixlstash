@@ -430,12 +430,16 @@ def read_listing(
         return kept
     problems = []
     index = listed = None
+    # Both at once: an address that drops packets then costs one TIMEOUT_S.
+    with ThreadPoolExecutor(2) as lists:
+        index_read = lists.submit(_get_json, f"{base_url}/templates/index.json")
+        listed_read = lists.submit(_get_json, f"{base_url}/api/workflow_templates")
     try:
-        index = _get_json(f"{base_url}/templates/index.json")
+        index = index_read.result()
     except (requests.RequestException, ValueError) as exc:
         problems.append(f"templates/index.json: {exc}")
     try:
-        listed = _get_json(f"{base_url}/api/workflow_templates")
+        listed = listed_read.result()
     except (requests.RequestException, ValueError) as exc:
         problems.append(f"api/workflow_templates: {exc}")
     if index is None and listed is None:

@@ -29690,6 +29690,33 @@ def test_a_listed_name_of_dots_stays_one_segment_of_the_template_path():
     )
 
 
+def test_a_comfyui_that_hangs_is_waited_out_once_for_both_template_lists(
+    monkeypatch,
+):
+    """Each list read here stalls until the other has been asked for, as two
+    reads of an address that drops packets stall together. Read one after the
+    other, the first waits out its whole timeout alone."""
+    started = {
+        "templates/index.json": threading.Event(),
+        "api/workflow_templates": threading.Event(),
+    }
+
+    def get_json(url):
+        (mine,) = [path for path in started if url.endswith(path)]
+        started[mine].set()
+        (other,) = [event for path, event in started.items() if path != mine]
+        if not other.wait(timeout=5):
+            raise requests.ConnectTimeout("waited alone")
+        raise requests.ConnectTimeout("waited together")
+
+    monkeypatch.setattr(comfyui_templates, "_get_json", get_json)
+    with pytest.raises(comfyui_templates.TemplatesUnavailable) as raised:
+        comfyui_templates.read_listing("http://comfyui.test:8188", refresh=True)
+    assert str(raised.value) == (
+        "templates/index.json: waited together; api/workflow_templates: waited together"
+    )
+
+
 def test_a_template_that_converts_is_an_ordinary_workflow(
     workflow_env, comfyui_templates_served
 ):
