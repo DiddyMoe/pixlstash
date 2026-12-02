@@ -136,9 +136,14 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     predictionLoading.value = true;
     let failed = false;
     try {
+      // The tagger's thresholds are the vault's, the same on every picture,
+      // so only the first read asks for them.
       const results = await Promise.all(
-        ids.map((id) =>
-          listTagPredictions(id, one ? {} : { status: "REJECTED" })
+        ids.map((id, i) =>
+          listTagPredictions(
+            id,
+            one ? {} : { status: "REJECTED", includeMeta: i === 0 },
+          )
             .then((payload) => {
               const rows = Array.isArray(payload)
                 ? payload
@@ -163,7 +168,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
                 );
               }
               const threshold = Number(payload?.meta?.acceptance_threshold);
-              if (mine === predictionRead) {
+              if (mine === predictionRead && payload?.meta) {
                 if (
                   Number.isFinite(threshold) &&
                   threshold > 0 &&

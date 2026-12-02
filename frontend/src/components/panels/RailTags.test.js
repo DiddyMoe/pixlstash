@@ -244,6 +244,15 @@ describe("several pictures' tags", () => {
       pictureIds: [1, 2, 3],
     });
   });
+
+  it("ask for the tagger's thresholds on the first picture's read only", async () => {
+    await mountTags([1, 2, 3]);
+    expect(listTagPredictions.mock.calls).toEqual([
+      [1, { status: "REJECTED", includeMeta: true }],
+      [2, { status: "REJECTED", includeMeta: false }],
+      [3, { status: "REJECTED", includeMeta: false }],
+    ]);
+  });
 });
 
 describe("one picture's tags", () => {
