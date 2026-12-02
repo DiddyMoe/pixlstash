@@ -1,4 +1,5 @@
 import gc
+import io
 import time
 from fastapi.testclient import TestClient
 
@@ -8,6 +9,7 @@ import os
 import json
 import psutil
 import tracemalloc
+from PIL import Image
 
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, PictureStack
 from pixlstash.event_types import EventType
@@ -860,6 +862,62 @@ def test_member_routes_refuse_bad_ids_and_empty_replace():
         assert resp.status_code == 200
         assert resp.json() == {"status": "success", "members": 0, "removed": 1}
         assert member_ids() == set()
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
+    """The cover fan shows a photo stored on its side (EXIF 6) turned upright."""
+    temp_dir, client, server = setup_server_with_temp_db(
+        disable_background_workers=True
+    )
+    try:
+        # Shown upright: red above blue. Stored a quarter turn round, the red
+        # is on the left.
+        shown = Image.new("RGB", (80, 120), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 80, 60))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        shown.transpose(Image.Transpose.ROTATE_90).save(
+            os.path.join(server.vault.image_root, "side.png"), exif=exif
+        )
+
+        def _add(session):
+            picture = Picture(
+                file_path="side.png", format="png", width=80, height=120, orientation=6
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+        set_id = client.post("/picture_sets", json={"name": "Sideways"}).json()[
+            "picture_set"
+        ]["id"]
+        added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+        assert added.status_code == 200, added.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        cover = Image.open(io.BytesIO(resp.content)).convert("RGB")
+
+        def mean_row(matches):
+            rows = [
+                y
+                for y in range(cover.height)
+                for x in range(cover.width)
+                if matches(cover.getpixel((x, y)))
+            ]
+            assert rows
+            return sum(rows) / len(rows)
+
+        red = mean_row(lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60)
+        blue = mean_row(lambda p: p[2] > 200 and p[0] < 60 and p[1] < 60)
+        # Upright, the halves sit about 90 px apart; sideways, the card's tilt
+        # alone puts about 20 px between them.
+        assert blue - red > 50, (red, blue)
     finally:
         server.close()
         temp_dir.cleanup()

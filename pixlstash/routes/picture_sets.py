@@ -1102,7 +1102,7 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: SqliteInt, request: Request):
-        thumbnail_cache_version = 17
+        thumbnail_cache_version = 18
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         # A scoped token sees only its own members, so its fan differs from
@@ -1241,7 +1241,7 @@ def create_router(server) -> APIRouter:
                     open(resolved_path, "rb", opener=regular_file_opener) as handle,
                     Image.open(handle) as opened,
                 ):
-                    img = opened.convert("RGB")
+                    img = ImageUtils.apply_exif_orientation(opened).convert("RGB")
             except Exception:
                 img = None
             cards.append(build_card(img))
