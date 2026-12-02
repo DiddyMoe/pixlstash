@@ -1012,6 +1012,24 @@ def _cached_render(client, server, picture_id):
     return stored, render
 
 
+def test_a_cached_render_repeats_its_validator_on_a_304(client, server):
+    """A 304 carries the ETag and Cache-Control its 200 sends (RFC 9110
+    §15.4.5), so the next revalidation still has a validator to send."""
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    _cached_render(client, server, picture_id)
+    first = client.get(f"{API}/pictures/{picture_id}.png")
+    assert first.status_code == 200, first.text
+    etag = first.headers["etag"]
+
+    second = client.get(
+        f"{API}/pictures/{picture_id}.png", headers={"If-None-Match": etag}
+    )
+
+    assert second.status_code == 304
+    assert second.headers.get("etag") == etag
+    assert second.headers.get("cache-control") == first.headers["cache-control"]
+
+
 def test_delete_forever_removes_the_pictures_cached_renders(client, server):
     """Delete forever takes the picture's renders with it, and only its own.
 

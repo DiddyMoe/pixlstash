@@ -176,7 +176,13 @@ def register_routes(router, server):
                         # carries the same stamped time.
                         etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}{suffix}"'
                         if request.headers.get("if-none-match") == etag:
-                            return Response(status_code=304)
+                            return Response(
+                                status_code=304,
+                                headers={
+                                    "ETag": etag,
+                                    "Cache-Control": "no-cache, must-revalidate",
+                                },
+                            )
                         resp = FileResponse(wm_cache_path, media_type=media_type)
                         resp.headers["ETag"] = etag
                         # Revalidate like every other branch of this route. The
