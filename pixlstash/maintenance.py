@@ -166,9 +166,14 @@ class MaintenanceMixin:
             thumbnails_removed += ImageUtils.remove_thumbnail(
                 self.vault.image_root, rel_path
             )
+        renders_removed = ImageUtils.remove_derived_renders(
+            self.vault.image_root, deleted_paths
+        )
 
         logger.info(
-            "Startup missing-file cleanup completed: %s records removed, %s orphan thumbnails removed.",
+            "Startup missing-file cleanup completed: %s records removed, %s orphan "
+            "thumbnails and %s cached renders removed.",
             len(deleted_paths),
             thumbnails_removed,
+            renders_removed,
         )

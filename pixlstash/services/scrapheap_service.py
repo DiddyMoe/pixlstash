@@ -1641,6 +1641,7 @@ def remove_picture_files(
                 was_reference_protected,
             )
         ImageUtils.remove_thumbnail(image_root, rel_path)
+    ImageUtils.remove_derived_renders(image_root, [target[1] for target in targets])
     return unconfirmed
 
 

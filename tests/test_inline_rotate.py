@@ -1000,6 +1000,67 @@ def test_a_render_write_that_fails_partway_is_not_served_later(
     )
 
 
+def _cached_render(client, server, picture_id):
+    """Rotate *picture_id* and view it, so the media route caches its render."""
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    assert client.get(f"{API}/pictures/{picture_id}.png").status_code == 200
+    stored = _picture_row(server, picture_id)["file_path"]
+    render = ImageUtils.derived_render_path(
+        server.vault.image_root, stored, "_oriented"
+    )
+    assert os.path.isfile(render), "the render was not cached"
+    return stored, render
+
+
+def test_delete_forever_removes_the_pictures_cached_renders(client, server):
+    """Delete forever takes the picture's renders with it, and only its own.
+
+    The watermarked render is named for the watermark's digest, so one drawn
+    with an earlier watermark is written here by hand.
+    """
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    stored, oriented = _cached_render(client, server, picture_id)
+    watermarked = ImageUtils.derived_render_path(
+        server.vault.image_root, stored, "_watermarked-0123456789abcdef"
+    )
+    with open(watermarked, "wb") as handle:
+        handle.write(b"an earlier watermark's render")
+    other_id = _upload(client, fmt="PNG", size=(64, 48))
+    _, other_render = _cached_render(client, server, other_id)
+
+    assert client.delete(f"{API}/pictures/{picture_id}").status_code == 200
+    preview = client.post(
+        f"{API}/pictures/scrapheap/delete-preview", json={"ids": [picture_id]}
+    )
+    assert preview.status_code == 200, preview.text
+    resp = client.request(
+        "DELETE",
+        f"{API}/pictures/scrapheap",
+        json={
+            "include_protected": False,
+            "picture_ids": [picture_id],
+            "confirm_token": preview.json()["confirm_token"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    left = [path for path in (oriented, watermarked) if os.path.exists(path)]
+    assert not left, f"Delete forever left the picture's renders behind: {left}"
+    assert os.path.isfile(other_render), "another picture's render was removed"
+
+
+def test_startup_cleanup_removes_a_missing_pictures_cached_render(client, server):
+    """The missing-file cleanup drops the row, so nothing else would ever
+    remove the render it leaves in the thumbnail folder."""
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    _, render = _cached_render(client, server, picture_id)
+    os.remove(_file_path(server, picture_id))
+
+    server._cleanup_missing_pictures()
+
+    assert not os.path.exists(render), "the startup cleanup left the render behind"
+
+
 def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
     """The control, and the reason `BROWSER_ORIENTED_FORMATS` is not just empty.
 

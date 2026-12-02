@@ -17,7 +17,7 @@ from fractions import Fraction
 import json
 
 from io import BytesIO
-from typing import BinaryIO, Callable, Optional
+from typing import BinaryIO, Callable, Iterable, Optional
 
 import numpy as np
 from PIL import ExifTags, Image, TiffImagePlugin
@@ -44,6 +44,11 @@ THUMBNAIL_EXTENSION = ".webp"
 THUMBNAIL_DIR_NAME = ".pixlstash-thumbnails"
 #: The folder reference-folder thumbnails lived in before THUMBNAIL_DIR_NAME.
 _LEGACY_REF_THUMB_DIR = ".ref_thumbs"
+#: A name ImageUtils.derived_render_path gives: the path-keyed stem, the
+#: render's suffix, the picture's extension.
+_DERIVED_RENDER_NAME = re.compile(
+    r"(?P<key>.+_[0-9a-f]{16})(?:_oriented|_watermarked-[0-9a-f]{16})(?P<ext>\.[^.]*)?"
+)
 THUMBNAIL_QUALITY = 80
 THUMBNAIL_WEBP_METHOD = 2
 # A thumbnail is ONE aspect-ratio-preserving bitmap of the whole frame. It is
@@ -395,6 +400,56 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
+        return removed
+
+    @staticmethod
+    def remove_derived_renders(image_root: str, file_paths: Iterable[str]) -> int:
+        """Delete every render :meth:`derived_render_path` cached for *file_paths*.
+
+        One listing of the thumbnail folder serves the whole batch: a
+        watermarked render is named for the watermark it was drawn with, which
+        may since have been replaced, so its name cannot be computed. Failures
+        are logged, not raised, as in :meth:`remove_thumbnail`.
+
+        Args:
+            image_root: The library root.
+            file_paths: Stored paths of the pictures whose renders go.
+
+        Returns:
+            How many files were removed.
+        """
+        wanted = {
+            (ImageUtils._path_keyed_stem(path), os.path.splitext(path)[1])
+            for path in file_paths
+            if path
+        }
+        if not wanted:
+            return 0
+        folder = os.path.join(image_root, THUMBNAIL_DIR_NAME)
+        try:
+            with os.scandir(folder) as listing:
+                names = [entry.name for entry in listing]
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            logger.warning(
+                "Could not list %s to remove the renders of %s deleted "
+                "picture(s); they stay on disk: %s",
+                folder,
+                len(wanted),
+                exc,
+            )
+            return 0
+        removed = 0
+        for name in names:
+            match = _DERIVED_RENDER_NAME.fullmatch(name)
+            if not match or (match["key"], match["ext"] or "") not in wanted:
+                continue
+            try:
+                os.remove(os.path.join(folder, name))
+                removed += 1
+            except OSError as exc:
+                logger.warning("Failed to delete cached render %s: %s", name, exc)
         return removed
 
     @staticmethod
