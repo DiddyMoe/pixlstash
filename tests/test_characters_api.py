@@ -4,6 +4,7 @@ import asyncio
 import gc
 import glob
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
@@ -24,13 +26,13 @@ from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
 
-def _setup():
+def _setup(workers=True):
     temp_dir = tempfile.TemporaryDirectory()
     image_root = os.path.join(temp_dir.name, "images")
     os.makedirs(image_root, exist_ok=True)
     server_config_path = os.path.join(temp_dir.name, "server-config.json")
     with open(server_config_path, "w") as f:
-        f.write(json.dumps({"port": 8000}))
+        f.write(json.dumps({"port": 8000, "disable_background_workers": not workers}))
     server = Server(server_config_path)
     client = TestClient(server.api)
     resp = client.post(
@@ -590,6 +592,56 @@ def test_thumbnail_crop_undoes_the_stored_face_box_padding():
 
     # Degenerate box: nothing to crop.
     assert _face_thumbnail_crop_box([10, 10, 10, 40], 100, 100) is None
+
+
+def test_thumbnail_of_a_photo_stored_on_its_side_crops_it_as_shown():
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    (EXIF 6) is turned upright before its face is cut out."""
+    # No background workers: the picture and its face are written directly,
+    # and nothing needs a detector.
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        # Shown upright: blue with a red top-left quarter. Stored turned a
+        # quarter, that corner is blue.
+        shown = Image.new("RGB", (80, 80), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 40, 40))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        shown.transpose(Image.Transpose.ROTATE_90).save(
+            os.path.join(server.vault.image_root, "side.png"), exif=exif
+        )
+        char_id = client.post("/characters", json={"name": "Sideways"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="side.png", format="png", width=80, height=80, orientation=6
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        thumbnail = Image.open(io.BytesIO(resp.content)).convert("RGB")
+        r, g, b = thumbnail.getpixel((128, 128))
+        assert r > 200 and b < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():

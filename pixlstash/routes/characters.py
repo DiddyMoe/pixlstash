@@ -1501,9 +1501,10 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 10: the crop is tightened to the detector's face box. (9 made it
-            # WebP; 8 added ``pinned_picture_id``.)
-            thumbnail_cache_version = 10
+            # 11: a photo stored on its side is turned upright before the
+            # crop. (10 tightened the crop to the detector's face box; 9 made
+            # it WebP; 8 added ``pinned_picture_id``.)
+            thumbnail_cache_version = 11
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A scoped token crops only a picture it may open, so its crop can
@@ -1714,9 +1715,12 @@ def create_router(server) -> APIRouter:
                     else:
                         raw = Image.open(handle)
                         raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                        image = raw.convert(
-                            "RGB"
-                        ).copy()  # detach from any HEIF CtxImage context
+                        # Face boxes are on the picture as shown.
+                        image = (
+                            ImageUtils.apply_exif_orientation(raw)
+                            .convert("RGB")
+                            .copy()  # detach from any HEIF CtxImage context
+                        )
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
