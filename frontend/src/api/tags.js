@@ -62,6 +62,49 @@ export async function removePictureTag(
 }
 
 /**
+ * Add tags to many pictures in one request and one undo step.
+ *
+ * At most 1,000 ids per request. A picture a locked set freezes is skipped
+ * and named in `skipped_locked`; a tag removed from tagging is added to none
+ * and named in `excluded`.
+ *
+ * @param {Array<number>} pictureIds
+ * @param {Array<string>} tags
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id shared across chunks.
+ * @returns {Promise<Object>} `{ picture_ids, skipped_locked, excluded }`.
+ */
+export async function addTagsToPictures(pictureIds, tags, { batchId } = {}) {
+  return unwrap(apiClient.post(`/pictures/tags/add`, {
+    picture_ids: pictureIds,
+    tags,
+  }, operationBatchHeaders(batchId)));
+}
+
+/**
+ * Remove tags, by name, from many pictures in one request and one undo step.
+ *
+ * At most 1,000 ids per request. A picture a locked set freezes is skipped
+ * and named in `skipped_locked`.
+ *
+ * @param {Array<number>} pictureIds
+ * @param {Array<string>} tags
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id shared across chunks.
+ * @returns {Promise<Object>} `{ picture_ids, skipped_locked, excluded }`.
+ */
+export async function removeTagsFromPictures(
+  pictureIds,
+  tags,
+  { batchId } = {},
+) {
+  return unwrap(apiClient.post(`/pictures/tags/remove`, {
+    picture_ids: pictureIds,
+    tags,
+  }, operationBatchHeaders(batchId)));
+}
+
+/**
  * Read the tags of many pictures in one request.
  * @param {Array<number|string>} pictureIds
  * @returns {Promise<Array<Object>>} one row per picture (the response body).

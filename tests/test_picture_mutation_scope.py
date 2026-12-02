@@ -523,6 +523,157 @@ def test_bulk_delete_rejects_oversized_payload(env, monkeypatch):
     assert r.status_code == 422, r.text
 
 
+def _tag_names(client, picture_id) -> list[str]:
+    r = client.get(f"{API}/pictures/{picture_id}/tags")
+    assert r.status_code == 200, r.text
+    return [t["tag"] for t in r.json()["tags"]]
+
+
+def test_bulk_tag_share_token_refuses_the_whole_chunk(env, scoped):
+    """A share token whose set holds A cannot tag or untag [A, B]: the request is
+    refused whole and neither picture changes. The owner's identical call is the
+    positive control, for both routes."""
+    server, client, picture_ids, _ = env
+    anon, _ = scoped
+    a, b = picture_ids[0], picture_ids[1]
+    for verb in ("add", "remove"):
+        assert_real_route(server.api, "POST", f"{API}/pictures/tags/{verb}")
+
+    r = client.post(f"{API}/picture_sets", json={"name": "BulkTagShare"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(f"{API}/picture_sets/{set_id}/members/{a}")
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"{API}/users/me/token",
+        json={
+            "description": "bulk tag share",
+            "scope": "READ",
+            "resource_type": "picture_set",
+            "resource_id": set_id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    tok = r.json()["token"]
+    probe = anon.get(f"{API}/pictures", headers=_bearer(tok))
+    assert [p["id"] for p in probe.json()] == [a], probe.text
+
+    body = {"picture_ids": [a, b], "tags": ["bulk-share"]}
+    r = anon.post(f"{API}/pictures/tags/add", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    assert "bulk-share" not in _tag_names(client, a) + _tag_names(client, b)
+
+    r = client.post(f"{API}/pictures/tags/add", json=body)
+    assert r.status_code == 200, r.text
+    assert "bulk-share" in _tag_names(client, a)
+    assert "bulk-share" in _tag_names(client, b)
+
+    r = anon.post(f"{API}/pictures/tags/remove", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    assert "bulk-share" in _tag_names(client, a)
+    assert "bulk-share" in _tag_names(client, b)
+
+    r = client.post(f"{API}/pictures/tags/remove", json=body)
+    assert r.status_code == 200, r.text
+    assert "bulk-share" not in _tag_names(client, a) + _tag_names(client, b)
+
+
+def test_bulk_tag_is_idempotent_and_one_undo_reverses_the_chunk(env):
+    server, client, picture_ids, _ = env
+    a, b = picture_ids[0], picture_ids[1]
+    body = {"picture_ids": [a, b], "tags": ["bulk-a", "bulk-b"]}
+    for _ in range(2):
+        r = client.post(f"{API}/pictures/tags/add", json=body)
+        assert r.status_code == 200, r.text
+    for pid in (a, b):
+        names = _tag_names(client, pid)
+        assert names.count("bulk-a") == 1 and names.count("bulk-b") == 1, names
+
+    r = client.post(
+        f"{API}/pictures/tags/remove",
+        json={"picture_ids": [a, b], "tags": ["never-there"]},
+    )
+    assert r.status_code == 200, r.text
+
+    r = client.post(f"{API}/operations/undo", json={})
+    assert r.status_code == 200, r.text
+    for pid in (a, b):
+        assert not {"bulk-a", "bulk-b"} & set(_tag_names(client, pid))
+
+
+def test_bulk_tag_skips_locked_pictures_like_the_single_route(env):
+    """p1 is frozen through its stack sibling p0, a member of a locked set."""
+    server, client, picture_ids, _ = env
+    p0, p1, p2 = picture_ids[:3]
+    # Sets are stack-atomic and a locked set refuses to grow, so stack first.
+    r = client.post(f"{API}/stacks", json={"picture_ids": [p0, p1]})
+    assert r.status_code == 200, r.text
+    for pid in (p1, p2):
+        r = client.post(f"{API}/pictures/{pid}/tags", json={"tag": "keep"})
+        assert r.status_code == 200, r.text
+    r = client.post(f"{API}/picture_sets", json={"name": "BulkTagFreeze"})
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(f"{API}/picture_sets/{set_id}/members/{p0}")
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{API}/picture_sets/{set_id}", json={"locked": True})
+    assert r.status_code == 200, r.text
+
+    r = client.post(f"{API}/pictures/{p1}/tags", json={"tag": "fresh"})
+    assert r.status_code == 423, r.text
+    r = client.post(
+        f"{API}/pictures/tags/add", json={"picture_ids": [p1, p2], "tags": ["fresh"]}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped_locked"] == [p1], r.text
+    assert "fresh" in _tag_names(client, p2)
+    assert "fresh" not in _tag_names(client, p1)
+
+    r = client.post(
+        f"{API}/pictures/tags/remove", json={"picture_ids": [p1, p2], "tags": ["keep"]}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped_locked"] == [p1], r.text
+    assert "keep" not in _tag_names(client, p2)
+    assert "keep" in _tag_names(client, p1)
+
+
+def test_bulk_tag_add_drops_a_tag_removed_from_tagging(env):
+    server, client, picture_ids, _ = env
+    a = picture_ids[0]
+    server.vault.db.set_tag_exclusions(frozenset({"banned"}))
+    try:
+        r = client.post(
+            f"{API}/pictures/tags/add",
+            json={"picture_ids": [a], "tags": ["bulk-ok", " Banned "]},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["excluded"] == ["banned"], r.text
+        names = _tag_names(client, a)
+        assert "bulk-ok" in names and " Banned " not in names, names
+    finally:
+        server.vault.db.set_tag_exclusions(frozenset())
+
+
+def test_bulk_tag_rejects_bad_payloads(env):
+    server, client, picture_ids, _ = env
+    for verb in ("add", "remove"):
+        url = f"{API}/pictures/tags/{verb}"
+        r = client.post(url, json={"picture_ids": list(range(1, 1002)), "tags": ["x"]})
+        assert r.status_code == 422, r.text
+        r = client.post(url, json={"picture_ids": [], "tags": ["x"]})
+        assert r.status_code == 422, r.text
+        r = client.post(
+            url,
+            json={
+                "picture_ids": [picture_ids[0]],
+                "tags": [f"bulk-cap-{i}" for i in range(1001)],
+            },
+        )
+        assert r.status_code == 422, r.text
+        r = client.post(url, json={"picture_ids": [picture_ids[0]], "tags": [" "]})
+        assert r.status_code == 400, r.text
+
+
 def test_patch_picture_scoped_token_blocked(env, scoped):
     """PATCH /pictures/{id} mutates score/description/tags. A resource-scoped share
     token cannot reach it (PATCH not in READ_SAFE -> middleware 403); the owner can.

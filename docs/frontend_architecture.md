@@ -72,7 +72,7 @@ frontend/src/
 │   ├── useJustifiedLayout.js    # Pure justified-row (Google-Photos-style) packing arithmetic used by useVirtualScroll (+ *.test.js)
 │   ├── useMultiSelect.js        # Image multi-selection (shift-click, range, touch mode); the ids live in useSelectionStore
 │   ├── useSectionCollapse.js    # An inspector section's collapsed flag, per inspector, kept across selections and sessions (#2161)
-│   ├── useSelectionTags.js      # A selection's tags (one picture or several): coverage, one picture's confidence, rejected predictions, the fan-out gestures (RailTags)
+│   ├── useSelectionTags.js      # A selection's tags (one picture or several): coverage, one picture's confidence, rejected predictions, the selection gestures (bulk add and remove go 1,000 pictures per request; RailTags)
 │   ├── useRailPicture.js        # The one selected picture's details and faces for the rail, and the head's name for it (#2161)
 │   ├── useGridDragDrop.js       # Drag-and-drop reordering and import in ImageGrid
 │   ├── useStackOrdering.js      # Stack expand/collapse, reorder, visual mapping in ImageGrid
@@ -105,7 +105,7 @@ frontend/src/
 │   ├── characters.js            # /characters + faces + reference pictures
 │   ├── projects.js              # /projects + membership
 │   ├── pictureSets.js           # /picture_sets + membership + locked members
-│   ├── tags.js                  # /tags, /pictures/{id}/tags, tag predictions
+│   ├── tags.js                  # /tags, /pictures/{id}/tags, /pictures/tags/add|remove, tag predictions
 │   ├── pictureImport.js         # streaming-staging import session (was useImportService)
 │   ├── operations.js            # /operations — the undo/redo log, undo-state, undo/redo
 │   ├── stacks.js                # /stacks — create, order, members

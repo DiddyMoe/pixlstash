@@ -1301,6 +1301,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("DELETE", "/api/v1/pictures/{id}/tags/{tag_id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tags/remove_all"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
+    # The same mutations over a list: the gate loops enforce_picture_scope over
+    # every id, so one out-of-scope id refuses the whole request.
+    ("POST", "/api/v1/pictures/tags/add"): RoutePolicy(_PIC, body_ids="picture_ids"),
+    ("POST", "/api/v1/pictures/tags/remove"): RoutePolicy(_PIC, body_ids="picture_ids"),
     # ── tag_predictions.py: #504 mutators (enforce_picture_scope) ────────────
     ("GET", "/api/v1/pictures/{id}/tag_predictions"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tag_predictions/{tag}/confirm"): RoutePolicy(

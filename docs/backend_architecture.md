@@ -824,7 +824,9 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/pictures/search                                                       | pictures        | Search pictures by text                                       |
 | POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                           |
 | GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                    |
+| POST   | /api/v1/pictures/tags/add                                                     | tags            | Add tags to many pictures                                     |
 | POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                              |
+| POST   | /api/v1/pictures/tags/remove                                                  | tags            | Remove tags from many pictures                                |
 | POST   | /api/v1/pictures/thumbnails                                                   | pictures        | Get batch thumbnail metadata                                  |
 | GET    | /api/v1/pictures/thumbnails/{id}.webp                                         | pictures        | Get picture thumbnail image                                   |
 | PATCH  | /api/v1/pictures/{id}                                                         | pictures        | Patch picture fields                                          |

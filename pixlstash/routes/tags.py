@@ -33,11 +33,15 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.tag_prediction_utils import (
+    recompute_anomaly_tag_uncertainties,
     recompute_anomaly_tag_uncertainty,
 )
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 from pixlstash.services import operation_log_service
-from pixlstash.services.set_lock_service import enforce_pictures_not_locked
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    locked_picture_ids,
+)
 from pixlstash.services.impossible_tag_clear_service import (
     VALID_FILTERS,
     clear_impossible_tags,
@@ -155,6 +159,47 @@ class RestoreClearedTagsResponse(BaseModel):
         description=(
             "Pairs left out because the owner removed the tag from tagging; "
             "their tag is not put back."
+        ),
+    )
+
+
+# Upper bound on each list in a bulk tag request, the DELETE /pictures cap: a
+# chunk's tag rows are one writer task (each changed picture's sidecar is its
+# own), so the client sends larger selections in chunks.
+BULK_TAG_MAX_ITEMS = 1000
+
+
+class BulkTagRequest(BaseModel):
+    """Tags to add to, or remove from, every listed picture."""
+
+    picture_ids: list[SqliteInt] = Field(
+        ..., min_length=1, max_length=BULK_TAG_MAX_ITEMS
+    )
+    tags: list[str] = Field(..., min_length=1, max_length=BULK_TAG_MAX_ITEMS)
+
+
+class BulkTagResponse(BaseModel):
+    """Result of a bulk tag add or remove."""
+
+    status: str
+    picture_ids: list[int] = Field(
+        ...,
+        description=(
+            "Requested pictures the change now holds for, whether or not they "
+            "needed it; locked and missing pictures are left out."
+        ),
+    )
+    skipped_locked: list[int] = Field(
+        default=[],
+        description=(
+            "Picture ids skipped because a locked set freezes their labels; "
+            "unlock the set to change them."
+        ),
+    )
+    excluded: list[str] = Field(
+        default=[],
+        description=(
+            "Tags left out because the owner removed them from tagging (add only)."
         ),
     )
 
@@ -699,6 +744,194 @@ def create_router(server) -> APIRouter:
         except Exception as exc:
             logger.error("Failed to list all tags: %s", exc)
             raise HTTPException(status_code=500, detail="Failed to list tags")
+
+    def run_bulk_tag_change(
+        request: Request, payload: BulkTagRequest, work, *, op_type: str, verb: str
+    ) -> dict:
+        """Run one bulk tag *work* as one recorded writer task, then announce it.
+
+        *work* is ``(session, ids, tags, origin_client_id)`` and returns
+        ``(changed, applied, skipped_locked, excluded)``.
+        """
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        if any(not normalise_tag(tag) for tag in payload.tags):
+            raise HTTPException(status_code=400, detail="Tag is required")
+        tags = list(dict.fromkeys(payload.tags))
+        ids = list(dict.fromkeys(int(pid) for pid in payload.picture_ids))
+        names = ", ".join(f"'{tag}'" for tag in tags)
+        try:
+            (changed, applied, skipped_locked, excluded), _op = (
+                operation_log_service.run_recorded_metadata_task(
+                    server.vault,
+                    work,
+                    ids,
+                    tags,
+                    origin_client_id,
+                    op_type=op_type,
+                    picture_ids=ids,
+                    summary=f"{verb} tag{'s' if len(tags) > 1 else ''} {names}",
+                    **operation_log_service.request_context(request),
+                )
+            )
+            if changed:
+                server.vault.notify(
+                    EventType.CHANGED_TAGS,
+                    {
+                        "picture_ids": changed,
+                        "origin_client_id": origin_client_id,
+                        "change_kind": "updated",
+                    },
+                )
+                for pid in changed:
+                    _sync_sidecar(server, pid)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error(
+                "Failed to run %s for tags %s on %d pictures: %s",
+                op_type,
+                names,
+                len(ids),
+                exc,
+            )
+            raise HTTPException(status_code=500, detail=f"Failed to {op_type}")
+        return {
+            "status": "success",
+            "picture_ids": applied,
+            "skipped_locked": skipped_locked,
+            "excluded": excluded,
+        }
+
+    @router.post(
+        "/pictures/tags/add",
+        summary="Add tags to many pictures",
+        description=(
+            f"Adds every tag to every listed picture (at most {BULK_TAG_MAX_ITEMS} "
+            "of each), as POST /pictures/{id}/tags does for one, in one recorded "
+            "operation. A tag the picture already has is left as it is; a "
+            "picture a locked set freezes is skipped; a tag the owner removed "
+            "from tagging is dropped and reported."
+        ),
+        response_model=BulkTagResponse,
+    )
+    def add_tags_to_pictures(request: Request, payload: BulkTagRequest):
+        def add_tags(session: Session, ids, tags, origin_client_id):
+            exclusions = session_tag_exclusions(session)
+            allowed = [tag for tag in tags if not is_excluded(tag, exclusions)]
+            excluded = sorted(
+                {normalise_tag(tag) for tag in tags if is_excluded(tag, exclusions)}
+            )
+            existing = set(
+                session.exec(select(Picture.id).where(in_json(Picture.id, ids))).all()
+            )
+            held: dict[int, set] = {}
+            sentinel_ids: dict[int, list[int]] = {}
+            for tag_id, pid, value in session.exec(
+                select(Tag.id, Tag.picture_id, Tag.tag).where(
+                    in_json(Tag.picture_id, existing)
+                )
+            ).all():
+                held.setdefault(pid, set()).add(value)
+                if is_tag_sentinel(value):
+                    sentinel_ids.setdefault(pid, []).append(tag_id)
+            missing = {}
+            for pid in existing:
+                wanted = [tag for tag in allowed if tag not in held.get(pid, ())]
+                if wanted:
+                    missing[pid] = wanted
+            # As on the single route, only a picture the add would change is
+            # checked against the locked sets.
+            locked = locked_picture_ids(session, missing)
+            changed = sorted(set(missing) - locked)
+            if changed:
+                # Adding a penalised tag records a human POS, which the smart
+                # score's anomaly penalty reads - drop the cached scores if so.
+                with invalidate_on_anomaly_change(
+                    session,
+                    changed,
+                    context="add tags to pictures",
+                    registry=server.vault.interactive_rescore_registry,
+                    origin_client_id=origin_client_id,
+                ):
+                    for pid in changed:
+                        for tag in missing[pid]:
+                            record_human_label_if_relevant(session, pid, tag, POS)
+                    stale = [
+                        tid for pid in changed for tid in sentinel_ids.get(pid, ())
+                    ]
+                    if stale:
+                        for row in session.exec(
+                            select(Tag).where(in_json(Tag.id, stale))
+                        ).all():
+                            session.delete(row)
+                    for pid in changed:
+                        for tag in missing[pid]:
+                            session.add(Tag(tag=tag, picture_id=pid))
+                    session.flush()
+                    recompute_anomaly_tag_uncertainties(session, changed)
+                session.flush()
+            return changed, sorted(existing - locked), sorted(locked), excluded
+
+        return run_bulk_tag_change(
+            request, payload, add_tags, op_type="pictures.tags.add", verb="Added"
+        )
+
+    @router.post(
+        "/pictures/tags/remove",
+        summary="Remove tags from many pictures",
+        description=(
+            f"Removes every tag, by value, from every listed picture (at most "
+            f"{BULK_TAG_MAX_ITEMS} of each), as DELETE /pictures/{{id}}/tags/{{tag_id}} "
+            "does for one, in one recorded operation. A picture without the tag "
+            "is left as it is; a picture a locked set freezes is skipped."
+        ),
+        response_model=BulkTagResponse,
+    )
+    def remove_tags_from_pictures(request: Request, payload: BulkTagRequest):
+        def remove_tags(session: Session, ids, tags, origin_client_id):
+            existing = set(
+                session.exec(select(Picture.id).where(in_json(Picture.id, ids))).all()
+            )
+            rows = session.exec(
+                select(Tag).where(
+                    in_json(Tag.picture_id, existing), in_json(Tag.tag, tags)
+                )
+            ).all()
+            # As on the single route, only a picture the removal would change is
+            # checked against the locked sets.
+            locked = locked_picture_ids(session, {row.picture_id for row in rows})
+            rows = [row for row in rows if row.picture_id not in locked]
+            changed = sorted({row.picture_id for row in rows})
+            if changed:
+                # Removing a penalised tag records a human NEG, which the smart
+                # score's anomaly penalty reads - drop the cached scores if so.
+                with invalidate_on_anomaly_change(
+                    session,
+                    changed,
+                    context="remove tags from pictures",
+                    registry=server.vault.interactive_rescore_registry,
+                    origin_client_id=origin_client_id,
+                ):
+                    # Recorded before the deletes so the reviewed negative
+                    # survives the lost Tag rows.
+                    for row in rows:
+                        record_human_label_if_relevant(
+                            session, row.picture_id, row.tag, NEG
+                        )
+                    for row in rows:
+                        session.delete(row)
+                    session.flush()
+                    recompute_anomaly_tag_uncertainties(session, changed)
+                session.flush()
+            return changed, sorted(existing - locked), sorted(locked), []
+
+        return run_bulk_tag_change(
+            request,
+            payload,
+            remove_tags,
+            op_type="pictures.tags.remove",
+            verb="Removed",
+        )
 
     class BulkFetchTagsRequest(BaseModel):
         picture_ids: list[SqliteInt] = Field([], max_length=READ_SAFE_POST_MAX_IDS)

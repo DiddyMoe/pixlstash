@@ -1,12 +1,12 @@
 import { computed, ref } from "vue";
 import { newOperationBatchId } from "../utils/apiClient";
 import {
-  addPictureTag,
+  addTagsToPictures,
   bulkFetchTags,
   confirmTagPrediction,
   listTagPredictions,
   rejectTagPrediction,
-  removePictureTag,
+  removeTagsFromPictures,
 } from "../api/tags";
 import { errorDetail } from "../utils/apiError";
 import {
@@ -19,11 +19,14 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 /** How many pictures' tags a selection reads at most. */
 export const MAX_TAG_FETCH = 100;
 
+/** How many pictures one bulk add or remove carries: the server's cap. */
+export const BULK_TAG_CHUNK = 1000;
+
 /**
  * The tags of a multi-picture selection, and the gestures on them.
  *
  * Coverage (a tag on all of them, or on some), the rejected predictions summed
- * across them, and the fan-outs that remove a tag from all, add it to the rest
+ * across them, and the gestures that remove a tag from all, add it to the rest
  * or confirm a rejected one on all. Read by `RailTags`, the tag field and chips
  * of the grid's rail and of a review card, so every place that tags a
  * selection reads and writes its tags the same way. One picture is a
@@ -288,7 +291,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   /**
    * Run one request per picture and keep going past a failure.
    *
-   * Every gesture here is a fan-out, and with `Promise.all` one refused
+   * Confirm and reject are fan-outs, and with `Promise.all` one refused
    * picture skipped the notice and the re-read for the others that did
    * change, leaving the panel showing tags that were no longer true.
    *
@@ -296,38 +299,26 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
    * did what it could, so it says so in a transient warning and `tagError`
    * stays for real failures, where the request itself went wrong.
    *
-   * @param {Array} ids - one per request: picture ids, or `[id, tag]` pairs.
-   * @param {(id: *) => Promise} call
+   * @param {Array<number>} ids - one picture per request.
+   * @param {(id: number) => Promise} call
    * @param {Object} [options]
-   * @param {string} [options.what] - what a failed request failed to do, for
-   *   `tagError`.
    * @param {string|null} [options.verb] - past tense of the gesture for the
    *   locked-set warning ("Tagged"); null when an earlier step of the same
    *   gesture already reported those pictures.
-   * @returns {Promise<{done: Array, failed: number}>} the entries whose
-   *   request succeeded, and how many failed for a reason other than a lock.
+   * @returns {Promise<{done: Array<number>, failed: number}>} the pictures
+   *   whose request succeeded, and how many failed for a reason other than a
+   *   lock.
    */
-  async function fanOut(
-    ids,
-    call,
-    { what = "pictures were not changed", verb = "Tagged" } = {},
-  ) {
+  async function fanOut(ids, call, { verb = "Tagged" } = {}) {
     const results = await Promise.allSettled(ids.map((id) => call(id)));
-    const pictureOf = (entry) => (Array.isArray(entry) ? entry[0] : entry);
     const done = ids.filter((_, i) => results[i].status === "fulfilled");
-    const locked = ids.filter(
+    const skippedIds = ids.filter(
       (_, i) =>
         results[i].status === "rejected" && isLockedRefusal(results[i].reason),
     );
     const failed = results.filter(
       (r) => r.status === "rejected" && !isLockedRefusal(r.reason),
     );
-    // A picture is skipped when none of its requests landed: a lock freezes
-    // the whole picture, so one that took a tag was not skipped.
-    const changed = new Set(done.map(pictureOf));
-    const skippedIds = [
-      ...new Set(locked.map(pictureOf).filter((id) => !changed.has(id))),
-    ];
     const skipped = skippedIds.length;
     if (skipped) {
       // The refusal itself names the locked sets; kept as an object so the
@@ -342,7 +333,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
       );
       if (verb) {
         useNoticeStore().warning(
-          lockedSkipSentence(verb, changed.size, skipped),
+          lockedSkipSentence(verb, done.length, skipped),
           { key: LOCKED_SKIP_NOTICE_KEY },
         );
       }
@@ -350,11 +341,66 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     if (failed.length) {
       const reason = failed[0].reason;
       console.warn(`${failed.length} of ${ids.length} tag changes failed`, reason);
-      tagError.value = `${failed.length} of ${ids.length} ${what}: ${
+      tagError.value = `${failed.length} of ${ids.length} pictures were not changed: ${
         errorDetail(reason) || reason?.message || String(reason)
       }`;
     }
     return { done, failed: failed.length };
+  }
+
+  /**
+   * Send one bulk tag change for these pictures, `BULK_TAG_CHUNK` at a time
+   * and one request after another, as the delete path does.
+   *
+   * Each chunk is applied whole or not at all. A picture a locked set freezes
+   * comes back in `skipped_locked` and is reported as `fanOut` reports a 423;
+   * a failed chunk stops the rest, and `tagError` counts the pictures not
+   * changed. A tag the server would not add (`excluded`) is named in
+   * `tagError` as the single-picture route's refusal names it.
+   *
+   * @param {Array<number>} ids
+   * @param {(chunk: Array<number>) => Promise<Object>} call - one bulk request.
+   * @param {string} verb - past tense of the gesture ("Tagged").
+   * @returns {Promise<{done: Array<number>, ok: boolean}>} the pictures the
+   *   server applied the change to, and whether nothing failed or was
+   *   excluded (a lock is not a failure).
+   */
+  async function inChunks(ids, call, verb) {
+    const done = [];
+    const skipped = [];
+    const excluded = new Set();
+    let failed = 0;
+    for (let i = 0; i < ids.length; i += BULK_TAG_CHUNK) {
+      try {
+        const result = await call(ids.slice(i, i + BULK_TAG_CHUNK));
+        done.push(...result.picture_ids);
+        skipped.push(...result.skipped_locked);
+        result.excluded.forEach((tag) => excluded.add(tag));
+      } catch (err) {
+        failed = ids.length - i;
+        console.warn(`${failed} of ${ids.length} tag changes failed`, err);
+        tagError.value = `${failed} of ${ids.length} pictures were not changed: ${
+          errorDetail(err) || err?.message || String(err)
+        }`;
+        break;
+      }
+    }
+    if (skipped.length) {
+      console.warn(
+        `${skipped.length} picture(s) skipped: a locked set freezes them`,
+        skipped,
+      );
+      useNoticeStore().warning(
+        lockedSkipSentence(verb, done.length, skipped.length),
+        { key: LOCKED_SKIP_NOTICE_KEY },
+      );
+    }
+    if (excluded.size && !failed) {
+      const names = [...excluded].map((tag) => `'${tag}'`).join(", ");
+      const [was, it] = excluded.size === 1 ? ["was", "it"] : ["were", "them"];
+      tagError.value = `${names} ${was} removed from tagging. Add ${it} back under Settings › Smart score & filters to use ${it} again.`;
+    }
+    return { done, ok: !failed && !excluded.size };
   }
 
   /**
@@ -397,7 +443,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
    * @param {Object} tagEntry - the aggregated tag row (`name`, `tagsByImageId`).
    * @param {Object} [options]
    * @param {string} [options.batchId] - gesture batch id shared across the
-   *   fan-out (and with the reject that follows it on a drag), so the whole
+   *   chunks (and with the reject that follows it on a drag), so the whole
    *   gesture is one history step and one Ctrl+Z.
    */
   async function removeTagFromAll(
@@ -407,14 +453,14 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     if (tagActionLoading.value.includes(tagEntry.name)) return;
     tagActionLoading.value = [...tagActionLoading.value, tagEntry.name];
     tagError.value = "";
-    const tagIdOf = new Map(
-      [...tagEntry.tagsByImageId.entries()].filter(([, tagId]) => tagId != null),
-    );
+    const ids = [...tagEntry.tagsByImageId.entries()]
+      .filter(([, tagId]) => tagId != null)
+      .map(([id]) => id);
     try {
-      const { done } = await fanOut(
-        [...tagIdOf.keys()],
-        (imgId) => removePictureTag(imgId, tagIdOf.get(imgId), { batchId }),
-        { verb: "Untagged" },
+      const { done } = await inChunks(
+        ids,
+        (chunk) => removeTagsFromPictures(chunk, [tagEntry.name], { batchId }),
+        "Untagged",
       );
       if (done.length) {
         onApplied({ tag: tagEntry.name, pictureIds: done, action: "remove" });
@@ -443,8 +489,10 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     // One gesture, one undo step, as with the siblings.
     const batchId = newOperationBatchId();
     try {
-      const { done } = await fanOut(missingIds, (id) =>
-        addPictureTag(id, tagEntry.name, { batchId }),
+      const { done } = await inChunks(
+        missingIds,
+        (chunk) => addTagsToPictures(chunk, [tagEntry.name], { batchId }),
+        "Tagged",
       );
       if (done.length) {
         onApplied({ tag: tagEntry.name, pictureIds: done, action: "add" });
@@ -508,20 +556,16 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     tagError.value = "";
     const batchId = newOperationBatchId();
     try {
-      // One request per picture and tag: a picture that took one tag of
-      // several still changed, and is reported as changed.
-      const pairs = ids.flatMap((id) => tags.map((tag) => [id, tag]));
-      const { done, failed } = await fanOut(
-        pairs,
-        ([id, tag]) => addPictureTag(id, tag, { batchId }),
-        { what: "tags were not added" },
+      const { done, ok } = await inChunks(
+        ids,
+        (chunk) => addTagsToPictures(chunk, tags, { batchId }),
+        "Tagged",
       );
-      const doneIds = [...new Set(done.map(([id]) => id))];
-      if (doneIds.length) {
-        onApplied({ tag: key, pictureIds: doneIds, action: "add" });
+      if (done.length) {
+        onApplied({ tag: key, pictureIds: done, action: "add" });
       }
       await refreshSelectionTags();
-      return failed === 0;
+      return ok;
     } finally {
       tagActionLoading.value = tagActionLoading.value.filter((n) => n !== key);
     }
