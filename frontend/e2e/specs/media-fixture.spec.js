@@ -139,7 +139,7 @@ test.describe('import through the Import dialog', () => {
     const committed = page.waitForResponse(
       (r) => r.request().method() === 'POST' && /\/import\/staging\/[^/]+\/commit$/.test(r.url()),
     )
-    await page.locator('.local-import-input').setInputFiles({
+    await page.locator('.local-import-input:not([webkitdirectory])').setInputFiles({
       name: 'e2e-media-import.png',
       mimeType: 'image/png',
       buffer: flatPng(40, 30, [171, 64, 140]),

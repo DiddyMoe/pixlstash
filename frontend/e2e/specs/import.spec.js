@@ -91,7 +91,7 @@ async function dropFiles(page, target, files) {
 /** Pick `files` in the open Import panel's file input. */
 async function chooseFiles(page, files) {
   files.forEach((f) => made.names.add(f.name))
-  await page.locator('.local-import-input').setInputFiles(files)
+  await page.locator('.local-import-input:not([webkitdirectory])').setInputFiles(files)
 }
 
 const opensSession = (r) =>
