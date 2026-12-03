@@ -345,13 +345,19 @@ const picStats = ref(null);
 const picStatsLoaded = ref(false);
 const picStatsLoading = ref(false);
 
+// A section's read can answer after the view has changed, and the new view's
+// own reads fill the section then, so an answer for another view is dropped.
 async function fetchPicStats() {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
   picStatsLoading.value = true;
   try {
-    picStats.value = await getPictureStats(qs, { include: "picture" });
+    const body = await getPictureStats(qs, { include: "picture" });
+    if (view !== statsQueryParams.value) return;
+    picStats.value = body;
     picStatsLoaded.value = true;
   } catch {
+    if (view !== statsQueryParams.value) return;
     picStats.value = null;
   } finally {
     picStatsLoading.value = false;
@@ -370,14 +376,20 @@ const confTagData = ref(null);
 const confTagLoading = ref(false);
 
 async function fetchTagConfidence(tag) {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
+  const shown = () =>
+    view === statsQueryParams.value && tag === selectedConfTag.value;
   confTagLoading.value = true;
   try {
-    confTagData.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       include: "conf",
       confidence_tag: tag,
     });
+    if (!shown()) return;
+    confTagData.value = body;
   } catch {
+    if (!shown()) return;
     confTagData.value = null;
   } finally {
     confTagLoading.value = false;
@@ -455,9 +467,11 @@ const statsPenalisedBoth = ref(null);
 const loadingPenalisedBoth = ref(false);
 
 async function fetchCooc() {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "cooc" });
+    if (view !== statsQueryParams.value) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -472,9 +486,11 @@ async function fetchCooc() {
 }
 
 async function fetchConf() {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "conf" });
+    if (view !== statsQueryParams.value) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -679,14 +695,18 @@ const hasPenalisedTags = computed(
 );
 
 async function fetchStatsPenalised() {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
   loadingPenalised.value = true;
   try {
-    statsPenalised.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: 1,
       include: "cooc",
     });
+    if (view !== statsQueryParams.value) return;
+    statsPenalised.value = body;
   } catch {
+    if (view !== statsQueryParams.value) return;
     statsPenalised.value = null;
   } finally {
     loadingPenalised.value = false;
@@ -694,14 +714,18 @@ async function fetchStatsPenalised() {
 }
 
 async function fetchStatsPenalisedBoth() {
+  const view = statsQueryParams.value;
   const qs = buildQueryParams();
   loadingPenalisedBoth.value = true;
   try {
-    statsPenalisedBoth.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: "both",
       include: "cooc",
     });
+    if (view !== statsQueryParams.value) return;
+    statsPenalisedBoth.value = body;
   } catch {
+    if (view !== statsQueryParams.value) return;
     statsPenalisedBoth.value = null;
   } finally {
     loadingPenalisedBoth.value = false;

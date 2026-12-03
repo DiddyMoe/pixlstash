@@ -380,6 +380,90 @@ describe("the view's stats", () => {
     }
   });
 
+  it("keep a section's answer for an earlier view off the view shown", async () => {
+    const cooc = useSectionCollapse("cooccurrences", { scope: "rail" });
+    cooc.value = false;
+    try {
+      const coocAnswers = [];
+      getPictureStats.mockImplementation((qs, extra) =>
+        extra
+          ? new Promise((resolve) => coocAnswers.push(resolve))
+          : Promise.resolve({
+              total: 111,
+              tagged: 109,
+              untagged: 2,
+              total_tags: 1987,
+              avg_tags_per_image: 17.9,
+              top_tags: [],
+            }),
+      );
+      const wrapper = mountRail();
+      await flush();
+      // The view changes while its co-occurrence read is still out.
+      useFilterStore().favouriteOnlyFilter = true;
+      await flush();
+      expect(coocAnswers).toHaveLength(2);
+      const pairs = (a, b) => ({
+        top_cooccurrences: [{ tags: [a, b], count: 3 }],
+      });
+      coocAnswers[1](pairs("cat", "sofa"));
+      await flush();
+      coocAnswers[0](pairs("dog", "beach"));
+      await flush();
+      expect(wrapper.find(".cooc-tags").text()).toBe("cat + sofa");
+    } finally {
+      cooc.value = true;
+    }
+  });
+
+  it("chart the tag picked last when an earlier tag's read answers after it", async () => {
+    const conf = useSectionCollapse("tagConfidence", { scope: "rail" });
+    conf.value = false;
+    try {
+      const tagAnswers = {};
+      getPictureStats.mockImplementation((qs, extra) => {
+        if (extra?.confidence_tag) {
+          return new Promise((resolve) => {
+            tagAnswers[extra.confidence_tag] = resolve;
+          });
+        }
+        return Promise.resolve({
+          total: 111,
+          tagged: 109,
+          untagged: 2,
+          total_tags: 1987,
+          avg_tags_per_image: 17.9,
+          top_tags: [],
+          confidence_histogram: [],
+          regular_tags: ["cat", "dog"],
+        });
+      });
+      // The picker sits in its tooltip's activator slot.
+      const Tooltip = {
+        template: '<span><slot name="activator" :props="{}" /></span>',
+      };
+      const wrapper = mountRail(
+        {},
+        { global: { stubs: { ...STUBS, Tooltip } } },
+      );
+      await flush();
+      const picker = wrapper.find("select.conf-tag-select");
+      await picker.setValue("dog");
+      await picker.setValue("cat");
+      const histogram = (count) => ({ confidence_histogram: [{ count }] });
+      tagAnswers.cat(histogram(4));
+      await flush();
+      tagAnswers.dog(histogram(9));
+      await flush();
+      const chart = wrapper
+        .findAllComponents({ name: "StatsHistogram" })
+        .find((c) => c.props("buckets")?.length);
+      expect(chart.props("buckets")).toEqual([{ count: 4 }]);
+    } finally {
+      conf.value = true;
+    }
+  });
+
   it("are read only while the rail is open, once for the view it opens on", async () => {
     const sidebar = useSidebarStore();
     sidebar.statsOpen = false;
