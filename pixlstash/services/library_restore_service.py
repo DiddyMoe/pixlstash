@@ -464,6 +464,9 @@ def _peek(archive: str) -> tuple[dict, str, str]:
     except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         remove_scratch(peek_dir)
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
 
     missing = wanted - found
     if missing:
@@ -474,7 +477,7 @@ def _peek(archive: str) -> tuple[dict, str, str]:
         )
     try:
         manifest = _read_manifest(peek_dir, archive)
-    except RestoreError:
+    except BaseException:
         remove_scratch(peek_dir)
         raise
     return manifest, os.path.join(peek_dir, _HUB_NAME), peek_dir

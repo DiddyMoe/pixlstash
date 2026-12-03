@@ -18,6 +18,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import tarfile
@@ -528,6 +529,32 @@ def test_an_archive_with_a_malformed_header_is_refused(
     assert os.listdir(system_tmp) == []
     assert _scratch_dirs(temp_root) == scratch_before
     assert not os.path.exists(destination)
+
+
+def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch
+):
+    """Ctrl-C just after the peek copies the archive's hub.db raises
+    KeyboardInterrupt, which no refusal names; the copy goes all the same."""
+    source = _install(temp_root, "interrupted")
+    archive = os.path.join(temp_root, "interrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    system_tmp = os.path.join(temp_root, "interrupted-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    copy = shutil.copyfileobj
+
+    def copy_then_interrupt_after_the_hub(src, dst, *args):
+        copy(src, dst, *args)
+        if dst.name.endswith("hub.db"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_then_interrupt_after_the_hub)
+    capsys.readouterr()
+    destination = os.path.join(temp_root, "interrupted-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Stopped." in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
 
 
 @pytest.mark.parametrize(
