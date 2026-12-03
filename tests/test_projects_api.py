@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import time
+import tracemalloc
 import zipfile
 from io import BytesIO
 
@@ -187,6 +188,36 @@ def test_project_export_is_valid_zip():
             [attachment] = [n for n in names if n.endswith("/attachments/noise.bin")]
             assert zf.read(attachment) == noise
         assert any("project.json" in n for n in names)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_does_not_hold_the_archive_in_memory():
+    """The archive holds every picture the project reaches, so it is built on
+    disk: memory stays far below its size."""
+    temp_dir, client, server = _setup()
+    try:
+        resp = client.post("/projects", json={"name": "LargeExport"})
+        project_id = resp.json()["id"]
+        size = 24 << 20
+        _attach(client, project_id, "noise.bin", os.urandom(size))
+
+        received = 0
+        tracemalloc.start()
+        try:
+            with client.stream(
+                "GET", f"{API_PREFIX}/projects/{project_id}/export"
+            ) as resp:
+                assert resp.status_code == 200
+                for chunk in resp.iter_raw():
+                    received += len(chunk)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert received > size
+        assert peak < size // 3, f"{peak} bytes allocated for a {received}-byte zip"
     finally:
         server.close()
         temp_dir.cleanup()

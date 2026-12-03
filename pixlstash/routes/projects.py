@@ -1,8 +1,8 @@
-import io
 import json
 import mimetypes
 import os
 import re
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
+from starlette.background import BackgroundTask
 
 from pixlstash.auth import READ_SAFE_POST_MAX_IDS
 from pixlstash.authz.membership import (
@@ -937,7 +938,10 @@ def create_router(server) -> APIRouter:
         ) = server.vault.db.run_immediate_read_task(gather, project_id)
 
         root = _safe(project_data["name"])
-        buf = io.BytesIO()
+        # On disk, not in memory: the archive holds every picture the project
+        # reaches. Closing a TemporaryFile deletes it, and it has no name to
+        # leave behind if the export fails.
+        buf = tempfile.TemporaryFile()
         # Stored: pictures are compressed already. An attachment can be any
         # kind of file, so it is deflated.
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
@@ -1039,13 +1043,14 @@ def create_router(server) -> APIRouter:
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
         return StreamingResponse(
-            # Iterating a BytesIO yields lines, and a ZIP holds a newline byte
+            # Iterating a file yields lines, and a ZIP holds a newline byte
             # about every 256 bytes: read it in blocks instead.
             iter(lambda: buf.read(1 << 20), b""),
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_filename}.zip"'
             },
+            background=BackgroundTask(buf.close),
         )
 
     # -------------------------------------------------------------------------
