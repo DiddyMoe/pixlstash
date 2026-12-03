@@ -86,6 +86,7 @@ from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads
 from pixlstash.services import model_shelf_service, model_workflow_sets
+from pixlstash.services import workflow_library_service
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.links import JUNCTION_REPARSE_TAG
@@ -846,7 +847,7 @@ def test_a_models_read_computes_the_aggregates_once(shelf_env, monkeypatch):
     ):
         counted(model_shelf_routes, name)
     # The two whole-library passes inside the picture counts.
-    counted(model_shelf_service, "recipe_picture_counts")
+    counted(workflow_library_service, "recipe_picture_counts")
     counted(model_shelf_service, "recipe_asset_index")
     try:
         models = _models(shelf_env)

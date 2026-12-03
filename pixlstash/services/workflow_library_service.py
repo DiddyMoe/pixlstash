@@ -13,13 +13,15 @@ scrapheap in would make it read as live.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from math import inf
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence, TypeVar
 
 import json
+import threading
+import weakref
 
 from sqlalchemy import and_, case, func, nullslast, text
 from sqlmodel import Session, select
@@ -30,6 +32,8 @@ from pixlstash.stacking import get_or_create_stack_for_picture
 from pixlstash.utils.query.predicate_filter import filed_as as _filed_as
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked, in_json
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -209,14 +213,83 @@ def read_recipe_activity(
     return vault.db.run_immediate_read_task(recipe_activity, structural_hashes)
 
 
+# The whole-vault reads below take seconds on a large library and are asked for
+# on every grid open, save and run, often several at once, while their answer
+# changes only when the vault does. Kept per VaultDatabase (weakly, so a closed
+# one's go with it): {db: ({key: (generation, result)}, {(key, generation):
+# flight})}. Guarded by _VAULT_READS_LOCK, never held across a read.
+_VAULT_READS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_VAULT_READS_LOCK = threading.Lock()
+# Per vault: the picture counts and the grid under the current and the last
+# few run-filed lists.
+_VAULT_READS_KEPT = 4
+
+
+class _VaultReadFlight:
+    """One whole-vault read that later callers for its key wait on."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result = None
+        self.error: BaseException | None = None
+
+
+def _read_vault_once(db, key: tuple, read: Callable[[], _T]) -> _T:
+    """*read*'s result, read again only after the vault database has changed.
+
+    The result is stored under the ``write_generation`` taken before the read
+    starts, so a write that lands during the read leaves it stale and the next
+    call reads again. Callers asking while the same read is under way wait for
+    it and share its result, or raise its exception, which is not kept. The
+    result is shared: callers must not modify it.
+    """
+    generation = db.write_generation
+    with _VAULT_READS_LOCK:
+        results, flights = _VAULT_READS.setdefault(db, (OrderedDict(), {}))
+        stored = results.get(key)
+        if stored is not None and stored[0] == generation:
+            results.move_to_end(key)
+            return stored[1]
+        flight = flights.get((key, generation))
+        leading = flight is None
+        if leading:
+            flight = flights[(key, generation)] = _VaultReadFlight()
+    if not leading:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
+
+    try:
+        flight.result = read()
+    except BaseException as exc:
+        flight.error = exc
+        raise
+    finally:
+        with _VAULT_READS_LOCK:
+            del flights[(key, generation)]
+            if flight.error is None:
+                results[key] = (generation, flight.result)
+                results.move_to_end(key)
+                while len(results) > _VAULT_READS_KEPT:
+                    results.popitem(last=False)
+        flight.done.set()
+    return flight.result
+
+
 def read_variant_picture_counts(vault) -> dict[str, int]:
     """``{structural_hash: kept pictures}``, vault-wide.
 
     What a model fix's card re-key decides its merge winner on (v1.12 B4), and
     what picks a workflow's base topology: the re-key is a hub write, the counts belong to whichever vault is attached, and the two
-    are joined by the hub on the variants it is re-keying.
+    are joined by the hub on the variants it is re-keying. Shared between
+    callers until the vault changes (:func:`_read_vault_once`).
     """
-    return vault.db.run_immediate_read_task(recipe_picture_counts)
+    return _read_vault_once(
+        vault.db,
+        ("picture_counts",),
+        lambda: vault.db.run_immediate_read_task(recipe_picture_counts),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +630,8 @@ def read_card_grid(
     Four statements, one task: the per-variant counts, the cover candidates,
     how many saved recipes each workflow holds (by ``workflow_id``) and the
     checkpoint and LoRA values each variant's pictures used. They share a
-    session because the round trip is the expensive part.
+    session because the round trip is the expensive part. Shared between
+    callers until the vault changes (:func:`_read_vault_once`).
     """
 
     def _read(session: Session):
@@ -568,7 +642,11 @@ def read_card_grid(
             variant_model_values(session, live),
         )
 
-    return vault.db.run_immediate_read_task(_read)
+    return _read_vault_once(
+        vault.db,
+        ("card_grid", cover_depth, tuple(live)),
+        lambda: vault.db.run_immediate_read_task(_read),
+    )
 
 
 def read_card_picture_ids(

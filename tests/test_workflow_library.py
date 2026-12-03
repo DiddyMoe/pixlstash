@@ -24,6 +24,7 @@ import os
 import random
 import sqlite3
 import struct
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,7 +44,11 @@ from pixlstash.event_types import EventType
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub import workflow_card_reads, workflow_cards, workflow_versions
 from pixlstash.hub import workflows as hub_workflows
-from pixlstash.services import workflow_hash, workflow_identity
+from pixlstash.services import (
+    workflow_hash,
+    workflow_identity,
+    workflow_library_service,
+)
 from pixlstash.hub.workflow_card_reads import (
     find_workflow,
     picture_keys,
@@ -108,6 +113,7 @@ from pixlstash.services.workflow_library_service import (
     read_instance_hashes,
     read_oldest_kept_by_pixel_sha,
     read_recipe_activity,
+    read_variant_picture_counts,
     recipe_activity,
     recipe_filed_pictures,
     recipe_latest_pictures,
@@ -2297,6 +2303,72 @@ def test_a_saved_over_workflows_runs_are_its_pictures_whatever_their_variant(
         ) == {mine, ran, ran_plain, theirs}
     finally:
         delete_manual_workflow(store.hub, manual)
+
+
+def test_the_grid_reads_the_vault_again_only_once_it_has_changed(store, monkeypatch):
+    """Two opens with nothing written between them read the vault's side of the
+    grid once; a picture filed between two opens is on the second."""
+    variant = record_api_graph(store.hub, api_graph(TXT2IMG), LIBRARY).structural_hash
+    workflow_id = workflow_of_variant(store.hub, variant)
+    _filed_picture(store, "first.png", variant)
+    reads = []
+    for name in ("variant_activity", "recipe_picture_counts"):
+        real = getattr(workflow_library_service, name)
+
+        def counted(*args, _name=name, _real=real):
+            reads.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(workflow_library_service, name, counted)
+    vault = SimpleNamespace(db=store.vault, library_uuid=LIBRARY)
+
+    def pictures():
+        grid = read_grid(store.hub, vault, include_one_offs=True)
+        return grid.figure(workflow_id).pictures
+
+    assert (pictures(), pictures()) == (1, 1)
+    assert sorted(reads) == ["recipe_picture_counts", "variant_activity"]
+
+    _filed_picture(store, "second.png", variant)
+    assert pictures() == 2
+    assert len(reads) == 4
+
+
+def test_grid_opens_at_once_share_one_read_of_the_vault(store, monkeypatch):
+    """A second open while the first is still reading waits for that read
+    rather than starting its own."""
+    reading, release = threading.Event(), threading.Event()
+    reads = []
+    real = workflow_library_service.recipe_picture_counts
+
+    def slow(session):
+        reads.append(1)
+        reading.set()
+        release.wait(5)
+        return real(session)
+
+    monkeypatch.setattr(workflow_library_service, "recipe_picture_counts", slow)
+    # A write first, so neither open can be answered by an earlier test's read.
+    _filed_picture(store, "one.png", "s" * 64)
+    vault = SimpleNamespace(db=store.vault, library_uuid=LIBRARY)
+    found = []
+    opens = [
+        threading.Thread(
+            target=lambda: found.append(read_variant_picture_counts(vault))
+        )
+        for _ in range(2)
+    ]
+    opens[0].start()
+    assert reading.wait(5)
+    opens[1].start()
+    # Time for the second to start a read of its own, were it going to.
+    opens[1].join(0.2)
+    release.set()
+    for thread in opens:
+        thread.join(5)
+
+    assert len(reads) == 1
+    assert len(found) == 2 and found[0] == found[1]
 
 
 def test_a_picture_with_no_graph_is_marked_scanned_rather_than_re_read(store):

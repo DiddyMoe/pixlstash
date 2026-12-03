@@ -4,7 +4,7 @@ A workflow is a group of topologies (``hub/workflow_card_reads.workflow_index``)
 its counts, covers and ghosts are every variant's, and its models are its base
 card's. The figures are read per variant and folded per workflow here.
 
-**Computed per request, with no aggregate table.** The grid costs a handful of
+**Computed from the vault, with no aggregate table.** The grid costs a handful of
 grouped vault queries - per-variant counts, the cover window, the saved recipes
 per card, the kept pictures per variant, and the checkpoint and LoRA values
 the pictures used - and the hub reads ``card_index`` and ``workflow_index``
@@ -13,7 +13,9 @@ make, plus F7's ghost pass (one grouped count and the five reads
 :func:`_describe_ghosts`). An aggregate table would have to be invalidated by
 every rating, every import, every soft delete and every re-run of the card
 backfill, and would be a second source of truth for numbers the vault can
-already produce inside the frame budget.
+already produce inside the frame budget. The vault side is reused until the
+vault next changes (``workflow_library_service.read_card_grid``), which needs no
+list of the writes that matter: every writer commit advances ``write_generation``.
 
 Two orderings are decided here and nowhere else:
 

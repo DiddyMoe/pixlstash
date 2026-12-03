@@ -69,6 +69,7 @@ from pixlstash.services.workflow_identity import CHECKPOINT_WIDGETS, match_type
 from pixlstash.services.workflow_library_service import (
     cover_order,
     read_recipe_activity,
+    read_variant_picture_counts,
     recipe_filed_pictures,
     recipe_latest_pictures,
     recipe_picture_counts,
@@ -599,7 +600,7 @@ def fetch_picture_counts(
     """
     if model_ids is not None:
         return _picture_counts_for(hub, vault, set(model_ids))
-    pictures = vault.db.run_immediate_read_task(recipe_picture_counts)
+    pictures = read_variant_picture_counts(vault)
     if not pictures:
         return {}
     by_name, by_digest, _filenames, _names = recipe_asset_index(hub)

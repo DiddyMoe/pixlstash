@@ -4822,6 +4822,10 @@ files, and a LoRA slot is served without a name - which LoRA filled it is the
 recipe's business, and `recipe_values` says which did, spelled as the picture
 filters take them.
 
+The vault side and the picture counts are kept per vault until
+`VaultDatabase.write_generation` moves, so opens with nothing written between
+them, and opens at the same moment, share one read.
+
 **Every route in the module is `OWNER_ONLY`, and that is a decision.**
 The counts group every non-deleted picture in the vault, so a picture-, set- or
 project-scoped token holding the response would learn the size of the whole
