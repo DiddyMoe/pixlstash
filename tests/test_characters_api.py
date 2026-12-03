@@ -696,6 +696,53 @@ def test_a_rotate_turns_the_thumbnail_cut_from_that_picture():
         gc.collect()
 
 
+def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
+    """With no pin and no reference pictures, the avatar is the face on the
+    picture the selection ranks first, not the person's oldest face."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Ranked"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            for name, colour, score in (
+                ("old.png", (255, 0, 0), 1),
+                ("best.png", (0, 255, 0), 5),
+            ):
+                Image.new("RGB", (80, 80), colour).save(
+                    os.path.join(server.vault.image_root, name)
+                )
+                picture = Picture(
+                    file_path=name, format="png", width=80, height=80, score=score
+                )
+                session.add(picture)
+                session.flush()
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=0,
+                        face_index=0,
+                        character_id=char_id,
+                        bbox=[0, 0, 32, 32],
+                    )
+                )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        r, g, b = (
+            Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
+        )
+        assert g > 200 and r < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
     """A pinned reference picture decides the crop, and clearing it restores the
     automatic pick. Both directions, because a pin that cannot be undone is its

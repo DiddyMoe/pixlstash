@@ -1985,7 +1985,7 @@ class TestResourceScopedReadTokenIsolation:
         The person and pic_a are in the project; pic_b carries the person's face
         and is in no project. The owner pins the thumbnail to pic_b, and each
         later choice the crop falls back on, the person's reference set (Set B)
-        and their first face, is pic_b's too. The fixture pictures are one flat
+        and their best-ranked face, is pic_b's too. The fixture pictures are one flat
         colour, so pic_b is repainted for its crop to differ from pic_a's.
         """
         both = {env.pic_a, env.pic_b}
@@ -2112,14 +2112,14 @@ class TestResourceScopedReadTokenIsolation:
 
         The person and both pictures are in the project. pic_a outscores pic_b,
         so it is the thumbnail query's winner, while the crop is cut from the
-        person's first face, on pic_b (repainted to differ from pic_a). Taking
-        pic_b out of the project leaves that winner, and the absent pin, as they
-        were.
+        person's reference set (Set B), pic_b (repainted to differ from pic_a).
+        Taking pic_b out of the project leaves that winner, and the absent pin,
+        as they were.
         """
         pictures = (env.pic_a, env.pic_b)
 
         def _seed(session: Session):
-            person = Character(name="Person")
+            person = Character(name="Person", reference_picture_set_id=env.set_b)
             session.add(person)
             session.flush()
             faces = [
