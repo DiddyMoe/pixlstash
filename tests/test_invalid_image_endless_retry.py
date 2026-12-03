@@ -49,6 +49,7 @@ from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import image_embedding_task as embedding_module
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.likeness_task import LikenessTask
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
@@ -752,6 +753,51 @@ def test_a_source_another_stage_already_holds_gets_no_result_either(
         assert vault.db.unprocessable_images.hold_unreadable(pic.id, path)
 
         assert _stored_quality(vault, pic) is None
+
+
+def test_a_face_refresh_that_cannot_read_the_source_keeps_its_faces(
+    tmp_path, monkeypatch
+):
+    """The pack refresh treats a picture with no detections as having lost
+    its faces and deletes them. A file that cannot be read for now has
+    detected nothing, so its faces stay and the picture is held."""
+    path = _write_corrupt_jpeg(tmp_path / "pic.jpg")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+
+        def seed_face(session: Session):
+            session.add(
+                Face(
+                    picture_id=pic_id,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[10, 10, 30, 30],
+                    features=np.ones(512, dtype="float32").tobytes(),
+                    model_pack="buffalo_l",
+                )
+            )
+            session.commit()
+
+        vault.db.run_task(seed_face)
+        pic = vault.db.run_immediate_read_task(lambda s: s.get(Picture, pic_id))
+        task = FaceModelRefreshTask(
+            vault.db, SimpleNamespace(insightface_model_pack="auraface"), [pic]
+        )
+        task._insightface_app = object()  # a source that does not load is not detected
+        _refuse_reads(monkeypatch, errno.EACCES)
+
+        task._run_task()
+
+        faces = vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(Face.face_index, Face.model_pack).where(
+                    Face.picture_id == pic_id
+                )
+            ).all()
+        )
+        held = vault.db.unprocessable_images.is_suppressed(pic_id)
+        assert (faces, held) == ([(0, "buffalo_l")], True)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")

@@ -323,12 +323,14 @@ class FaceModelRefreshTask(BaseTask):
 
         Returns ``{picture_id: list[Face]}``. A picture maps to an empty list
         when it produced no usable detections - including an unsupported type or
-        an unreadable file (``_load_detection_units`` returns ``[]`` and logs);
-        the refresh writer turns that into a sentinel row stamped with the new
-        pack, so it is not re-selected forever. A picture is OMITTED from the
-        dict only on a transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk) so the caller leaves its rows
-        stale for the finder to retry rather than wiping faces on a blip.
+        a file that is gone or will not decode (``_load_detection_units``
+        returns ``[]`` and logs); the refresh writer turns that into a sentinel
+        row stamped with the new pack, so it is not re-selected forever. A
+        picture is OMITTED from the dict on a transient failure (an exception
+        while loading frames, a batched-detection error for its chunk, or a file
+        that exists and cannot be read for now, which is held with
+        ``hold_unreadable``) so the caller leaves its rows stale for the finder
+        to retry rather than wiping faces on a blip.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -349,6 +351,14 @@ class FaceModelRefreshTask(BaseTask):
                     pic.id,
                     exc,
                 )
+                continue
+            if not pic_units and self._db.unprocessable_images.hold_unreadable(
+                pic.id,
+                str(
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+                ),
+                reason="face refresh source could not be read",
+            ):
                 continue
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
