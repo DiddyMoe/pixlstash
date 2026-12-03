@@ -206,6 +206,37 @@ def test_project_export_is_valid_zip():
         gc.collect()
 
 
+def test_project_export_member_names_stay_inside_the_archive_root():
+    """Project and attachment names become member paths, and whoever extracts
+    the archive resolves `..` in them, so each must be one plain component."""
+    temp_dir, client, server = _setup()
+    try:
+        project_id = client.post("/projects", json={"name": ".."}).json()["id"]
+        _attach(client, project_id, "../../../evil.txt")
+        _attach(client, project_id, "..\\..\\..\\win.txt")
+        _attach(client, project_id, "CON.txt")
+        _attach(client, project_id, "Report (final).pdf")
+
+        resp = client.get(f"/projects/{project_id}/export")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            names = zf.namelist()
+        for name in names:
+            parts = re.split(r"[/\\]", name)
+            assert not {"", ".", ".."} & set(parts), names
+        assert {n.split("/")[0] for n in names} == {"unnamed"}, names
+        assert {n.split("/attachments/")[1] for n in names if "/attachments/" in n} == {
+            "evil.txt",
+            "win.txt",
+            "CON_.txt",
+            "Report (final).pdf",
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_project_export_does_not_hold_the_archive_in_memory():
     """The archive holds every picture the project reaches, so it is built on
     disk: memory stays far below its size."""

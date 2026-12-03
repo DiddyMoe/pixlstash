@@ -49,7 +49,10 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.path_utils import resolve_path_within
-from pixlstash.utils.service.export_utils import _WatermarkSink
+from pixlstash.utils.service.export_utils import (
+    _safe_archive_stem,
+    _WatermarkSink,
+)
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_project_assignments,
@@ -836,8 +839,8 @@ def create_router(server) -> APIRouter:
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
-            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed").strip()
-            return slug[:64] or "unnamed"
+            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed")[:64]
+            return _safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
             """Return a deduplicated variant of name, updating used in-place."""
@@ -1035,7 +1038,8 @@ def create_router(server) -> APIRouter:
                     if not os.path.isfile(full):
                         continue
                     fname = _unique_name(
-                        used_attachment_names, att["original_filename"]
+                        used_attachment_names,
+                        _safe_archive_stem(att["original_filename"], "attachment"),
                     )
                     try:
                         zf.write(
