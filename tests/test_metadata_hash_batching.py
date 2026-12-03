@@ -810,6 +810,54 @@ def test_assigning_a_selection_to_a_person_reads_its_faces_together(server, clie
     assert assignment()[0] == dict.fromkeys([*with_face, scanned_empty])
 
 
+def test_deleting_a_project_re_homes_its_pictures_in_one_read(server, client):
+    """A deleted project's pictures move to the lowest project they keep.
+
+    A query per picture runs on the single writer thread, ahead of every
+    queued write, for each picture the project held.
+    """
+    picture_ids = _create_pictures(server, 5)
+    shared, alone = picture_ids[:4], picture_ids[4]
+
+    def _file(session):
+        deleted, low, high = (Project(name=f"re-home-{n}") for n in range(3))
+        session.add_all([deleted, low, high])
+        session.flush()
+        low_id, high_id = sorted([low.id, high.id])
+        for pid in picture_ids:
+            session.add(PictureProjectMember(picture_id=pid, project_id=deleted.id))
+            session.get(Picture, pid).project_id = deleted.id
+        for pid in shared:
+            # The higher id first, so the first row found is not the answer.
+            session.add(PictureProjectMember(picture_id=pid, project_id=high_id))
+            session.add(PictureProjectMember(picture_id=pid, project_id=low_id))
+        session.commit()
+        return deleted.id, low_id
+
+    deleted_id, low_id = server.vault.db.run_task(_file)
+
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        response = client.delete(f"{API}/projects/{deleted_id}")
+    assert response.status_code == 200, response.text
+    assert [
+        sql
+        for sql in counter.full_statements
+        if sql.startswith("select") and re.search(r"\.(picture_)?id = \?", sql)
+    ] == []
+
+    homes = server.vault.db.run_task(
+        lambda session: dict(
+            session.execute(
+                sa_select(Picture.id, Picture.project_id).where(
+                    Picture.id.in_(picture_ids)
+                )
+            ).all()
+        )
+    )
+    assert homes == {**dict.fromkeys(shared, low_id), alone: None}
+
+
 def test_a_set_member_write_checks_its_pictures_in_one_read(server, client):
     """Adding to or replacing a set's members checks every id in one read.
 
