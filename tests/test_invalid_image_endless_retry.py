@@ -37,9 +37,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PIL import Image as PILImage
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from pixlstash.db_models import Picture, Quality, Tag
+from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.picture import LikenessParameter
 from pixlstash.event_types import EventType
 from pixlstash.services import scrapheap_service
@@ -48,12 +48,16 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import image_embedding_task as embedding_module
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.likeness_task import LikenessTask
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
+from pixlstash.tasks.orientation_task import OrientationTask
 from pixlstash.tasks.quality_task import QualityTask
+from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.task_outcome import Outcome, Reason, RetryHold, outcomes_payload
 from pixlstash.utils.image_processing import media_load
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -630,6 +634,124 @@ def test_a_thumbnail_source_without_read_permission_is_held_until_it_reads(tmp_p
         task = MissingThumbnailFinder(vault.db).find_task()
         assert task is not None and task.params["picture_ids"] == [pic_id]
         assert task._run_task() == {"changed_count": 1}
+
+
+def _picture_column(vault, pic_id: int, column: str):
+    return vault.db.run_immediate_read_task(
+        lambda session: getattr(session.get(Picture, pic_id), column)
+    )
+
+
+def _stored_quality(vault, pic):
+    QualityTask(database=vault.db, pictures=[pic])._run_task()
+    return vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Quality.sharpness).where(Quality.picture_id == pic.id)
+        ).first()
+    )
+
+
+def _stored_text_score(vault, pic):
+    TextScoreTask(vault.db, [pic])._run_task()
+    return _picture_column(vault, pic.id, "text_score")
+
+
+class _ReaderOfOther:
+    """Reads ``other.png`` (no text in it) and nothing else."""
+
+    def read_text(self, paths):
+        return {path: [] for path in paths if path.endswith("other.png")}
+
+
+def _stored_ocr_text(vault, pic):
+    # A batch the reader returns nothing for is the model failing, so a
+    # picture it does read rides along.
+    other = os.path.join(os.path.dirname(pic.file_path), "other.png")
+    PILImage.new("RGB", (8, 8), "red").save(other)
+    other_pic = SimpleNamespace(id=_seed_picture(vault, other), file_path=other)
+    OcrTask(vault.db, _ReaderOfOther(), [pic, other_pic])._run_task()
+    return _picture_column(vault, pic.id, "ocr_text")
+
+
+def _stored_faces(vault, pic):
+    engine = SimpleNamespace(
+        insightface_model_pack="buffalo_l", keep_models_in_memory=True
+    )
+    task = FaceExtractionTask(vault.db, engine, [pic])
+    task._insightface_app = object()  # a source that does not load is not detected
+    task._run_task()
+    for write in task.pending_writes:
+        write.result(timeout=10)
+    faces = vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Face.face_index).where(Face.picture_id == pic.id)
+        ).all()
+    )
+    return faces or None
+
+
+def _stored_orientation(vault, pic):
+    OrientationTask(vault.db, [pic])._run_task()
+    return _picture_column(vault, pic.id, "orientation")
+
+
+@pytest.mark.parametrize(
+    ("name", "stage"),
+    [
+        ("pic.jpg", _stored_quality),
+        ("pic.jpg", _stored_text_score),
+        ("pic.jpg", _stored_ocr_text),
+        ("pic.jpg", _stored_faces),
+        ("clip.mp4", _stored_faces),
+        ("pic.jpg", _stored_orientation),
+    ],
+    ids=["quality", "text-score", "ocr", "faces", "video-faces", "orientation"],
+)
+def test_a_source_that_cannot_be_read_gets_no_result_and_is_held(
+    tmp_path, monkeypatch, name, stage
+):
+    """These stages store a final "nothing here" (a -1 score, no text, a
+    no-face row, upright) that no finder selects again. A file that cannot be
+    read for now (no permission, an I/O error) gets none of it and is held
+    until it reads.
+    """
+    path = _write_corrupt_jpeg(tmp_path / name)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic = SimpleNamespace(
+            id=_seed_picture(vault, path),
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+            description=None,
+        )
+        _refuse_reads(monkeypatch, errno.EACCES)
+
+        stored = stage(vault, pic)
+
+        held = vault.db.unprocessable_images.is_suppressed(pic.id)
+        assert (stored, held) == (None, True)
+
+
+def test_a_source_another_stage_already_holds_gets_no_result_either(
+    tmp_path, monkeypatch
+):
+    """A batch claimed before another stage held the picture still runs it."""
+    path = _write_corrupt_jpeg(tmp_path / "pic.jpg")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic = SimpleNamespace(
+            id=_seed_picture(vault, path),
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+        )
+        _refuse_reads(monkeypatch, errno.EACCES)
+        assert vault.db.unprocessable_images.hold_unreadable(pic.id, path)
+
+        assert _stored_quality(vault, pic) is None
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")

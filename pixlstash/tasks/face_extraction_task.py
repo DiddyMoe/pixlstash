@@ -839,6 +839,14 @@ class FaceExtractionTask(BaseTask):
                         file_path, self.INFERENCE_MAX_SIDE
                     )
                 image_load_s += time.time() - read_start
+                if (
+                    img is None
+                    and need_faces
+                    and self._db.unprocessable_images.hold_unreadable(
+                        pic.id, file_path, reason="face source could not be read"
+                    )
+                ):
+                    continue
 
                 if img is not None and need_faces:
                     faces = batched_detections.get(file_path)
@@ -901,6 +909,10 @@ class FaceExtractionTask(BaseTask):
                         read_start = time.time()
                         frames, inv_scale = self._read_video_frames(file_path)
                         image_load_s += time.time() - read_start
+                    if not frames and self._db.unprocessable_images.hold_unreadable(
+                        pic.id, file_path, reason="face source could not be read"
+                    ):
+                        continue
                     first_frame = None
                     first_bboxes = []
                     if frames:

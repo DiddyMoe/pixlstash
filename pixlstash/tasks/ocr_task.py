@@ -43,9 +43,10 @@ class OcrTask(BaseTask):
     """Reads the text in a batch of pictures and stores it with word boxes.
 
     Every picture handed in gets ``ocr_text`` written, ``""`` when nothing was
-    read or its file could not be opened, so it is not selected again. When the
-    reader returns nothing for the whole batch the task fails and writes
-    nothing: that is the model, not the pictures.
+    read or its file could not be opened, so it is not selected again. A file
+    that exists but cannot be read for now is held instead and gets nothing.
+    When the reader returns nothing for the whole batch the task fails and
+    writes nothing: that is the model, not the pictures.
 
     Args:
         database: Vault database instance.
@@ -135,7 +136,16 @@ class OcrTask(BaseTask):
             if path in path_to_id:
                 results[path_to_id[path]] = lines
         skipped = [pid for pid in results if pid not in path_to_id.values()]
-        failed = [pid for path, pid in path_to_id.items() if path not in lines_by_path]
+        failed = []
+        for path, pid in path_to_id.items():
+            if path in lines_by_path:
+                continue
+            if self._db.unprocessable_images.hold_unreadable(
+                pid, path, reason="OCR source could not be read"
+            ):
+                del results[pid]
+            else:
+                failed.append(pid)
         if skipped or failed:
             logger.warning(
                 "OcrTask: stored as having no text: %s (not a still image or no "

@@ -55,6 +55,10 @@ class TextScoreTask(BaseTask):
                 self._db.image_root, pic.file_path
             )
             img = ImageUtils.load_image_reduced(str(file_path), self.MAX_SIDE)
+            if img is None and self._db.unprocessable_images.hold_unreadable(
+                pic.id, str(file_path), reason="text score source could not be read"
+            ):
+                continue
             if img is None:
                 score = -1.0
             else:

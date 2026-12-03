@@ -28,7 +28,10 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_NORMAL,
+    read_orientation,
+)
 from pixlstash.utils.sql_chunking import not_in_json
 
 logger = get_logger(__name__)
@@ -61,11 +64,23 @@ class OrientationTask(BaseTask):
             )
             if not file_path:
                 continue
-            # read_orientation never raises: an unreadable or orientation-less
-            # file reports 1, which is what the decoders assume anyway. Writing
-            # that is what makes the probe terminate instead of re-selecting the
-            # same rows for ever.
-            updates.append((int(pic.id), read_orientation(str(file_path))))
+            # read_orientation never raises: an orientation-less file, or one
+            # whose tag is unreadable, reports 1, which is what the decoders
+            # assume anyway. Writing that is what makes the probe terminate
+            # instead of re-selecting the same rows for ever. A file that
+            # cannot be opened at all for now also reports 1, so it is held
+            # and read again later rather than stored as upright.
+            orientation = read_orientation(str(file_path))
+            if (
+                orientation == ORIENTATION_NORMAL
+                and self._db.unprocessable_images.hold_unreadable(
+                    pic.id,
+                    str(file_path),
+                    reason="orientation source could not be read",
+                )
+            ):
+                continue
+            updates.append((int(pic.id), orientation))
 
         if not updates:
             return {"changed_count": 0, "changed": []}

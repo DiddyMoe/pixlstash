@@ -270,16 +270,16 @@ class UnprocessableImageRegistry:
     ) -> bool:
         """Hold *picture_id* out while its file exists and refuses to be read.
 
-        For a stage with no retry hold of its own (the thumbnail task), whose
-        picture would otherwise be selected again on every sweep while a read
-        keeps failing. It is not a verdict on the file: the entry is pinned to
+        For a stage with no retry hold of its own, which would otherwise select
+        the picture again on every sweep or store its "nothing here" result for
+        good. It is not a verdict on the file: the entry is pinned to
         nothing and lives only while the file still stats and its first byte
         still cannot be read, so it lifts within :attr:`ACTIVE_CACHE_TTL_S` of
         the file reading again, with no change to the file.
 
-        Refused when the file cannot be stat'd (the missing-file purge and
-        :meth:`mark_unreachable` own that), when the file reads, and when the
-        picture already has an entry.
+        Nothing is recorded when the file cannot be stat'd (the missing-file
+        purge and :meth:`mark_unreachable` own that), when the file reads, or
+        when the picture already has an entry.
 
         Args:
             picture_id: The picture whose file could not be read.
@@ -287,7 +287,8 @@ class UnprocessableImageRegistry:
             reason: Short description, for the one-time log line.
 
         Returns:
-            ``True`` if a new hold was recorded.
+            ``True`` if the file exists and cannot be read, whether or not this
+            call recorded the hold: the caller stores no result for it.
         """
         if picture_id is None or not file_path:
             return False
@@ -300,7 +301,7 @@ class UnprocessableImageRegistry:
             return False
         with self._lock:
             if pid in self._entries:
-                return False
+                return True
             if len(self._entries) >= self._max_entries:
                 logger.warning(
                     "UnprocessableImageRegistry: cap (%d) reached; NOT holding "
@@ -310,7 +311,7 @@ class UnprocessableImageRegistry:
                     pid,
                     file_path,
                 )
-                return False
+                return True
             self._entries[pid] = (file_path, _UNREADABLE, _UNREADABLE)
             self._active_cache = None
         logger.warning(

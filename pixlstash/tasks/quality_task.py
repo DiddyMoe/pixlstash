@@ -192,6 +192,12 @@ class QualityTask(BaseTask):
                 # Fallback: not preloaded (added after on_queued, or preload failed).
                 img = ImageUtils.load_image_reduced(file_path, self.FULL_IMAGE_MAX_SIDE)
             if img is None:
+                # The sentinel is final, so a file that cannot be read for now
+                # (no permission, an I/O error) gets none and is scored later.
+                if self._db.unprocessable_images.hold_unreadable(
+                    pic.id, file_path, reason="quality source could not be read"
+                ):
+                    continue
                 skipped_pics.append(pic)
             else:
                 shape_groups[img.shape].append((pic, img))
