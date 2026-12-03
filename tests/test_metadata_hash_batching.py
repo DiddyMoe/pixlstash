@@ -778,6 +778,61 @@ def test_a_set_member_write_checks_its_pictures_in_one_read(server, client):
     ) == ({"status": "success", "members": 5, "removed": 1}, 0)
 
 
+def test_changing_a_person_reads_their_pictures_in_one_read(server, client):
+    """A person's new description clears their pictures' derived text in one read.
+
+    A ``session.get`` per picture is a whole-row SELECT on the single writer
+    thread inside the open write transaction, once for every picture the
+    person appears in.
+    """
+    picture_ids = _create_pictures(server, 6)
+
+    def _add_faces(session):
+        character = Character(name="identity-batch")
+        session.add(character)
+        session.flush()
+        for face_index, pid in enumerate(picture_ids):
+            pic = session.get(Picture, pid)
+            pic.description = f"described {pid}"
+            pic.text_embedding = b"\0" * 8
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=face_index,
+                    bbox=[0, 0, 10, 10],
+                    character_id=character.id,
+                )
+            )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_add_faces)
+
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        response = client.patch(
+            f"{API}/characters/{character_id}", json={"description": "changed"}
+        )
+    assert response.status_code == 200, response.text
+    single_reads = sum(
+        sql.endswith("from picture where picture.id = ?")
+        for sql in counter.full_statements
+    )
+
+    derived = server.vault.db.run_task(
+        lambda session: {
+            pid: (
+                session.get(Picture, pid).description,
+                session.get(Picture, pid).text_embedding,
+            )
+            for pid in picture_ids
+        }
+    )
+    assert derived == dict.fromkeys(picture_ids, (None, None))
+    assert single_reads == 0
+
+
 # ---------------------------------------------------------------------------
 # Columns the writer-thread picture SELECTs fetch
 # ---------------------------------------------------------------------------

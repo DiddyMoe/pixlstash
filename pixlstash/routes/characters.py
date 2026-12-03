@@ -21,6 +21,7 @@ from fastapi import (
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import exists, func
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, delete, select, update
 from starlette.concurrency import run_in_threadpool
 
@@ -1140,22 +1141,33 @@ def create_router(server) -> APIRouter:
                     # the description is frozen on a locked picture (rule 3): skip
                     # clearing it there. Character reassignment itself stays allowed.
                     if identity_changed:
-                        character_pic_ids = [
-                            face.picture_id
-                            for face in session.exec(
-                                select(Face).where(Face.character_id == id)
+                        with session.no_autoflush:
+                            character_pics = session.exec(
+                                select(Picture)
+                                .where(
+                                    Picture.id.in_(
+                                        select(Face.picture_id).where(
+                                            Face.character_id == id
+                                        )
+                                    )
+                                )
+                                .options(
+                                    load_only(
+                                        Picture.id,
+                                        Picture.description,
+                                        Picture.text_embedding,
+                                        Picture.metadata_hash,
+                                    )
+                                )
                             ).all()
-                            if face.picture_id is not None
-                        ]
-                        locked_pics = locked_picture_ids(session, character_pic_ids)
-                        for pic_id in character_pic_ids:
-                            with session.no_autoflush:
-                                pic = session.get(Picture, pic_id)
-                            if pic:
-                                if pic.id not in locked_pics:
-                                    pic.description = None
-                                pic.text_embedding = None
-                                session.add(pic)
+                        locked_pics = locked_picture_ids(
+                            session, [pic.id for pic in character_pics]
+                        )
+                        for pic in character_pics:
+                            if pic.id not in locked_pics:
+                                pic.description = None
+                            pic.text_embedding = None
+                            session.add(pic)
 
                     if name_changing:
                         # **Renaming a person renames their FOLDER; it moves no
