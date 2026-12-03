@@ -739,6 +739,77 @@ def test_assigning_unscanned_pictures_to_a_person_rehashes_them_in_one_flush(
     assert writes == 1
 
 
+def test_assigning_a_selection_to_a_person_reads_its_faces_together(server, client):
+    """Assigning and unassigning a selection read its faces in one query.
+
+    A query per picture, and a re-read per assigned face, runs on the single
+    writer thread: a whole filtered grid holds every other write for seconds.
+    """
+    picture_ids = _create_pictures(server, 6)
+    with_face, scanned_empty, unscanned = (
+        picture_ids[:4],
+        picture_ids[4],
+        picture_ids[5],
+    )
+
+    def _add_faces(session):
+        character = Character(name="selection-batch")
+        session.add(character)
+        for face_index, pid in enumerate(with_face):
+            session.add(
+                Face(
+                    picture_id=pid,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[0, 0, 10 + face_index, 10],
+                )
+            )
+        # Extraction ran on this one and found nobody.
+        session.add(Face(picture_id=scanned_empty, frame_index=0, face_index=-1))
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_add_faces)
+    url = f"{API}/characters/{character_id}/faces"
+
+    def per_row_reads(method) -> list[str]:
+        with _HashHookStatementCounter(server) as counter:
+            server.vault.db.run_task(lambda session: counter.bind_current_thread())
+            response = client.request(method, url, json={"picture_ids": picture_ids})
+        assert response.status_code == 200, response.text
+        return [
+            sql
+            for sql in counter.full_statements
+            if sql.startswith("select") and re.search(r"\.(picture_)?id = \?", sql)
+        ]
+
+    def assignment():
+        return server.vault.db.run_task(
+            lambda session: (
+                {
+                    picture_id: character_id
+                    for picture_id, character_id in session.execute(
+                        sa_select(Face.picture_id, Face.character_id).where(
+                            Face.picture_id.in_(picture_ids)
+                        )
+                    )
+                },
+                {
+                    pid: session.get(Picture, pid).pending_character_id
+                    for pid in (scanned_empty, unscanned)
+                },
+            )
+        )
+
+    assert per_row_reads("POST") == []
+    assert assignment() == (
+        {**dict.fromkeys(with_face, character_id), scanned_empty: None},
+        {scanned_empty: None, unscanned: character_id},
+    )
+    assert per_row_reads("DELETE") == []
+    assert assignment()[0] == dict.fromkeys([*with_face, scanned_empty])
+
+
 def test_a_set_member_write_checks_its_pictures_in_one_read(server, client):
     """Adding to or replacing a set's members checks every id in one read.
 

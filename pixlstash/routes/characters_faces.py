@@ -36,6 +36,7 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.sql_chunking import in_json
 from pixlstash.utils.sqlite_ints import SqliteInt, parse_sqlite_int
 
 logger = get_logger(__name__)
@@ -340,26 +341,40 @@ def create_router(server) -> APIRouter:
                 bootstrap_refs = []
                 deferred_multi_face = []
 
-                # Only pending_character_id changes in this loop and nothing
+                # Only pending_character_id changes in this block and nothing
                 # reads it back, so the changes flush together below.
                 with session.no_autoflush:
+                    # The selection's face rows in one read: a selection can be
+                    # a whole filtered grid, and this runs on the writer.
+                    faces_by_picture: dict[int, list[Face]] = {}
+                    for face in session.exec(
+                        select(Face)
+                        .where(in_json(Face.picture_id, selection_picture_ids))
+                        .order_by(Face.id)
+                    ).all():
+                        faces_by_picture.setdefault(face.picture_id, []).append(face)
+                    # No face row at all: extraction has not run yet, so the
+                    # assignment waits until it does.
+                    unscanned_ids = [
+                        pic_id
+                        for pic_id in selection_picture_ids
+                        if pic_id not in faces_by_picture
+                    ]
+                    if unscanned_ids:
+                        for pic in session.exec(
+                            select(Picture).where(in_json(Picture.id, unscanned_ids))
+                        ).all():
+                            pic.pending_character_id = character_id
+                            session.add(pic)
                     for pic_id in selection_picture_ids:
-                        faces = Face.find(session, picture_id=pic_id)
+                        # A face_index of -1 records that extraction ran and
+                        # found no face.
+                        faces = [
+                            face
+                            for face in faces_by_picture.get(pic_id, [])
+                            if face.face_index != -1
+                        ]
                         if not faces:
-                            # Face.find excludes sentinel records (face_index == -1),
-                            # so an empty result means either extraction hasn't run yet
-                            # or ran and found nothing.  Check for any record at all.
-                            any_face_id = session.exec(
-                                select(Face.id)
-                                .where(Face.picture_id == pic_id)
-                                .limit(1)
-                            ).first()
-                            if any_face_id is None:
-                                # Extraction not yet run; defer assignment until it does.
-                                pic = session.get(Picture, pic_id)
-                                if pic is not None:
-                                    pic.pending_character_id = character_id
-                                    session.add(pic)
                             continue
 
                         if not reference_faces and len(faces) > 1:
@@ -410,8 +425,6 @@ def create_router(server) -> APIRouter:
                 face.character_id = character_id
                 session.add(face)
             session.flush()
-            for face in unique_faces:
-                session.refresh(face)
             character = session.get(Character, character_id)
             if character is not None:
                 # Issue #125: a character may belong to several projects, so the
@@ -545,13 +558,16 @@ def create_router(server) -> APIRouter:
         ):
             faces = []
             if picture_ids:
-                for pic_id in picture_ids:
-                    pic_faces = Face.find(session, picture_id=pic_id)
-                    for face in pic_faces:
-                        if face.character_id == character_id:
-                            face.character_id = None
-                            session.add(face)
-                            faces.append(face)
+                for face in session.exec(
+                    select(Face).where(
+                        in_json(Face.picture_id, picture_ids),
+                        Face.face_index != -1,
+                        Face.character_id == character_id,
+                    )
+                ).all():
+                    face.character_id = None
+                    session.add(face)
+                    faces.append(face)
             elif face_ids:
                 for face_id in face_ids:
                     face = session.get(Face, face_id)
