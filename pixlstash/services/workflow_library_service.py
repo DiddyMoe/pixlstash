@@ -268,7 +268,9 @@ def _read_vault_once(db, key: tuple, read: Callable[[], _T]) -> _T:
     finally:
         with _VAULT_READS_LOCK:
             del flights[(key, generation)]
-            if flight.error is None:
+            # A read the vault changed under can finish after one taken since.
+            stored = results.get(key)
+            if flight.error is None and (stored is None or stored[0] <= generation):
                 results[key] = (generation, flight.result)
                 results.move_to_end(key)
                 while len(results) > _VAULT_READS_KEPT:

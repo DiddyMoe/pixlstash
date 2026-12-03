@@ -2371,6 +2371,38 @@ def test_grid_opens_at_once_share_one_read_of_the_vault(store, monkeypatch):
     assert len(found) == 2 and found[0] == found[1]
 
 
+def test_a_read_that_finishes_late_does_not_replace_a_newer_one(store, monkeypatch):
+    """A read the vault changed under, finishing after a read taken since, leaves
+    the newer result kept: the next open is answered without reading again."""
+    reading, release = threading.Event(), threading.Event()
+    reads = []
+    real = workflow_library_service.recipe_picture_counts
+
+    def first_is_slow(session):
+        reads.append(1)
+        if len(reads) == 1:
+            reading.set()
+            release.wait(5)
+        return real(session)
+
+    monkeypatch.setattr(
+        workflow_library_service, "recipe_picture_counts", first_is_slow
+    )
+    _filed_picture(store, "before.png", "t" * 64)
+    vault = SimpleNamespace(db=store.vault, library_uuid=LIBRARY)
+    late = threading.Thread(target=lambda: read_variant_picture_counts(vault))
+    late.start()
+    assert reading.wait(5)
+    _filed_picture(store, "during.png", "t" * 64)
+    newer = read_variant_picture_counts(vault)
+    release.set()
+    late.join(5)
+
+    assert read_variant_picture_counts(vault) == newer
+    assert newer["t" * 64] == 2
+    assert len(reads) == 2
+
+
 def test_a_picture_with_no_graph_is_marked_scanned_rather_than_re_read(store):
     """Absence is the ordinary case, and must not cost a second read."""
     name = write_png(Path(store.image_root), "bare.png")
