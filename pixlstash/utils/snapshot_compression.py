@@ -205,7 +205,7 @@ def compress_snapshot(
         OSError: If the source cannot be read or the destination written.
         zstandard.ZstdError: If compression fails.
     """
-    cctx = zstandard.ZstdCompressor(level=_COMPRESSION_LEVEL)
+    cctx = zstandard.ZstdCompressor(level=_COMPRESSION_LEVEL, write_checksum=True)
 
     def _write_archive(dst: BinaryIO) -> None:
         with (

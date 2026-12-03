@@ -18,6 +18,7 @@ import errno
 import io
 import json
 import os
+import random
 import shutil
 import sqlite3
 import stat
@@ -568,6 +569,33 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     scratch_before = _scratch_dirs(temp_root)
 
     destination = os.path.join(temp_root, f"damaged-{damage}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
+def test_a_compressed_archive_with_a_changed_byte_is_refused(temp_root, capsys):
+    """Tar keeps no checksum of a file's contents, so a byte changed inside a
+    picture restored that picture wrong and exited 0."""
+    source = _install(temp_root, "corrupted")
+    picture = random.Random(0).randbytes(64 * 1024)
+    with open(os.path.join(source["library_dir"], "picture-1.jpg"), "wb") as fh:
+        fh.write(picture)
+    archive = os.path.join(temp_root, "corrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    with open(archive, "rb") as fh:
+        data = bytearray(fh.read())
+    # Random bytes do not compress, so zstd stores them as they are.
+    at = data.find(picture[32768:32832])
+    assert at > 0
+    data[at] ^= 1
+    with open(archive, "wb") as fh:
+        fh.write(data)
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, "corrupted-restored")
     assert _restore(source, archive, destination) == 1
     assert "Could not read the archive" in capsys.readouterr().err
     assert _scratch_dirs(temp_root) == scratch_before
