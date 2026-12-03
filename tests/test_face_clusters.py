@@ -107,6 +107,39 @@ def test_cohesion_builds_no_pair_matrix():
     assert peak < 3000 * 3000 * 8 // 100
 
 
+def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
+    monkeypatch,
+):
+    """Average linkage holds every pair of faces, so a person with more than
+    ``_MOST_LINKED`` is linked on a sample; the others join the group they are
+    most like, or stay unclustered as a stranger does."""
+    rng = np.random.default_rng(41)
+    looks = [rng.standard_normal(DIM) for _ in range(3)]
+    faces = [
+        (pid, looks[pid % 3] + rng.standard_normal(DIM) * 0.5) for pid in range(1, 301)
+    ]
+    faces += [(pid, rng.standard_normal(DIM)) for pid in range(1001, 1006)]
+    exact_clusters, exact_unclustered = cluster_faces(faces)
+    linked = []
+    real_linkage = face_clusters.linkage
+
+    def counted_linkage(units, **kwargs):
+        linked.append(len(units))
+        return real_linkage(units, **kwargs)
+
+    monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
+    monkeypatch.setattr(face_clusters, "_MOST_LINKED", 60, raising=False)
+    clusters, unclustered = cluster_faces(faces)
+    assert linked == [60]
+    assert [[pid for pid, _ in c.members] for c in clusters] == [
+        [pid for pid, _ in c.members] for c in exact_clusters
+    ]
+    assert unclustered == exact_unclustered == list(range(1001, 1006))
+    assert [c.cohesion for c in clusters] == pytest.approx(
+        [c.cohesion for c in exact_clusters]
+    )
+
+
 def test_ranked_by_likeness_puts_the_centre_first_and_its_twin_above_others():
     a, b = _person(), _person()
     faces = _faces_of(a, range(1, 6)) + _faces_of(b, range(11, 16))
