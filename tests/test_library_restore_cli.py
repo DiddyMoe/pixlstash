@@ -454,6 +454,32 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     assert not os.path.exists(destination)
 
 
+def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch
+):
+    """The manifest is checked after the archive's hub.db, with its users and
+    tokens, is copied to a temporary directory; a refusal removes that copy."""
+    source = _install(temp_root, "no-uuid")
+    system_tmp = os.path.join(temp_root, "no-uuid-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    archive = os.path.join(temp_root, "no-uuid.tar")
+    with tarfile.open(archive, "w") as tar:
+        for name, data in (("manifest.json", b"{}"), ("hub.db", b"hub")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, "no-uuid-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "without a library uuid" in capsys.readouterr().err
+    assert [
+        entry
+        for entry in os.listdir(system_tmp)
+        if entry.startswith("pixlstash-restore-peek-")
+    ] == []
+
+
 @pytest.mark.parametrize(
     "member_name",
     [

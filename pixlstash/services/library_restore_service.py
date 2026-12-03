@@ -469,7 +469,11 @@ def _peek(archive: str) -> tuple[dict, str, str]:
             f"{archive} is missing {', '.join(sorted(missing))}; it is not a "
             "PixlStash backup this can restore."
         )
-    manifest = _read_manifest(peek_dir, archive)
+    try:
+        manifest = _read_manifest(peek_dir, archive)
+    except RestoreError:
+        remove_scratch(peek_dir)
+        raise
     return manifest, os.path.join(peek_dir, _HUB_NAME), peek_dir
 
 
