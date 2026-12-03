@@ -2,6 +2,7 @@ import ast
 import asyncio
 import os
 import re
+import weakref
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -67,7 +68,11 @@ _thumbnail_executor = ThreadPoolExecutor(
 
 
 def register_routes(router, server):
-    thumbnail_generation_locks: dict[int, asyncio.Lock] = {}
+    # Weak values: a picture's lock lives only while a request holds or awaits
+    # it, so the map does not keep one per picture ever built.
+    thumbnail_generation_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+        weakref.WeakValueDictionary()
+    )
 
     def clear_thumbnail_runtime_cache() -> None:
         thumbnail_generation_locks.clear()
