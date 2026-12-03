@@ -1002,7 +1002,10 @@ def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
     for path in written:
         folder = os.path.dirname(path)
         assert os.path.dirname(folder) == str(system_tmp)
-        assert os.stat(folder).st_mode & 0o077 == 0
+        if os.name != "nt":
+            # Windows synthesises st_mode (0o777 for any folder); its ACL is
+            # not visible here.
+            assert os.stat(folder).st_mode & 0o077 == 0
 
 
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
