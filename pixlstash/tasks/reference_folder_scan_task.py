@@ -243,7 +243,7 @@ class ReferenceFolderScanTask(BaseTask):
                 rf.layout_unfiled,
             )
 
-        config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
+        config = self._db.run_immediate_read_task(fetch_folder_config)
         (
             self._tags_suffix,
             self._description_suffix,
@@ -1186,7 +1186,7 @@ class ReferenceFolderScanTask(BaseTask):
                     out.setdefault(pic_id, []).append(tag)
             return out
 
-        return self._db.run_task(fetch, priority=DBPriority.LOW)
+        return self._db.run_immediate_read_task(fetch)
 
     def _reconcile_sidecar(
         self,

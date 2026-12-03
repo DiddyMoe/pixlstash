@@ -12,7 +12,9 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 import os
 import shutil
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, ReferenceFolder, Tag
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
@@ -826,6 +829,48 @@ def test_scan_exports_missing_sidecars_when_sync_enabled(server, tmp_path):
     pic = _picture(server, pic_id)
     assert pic.tags_file == tags_path
     assert pic.description_file == desc_path
+
+
+def test_scan_exports_sidecars_while_other_writes_hold_the_writer(server, tmp_path):
+    """A scan reads its folder's settings and tags without queuing for the writer.
+
+    Only its own writes wait for queued ones, so the walk and the export of a
+    missing sidecar go ahead while an import or a tagging pass fills the queue.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(
+        server,
+        folder_dir,
+        sync_tags=True,
+        tags_suffix="_tags.txt",
+        description_suffix="_description.txt",
+    )
+    img = _make_image(folder_dir, "dog.png")
+    _index_picture(server, folder_id, img, tags=["dog"])
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+
+    holding, release = threading.Event(), threading.Event()
+
+    def hold_writer(session: Session):
+        holding.set()
+        release.wait(60)
+
+    held = server.vault.db.submit_task(hold_writer, priority=DBPriority.IMMEDIATE)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert holding.wait(10)
+            scan = pool.submit(_run_scan, server, folder_id, folder_dir)
+            deadline = time.monotonic() + 5
+            while not os.path.isfile(tags_path) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            exported_while_held = os.path.isfile(tags_path)
+        finally:
+            release.set()
+            held.result(timeout=60)
+        scan.result(timeout=60)
+
+    assert exported_while_held
+    assert _read(tags_path) == "dog"
 
 
 def test_scan_does_not_create_empty_sidecars(server, tmp_path):
