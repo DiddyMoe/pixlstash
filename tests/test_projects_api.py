@@ -3,6 +3,7 @@
 import gc
 import json
 import os
+import re
 import tempfile
 import time
 import tracemalloc
@@ -10,10 +11,13 @@ import zipfile
 from io import BytesIO
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
+from pixlstash.db_models.entity_project import PictureSetProjectMember
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.server import Server
 from tests.utils import API_PREFIX, upload_pictures_and_wait
 
@@ -218,6 +222,87 @@ def test_project_export_does_not_hold_the_archive_in_memory():
             tracemalloc.stop()
         assert received > size
         assert peak < size // 3, f"{peak} bytes allocated for a {received}-byte zip"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_reads_a_sets_pictures_in_one_query():
+    """The export lists a set's pictures in one query, not one per picture,
+    and still leaves out a deleted one."""
+    temp_dir, client, server = _setup()
+    try:
+        project_id = client.post("/projects", json={"name": "ManyPictures"}).json()[
+            "id"
+        ]
+        count = 30
+        for n in range(count):
+            with open(
+                os.path.join(server.vault.image_root, f"many_{n}.png"), "wb"
+            ) as f:
+                f.write(b"picture")
+
+        def seed(session):
+            picture_set = PictureSet(name="Many")
+            pictures = [
+                Picture(
+                    file_path=f"many_{n}.png",
+                    format="png",
+                    width=10,
+                    height=10,
+                    size_bytes=7,
+                    deleted=n == 0,
+                )
+                for n in range(count)
+            ]
+            session.add_all([picture_set, *pictures])
+            session.flush()
+            session.add(
+                PictureSetProjectMember(set_id=picture_set.id, project_id=project_id)
+            )
+            session.add_all(
+                PictureSetMember(set_id=picture_set.id, picture_id=p.id)
+                for p in pictures
+            )
+            session.commit()
+
+        server.vault.db.run_task(seed)
+
+        real_read = server.vault.db.run_immediate_read_task
+        picture_reads = []
+
+        def counting_read(fn, *args, **kwargs):
+            if fn.__name__ != "gather":
+                return real_read(fn, *args, **kwargs)
+
+            def gather(session, *inner_args):
+                connection = session.connection()
+
+                def on_statement(conn, _cursor, statement, *_rest):
+                    if conn is connection and re.search(r"FROM picture\b", statement):
+                        picture_reads.append(statement)
+
+                event.listen(connection.engine, "before_cursor_execute", on_statement)
+                try:
+                    return fn(session, *inner_args)
+                finally:
+                    event.remove(
+                        connection.engine, "before_cursor_execute", on_statement
+                    )
+
+            return real_read(gather, *args, **kwargs)
+
+        server.vault.db.run_immediate_read_task = counting_read
+        try:
+            resp = client.get(f"/projects/{project_id}/export")
+        finally:
+            del server.vault.db.run_immediate_read_task
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            exported = [n for n in zf.namelist() if "/picture_sets/Many/pictures/" in n]
+        assert len(exported) == count - 1
+        assert len(picture_reads) == 1, picture_reads
     finally:
         server.close()
         temp_dir.cleanup()

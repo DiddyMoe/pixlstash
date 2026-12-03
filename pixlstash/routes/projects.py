@@ -886,38 +886,34 @@ def create_router(server) -> APIRouter:
                 ).all()
             ]
 
+            def picture_paths(member_ids) -> list[str]:
+                """File paths of the live pictures among *member_ids*, a subquery."""
+                rows = session.exec(
+                    select(Picture.id, Picture.file_path)
+                    .where(Picture.id.in_(member_ids))
+                    .where(Picture.deleted.is_not(True))
+                ).all()
+                return [
+                    file_path
+                    for picture_id, file_path in rows
+                    if file_path
+                    and (scope_allowed is None or picture_id in scope_allowed)
+                ]
+
             char_pictures: dict = {}
             set_pictures: dict = {}
             if include_pictures:
                 for char in characters_data:
-                    pic_ids = session.exec(
-                        select(Face.picture_id)
-                        .where(Face.character_id == char["id"])
-                        .distinct()
-                    ).all()
-                    paths = []
-                    for pid_inner in pic_ids:
-                        if scope_allowed is not None and pid_inner not in scope_allowed:
-                            continue
-                        pic = session.get(Picture, pid_inner)
-                        if pic and not pic.deleted and pic.file_path:
-                            paths.append(pic.file_path)
-                    char_pictures[char["id"]] = paths
+                    char_pictures[char["id"]] = picture_paths(
+                        select(Face.picture_id).where(Face.character_id == char["id"])
+                    )
 
                 for pset in picture_sets_data:
-                    pic_ids = session.exec(
+                    set_pictures[pset["id"]] = picture_paths(
                         select(PictureSetMember.picture_id).where(
                             PictureSetMember.set_id == pset["id"]
                         )
-                    ).all()
-                    paths = []
-                    for pid_inner in pic_ids:
-                        if scope_allowed is not None and pid_inner not in scope_allowed:
-                            continue
-                        pic = session.get(Picture, pid_inner)
-                        if pic and not pic.deleted and pic.file_path:
-                            paths.append(pic.file_path)
-                    set_pictures[pset["id"]] = paths
+                    )
 
             return (
                 project_data,
