@@ -54,6 +54,15 @@ vi.mock("../../api/tags", () => ({
   confirmTagPrediction: vi.fn(),
   rejectTagPrediction: vi.fn(),
 }));
+// As the server answers for a library with no tag groups.
+vi.mock("../../api/tagGroups", () => ({
+  getTagGroups: vi.fn(async () => ({
+    groups: [],
+    tags: {},
+    ungrouped_count: 0,
+    all_count: 0,
+  })),
+}));
 
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
