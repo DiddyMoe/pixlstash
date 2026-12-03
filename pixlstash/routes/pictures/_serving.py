@@ -23,7 +23,11 @@ from PIL.PngImagePlugin import PngInfo
 from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import CheckedFileResponse, picture_file_to_send
+from pixlstash.routes._helpers import (
+    CheckedFileResponse,
+    content_disposition,
+    picture_file_to_send,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import checked_opener
 from pixlstash.utils.snapshot_compression import write_file_atomically
@@ -323,7 +327,9 @@ def register_routes(router, server):
             # Using 'inline' keeps the image rendering in-page while still providing
             # the filename hint - no URL change needed.
             safe_name = pic.original_file_name.replace('"', "")
-            response.headers["Content-Disposition"] = f'inline; filename="{safe_name}"'
+            response.headers["Content-Disposition"] = content_disposition(
+                "inline", safe_name
+            )
         origin = request.headers.get("origin")
         if origin and (
             origin in server.allow_origins

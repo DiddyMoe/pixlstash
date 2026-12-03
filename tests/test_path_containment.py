@@ -1393,6 +1393,31 @@ def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
     assert anonymous.get(shared, headers={"If-None-Match": etag}).status_code == 404
 
 
+def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
+    """Header values are Latin-1, so the suggested name is sent percent-encoded
+    as ``filename*`` instead of failing the response."""
+    folder = tmp_path / "refs"
+    picture = folder / "写真.png"
+    _write_png(str(picture))
+    pic_id = _add_picture(
+        server, str(picture), _add_reference_folder(server, str(folder))
+    )
+
+    def _name(session):
+        pic = session.get(Picture, pic_id)
+        pic.original_file_name = picture.name
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_name)
+
+    served = _owner(server).get(f"/pictures/{pic_id}.png")
+    assert (served.status_code, served.content) == (200, picture.read_bytes())
+    assert served.headers["content-disposition"] == (
+        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
+    )
+
+
 def test_a_converted_original_is_answered_304_until_its_rendering_changes(
     server, tmp_path
 ):

@@ -38,6 +38,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import content_disposition
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
@@ -1044,7 +1045,9 @@ def create_router(server) -> APIRouter:
             iter(lambda: buf.read(1 << 20), b""),
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'attachment; filename="{safe_filename}.zip"'
+                "Content-Disposition": content_disposition(
+                    "attachment", f"{safe_filename}.zip"
+                )
             },
             background=BackgroundTask(buf.close),
         )
