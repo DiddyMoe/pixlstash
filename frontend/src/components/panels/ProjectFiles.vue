@@ -207,6 +207,9 @@ function onDragLeave() {
 
 async function onDrop(e) {
   dragOver.value = false;
+  // The panel outlives a scope switch, so the project is the one dropped on,
+  // read before the first await rather than on each file.
+  const projectId = props.projectId;
 
   // Auto-expand when something is dropped onto the collapsed header
   if (!expanded.value) expanded.value = true;
@@ -224,11 +227,7 @@ async function onDrop(e) {
     uploadError.value = null;
     try {
       for (const url of droppedUrls) {
-        const created = await addProjectAttachmentUrl(
-          props.projectId,
-          url,
-          url,
-        );
+        const created = await addProjectAttachmentUrl(projectId, url, url);
         files.value.push(created);
       }
     } catch (err) {
@@ -247,7 +246,7 @@ async function onDrop(e) {
   uploading.value = true;
   try {
     for (const file of droppedFiles) {
-      await uploadProjectAttachment(props.projectId, file);
+      await uploadProjectAttachment(projectId, file);
     }
     await fetchFiles();
   } catch (err) {
