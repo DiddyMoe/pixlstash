@@ -48,18 +48,19 @@ class WorkflowActivity:
 _USED_AT = func.coalesce(Picture.created_at, Picture.imported_at)
 
 
-# The kept pictures, for a read narrowed by a list of keys on an indexed column,
-# such as a card's variants. Written ``deleted IS NOT 1`` rather than ``IS 0``
-# (the same rows: ``deleted`` is NOT NULL) because SQLite cannot search an index
-# for ``IS NOT``. Beside ``IS 0``, and without ``sqlite_stat1`` (PixlStash never
-# runs ``ANALYZE``), the planner rates the list below the ``deleted`` indexes
-# (from two keys for a plain read, from one for a read grouped by the key) and
-# walks every kept picture, in score order for the best pictures, to find a
-# card's few. With ``deleted`` out of the running, the keys search their own
-# index. Not for a key computed by an expression, such as ``_filed_as``'s
-# ``CASE`` with run-filed workflows live: no index serves that key, so
-# ``ix_picture_deleted`` is the read's one narrowing and it keeps ``IS 0``
-# (backend_architecture.md, "Probe cost").
+# The kept pictures, for a read narrowed on an indexed column, by a list of keys
+# (a card's variants) or by ``IS NOT NULL`` (every variant, vault-wide). Written
+# ``deleted IS NOT 1`` rather than ``IS 0`` (the same rows: ``deleted`` is NOT
+# NULL) because SQLite cannot search an index for ``IS NOT``. Beside ``IS 0``,
+# and without ``sqlite_stat1`` (PixlStash never runs ``ANALYZE``), the planner
+# rates the list below the ``deleted`` indexes (from two keys for a plain read,
+# from one for a read grouped by the key) and walks every kept picture, in score
+# order for the best pictures, to find a card's few; it rates ``IS NOT NULL``
+# below them too, and walks the pictures no workflow made. With ``deleted`` out
+# of the running, the keys search their own index. Not for a key computed by an
+# expression, such as ``_filed_as``'s ``CASE`` with run-filed workflows live: no
+# index serves that key, so ``ix_picture_deleted`` is the read's one narrowing
+# and it keeps ``IS 0`` (backend_architecture.md, "Probe cost").
 _KEPT_FOR_KEYS = Picture.deleted.is_not(True)
 
 
@@ -73,7 +74,7 @@ def _activity(session: Session, column) -> dict[str, WorkflowActivity]:
     rows = session.exec(
         select(column, func.count(Picture.id), func.max(_USED_AT))
         .where(column.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(_KEPT_FOR_KEYS)
         .group_by(column)
     ).all()
     return {
@@ -147,7 +148,7 @@ def recipe_filed_pictures(
     rows = session.exec(
         select(Picture.workflow_structural_hash, filed, func.count(Picture.id))
         .where(Picture.workflow_structural_hash.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(_KEPT_FOR_KEYS)
         .group_by(Picture.workflow_structural_hash, filed)
     ).all()
     return [(recipe, key, int(count)) for recipe, key, count in rows]
@@ -178,7 +179,7 @@ def recipe_latest_pictures(
             .label("rank"),
         )
         .where(Picture.workflow_structural_hash.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(_KEPT_FOR_KEYS)
         .subquery()
     )
     rows = session.exec(
@@ -346,6 +347,7 @@ def variant_activity(
     at a time. *live* is the hub's run-filed workflow ids (:func:`_filed_as`).
     """
     column = _filed_as(list(live))
+    kept = Picture.deleted.is_(False) if live else _KEPT_FOR_KEYS
     rows = session.exec(
         select(
             column,
@@ -356,7 +358,7 @@ def variant_activity(
             *(func.sum(case((Picture.score == star, 1), else_=0)) for star in _STARS),
         )
         .where(column.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(kept)
         .group_by(column)
     ).all()
     return {
@@ -388,6 +390,7 @@ def variant_cover_candidates(
         Picture.id.desc(),
     )
     filed = _filed_as(list(live))
+    kept = Picture.deleted.is_(False) if live else _KEPT_FOR_KEYS
     ranked = (
         select(
             filed.label("structural_hash"),
@@ -405,7 +408,7 @@ def variant_cover_candidates(
             func.row_number().over(partition_by=filed, order_by=ordering).label("rank"),
         )
         .where(filed.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(kept)
         .subquery()
     )
     rows = session.exec(

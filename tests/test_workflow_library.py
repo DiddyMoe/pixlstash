@@ -109,7 +109,11 @@ from pixlstash.services.workflow_library_service import (
     read_oldest_kept_by_pixel_sha,
     read_recipe_activity,
     recipe_activity,
+    recipe_filed_pictures,
+    recipe_latest_pictures,
     recipe_picture_counts,
+    variant_activity,
+    variant_cover_candidates,
 )
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.services.workflow_ghost_service import (
@@ -2604,6 +2608,80 @@ def test_a_cards_picture_reads_search_its_variants_not_every_kept_picture(
     with key_list_plan(*plan):
         rated = read_instance_hashes(vault, card, 3, 5)
     assert rated == ["fake-instance-2"]
+
+
+def test_the_vault_wide_workflow_reads_search_the_variant_index(store, key_list_plan):
+    """Every variant's counts, filed counts, newest pictures and covers narrow
+    on ``workflow_structural_hash IS NOT NULL`` through its index rather than
+    walking every kept picture, and still leave out the Scrapheap.
+
+    The soft-deleted picture is its variant's newest and best rated, so a read
+    that let it in shows in a count, the newest ids or the covers. The filed
+    counts are read with a run-filed workflow live, as the model shelf reads
+    them: that ``CASE`` key is grouped by, never narrowed on.
+    """
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def insert(session):
+        rows = [
+            # (name, variant, score, minutes, deleted)
+            ("binned.png", "fake-variant-a", 5, 9, True),
+            ("kept-a.png", "fake-variant-a", 2, 8, False),
+            ("kept-b.png", "fake-variant-b", None, 7, False),
+            ("loose.png", None, 5, 10, False),
+        ]
+        ids = {}
+        for name, variant, score, minutes, deleted in rows:
+            picture = Picture(
+                file_path=name,
+                workflow_structural_hash=variant,
+                score=score,
+                created_at=base + timedelta(minutes=minutes),
+                deleted=deleted,
+            )
+            session.add(picture)
+            session.flush()
+            ids[name] = picture.id
+        session.commit()
+        return ids
+
+    ids = store.vault.run_task(insert)
+
+    def read(session):
+        return (
+            recipe_picture_counts(session),
+            recipe_filed_pictures(session, ["manual:fake-w"]),
+            recipe_latest_pictures(session, 3),
+            variant_activity(session),
+            variant_cover_candidates(session, 3),
+        )
+
+    with key_list_plan(
+        store.vault._engine,
+        "workflow_structural_hash IS NOT NULL",
+        "ix_picture_workflow_structural_hash",
+    ) as plans:
+        counts, filed, latest, activity, covers = store.vault.run_immediate_read_task(
+            read
+        )
+
+    assert len(plans) == 5, plans
+    kept = {"fake-variant-a": ids["kept-a.png"], "fake-variant-b": ids["kept-b.png"]}
+    assert counts == {"fake-variant-a": 1, "fake-variant-b": 1}
+    assert sorted(filed) == [
+        ("fake-variant-a", "fake-variant-a", 1),
+        ("fake-variant-b", "fake-variant-b", 1),
+    ]
+    assert sorted((recipe, picture) for recipe, picture, _ in latest) == sorted(
+        kept.items()
+    )
+    assert {key: row.pictures for key, row in activity.items()} == {
+        "fake-variant-a": 1,
+        "fake-variant-b": 1,
+    }
+    assert sorted((row.structural_hash, row.picture_id) for row in covers) == sorted(
+        kept.items()
+    )
 
 
 def test_a_run_filed_workflows_pictures_search_the_kept_pictures(store):
