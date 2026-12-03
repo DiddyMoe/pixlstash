@@ -969,6 +969,42 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
         assert manager.list_errors() == []
 
 
+def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
+    tmp_path, monkeypatch
+):
+    """The debug overlay is the picture itself, tinted: it must not land at a
+    fixed name in the shared temp folder."""
+    import cv2
+
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    system_tmp = tmp_path / "systmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+    written = []
+    real_imwrite = cv2.imwrite
+
+    def recording_imwrite(path, image):
+        written.append(path)
+        return real_imwrite(path, image)
+
+    monkeypatch.setattr(cv2, "imwrite", recording_imwrite)
+    built_in = os.path.join(
+        os.path.dirname(plugin_service.__file__), "..", "image_plugins", "built-in"
+    )
+    manager = ImagePluginManager(built_in, str(tmp_path / "user"))
+    manager.reload()
+    picture = Image.new("RGB", (16, 16), (200, 120, 40))
+
+    manager.get_plugin("pixelate").run([picture], {"debug": True})
+
+    assert len(written) == 2
+    for path in written:
+        folder = os.path.dirname(path)
+        assert os.path.dirname(folder) == str(system_tmp)
+        assert os.stat(folder).st_mode & 0o077 == 0
+
+
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
     """Loading plugins waits on MODEL_CONSTRUCTION_LOCK, which a model load in
     another thread can hold for minutes; on the loop that stalls every request."""
