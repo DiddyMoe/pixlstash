@@ -399,14 +399,33 @@ class WD14Service:
         try:
             probs = self._ort_sess.run(None, {self._input_name: imgs})[0]
         except Exception as exc:
-            if is_vram_oom(exc):
+            if not is_vram_oom(exc):
+                logger.error("Error running ONNX model: %s", exc)
+                logger.error("Images causing error: %s", [p for p, _ in path_imgs])
+                return None
+            if len(path_imgs) == 1:
                 # For the task runner, which retries a GPU out-of-memory
                 # failure and tells the user. Returned as no tags, it would
                 # complete the task and the same pictures would come back.
                 raise
-            logger.error("Error running ONNX model: %s", exc)
-            logger.error("Images causing error: %s", [p for p, _ in path_imgs])
-            return None
+            # The batch size and the arena cap are sized from the bundled
+            # model's footprint, so a heavier model put in its place can need
+            # a smaller batch than it was given.
+            half = len(path_imgs) // 2
+            logger.warning(
+                "WD14 ran out of GPU memory on a batch of %d; running it as %d and %d: %s",
+                len(path_imgs),
+                half,
+                len(path_imgs) - half,
+                exc,
+            )
+            first = self._run_batch(path_imgs[:half], undesired_tags)
+            if first is None:
+                return None
+            second = self._run_batch(path_imgs[half:], undesired_tags)
+            if second is None:
+                return None
+            return {**first, **second}
         probs = probs[: len(path_imgs)]
         result = {}
         for (image_path, _), prob in zip(path_imgs, probs):
