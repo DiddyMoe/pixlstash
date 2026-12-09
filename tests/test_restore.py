@@ -15,6 +15,7 @@ from contextlib import closing
 
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy import update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
@@ -1799,8 +1800,6 @@ def test_compare_hashes_backfills_null_live_and_returns_identical(server):
     and persist the live hash, then report the picture identical because the
     live and manifest hashes match.
     """
-    from sqlalchemy import update as sa_update
-
     _create_file(server, "cmp.jpg")
     pic = _add_picture(server, filename="cmp.jpg", description="same")
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
@@ -1850,6 +1849,47 @@ def test_compare_hashes_detects_mutation(server):
         f"Mutated picture must be reported as changed; got {result}"
     )
     assert result["identical_ids"] == []
+
+
+def test_compare_hashes_ignores_a_likeness_recalculation(server):
+    """Recalculated likeness data is derived, so the picture stays identical.
+
+    The likeness pass rewrites ``likeness_parameters`` and ``size_bin_index``
+    with a bulk UPDATE that leaves the stored hash alone. The next ORM write of
+    a derived column (here the aesthetic score, as the embedding task writes
+    it) recomputes the hash from the row as stored. Neither write is a change
+    the owner made, so the snapshot must still compare identical.
+    """
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _recalculate_likeness(session):
+        session.execute(
+            sa_update(Picture),
+            [
+                {
+                    "id": pic.id,
+                    "likeness_parameters": b"test-recalculated-likeness",
+                    "size_bin_index": (640 << 32) + 480,
+                }
+            ],
+        )
+        session.commit()
+
+    def _write_derived_score(session):
+        session.get(Picture, pic.id).aesthetic_score = 7.5
+        session.commit()
+
+    server.vault.db.run_task(_recalculate_likeness)
+    server.vault.db.run_task(_write_derived_score)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id], (
+        f"Only derived data changed, so the picture must be identical; got {result}"
+    )
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
 
 
 # ---------------------------------------------------------------------------

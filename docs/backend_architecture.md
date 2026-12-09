@@ -6432,6 +6432,8 @@ keep count independently. The whole schedule is gated by the
 
 Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook.
 
+Derived columns that a background pass can recompute are left out: `_HASH_SKIP_COLS` in `database.py`, mirrored by the skip set in `_diff_picture` (`services/restore/preview.py`). That includes `likeness_parameters` and `size_bin_index`, which the likeness pass writes with a bulk ORM `UPDATE` that fires no flush hook. Hashed, they made a picture look changed in the snapshot compare and restore preview after a likeness recalculation alone.
+
 The hash is used to:
 
 - Power the snapshot **identical-state detection** in the UI (a snapshot whose pictures all match the live state is grayed out in the restore menu).

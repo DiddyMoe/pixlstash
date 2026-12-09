@@ -86,6 +86,11 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "full_sha_stat",
         # The drawn-face pass's marker: regenerable bookkeeping.
         "drawn_faces_checked",
+        # Likeness data: recomputed from the embeddings and the size by the
+        # likeness pass, which writes it with a bulk UPDATE that leaves the
+        # stored hash alone.
+        "likeness_parameters",
+        "size_bin_index",
     }
 )
 
