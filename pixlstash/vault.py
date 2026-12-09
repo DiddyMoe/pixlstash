@@ -2897,6 +2897,15 @@ class Vault:
                     or 0
                 )
                 label = "colours_counted"
+            elif worker_type == TaskType.SMART_SCORE:
+                # Counted over the pictures the scorer can work on. Left in
+                # `planner_managed` below it read "N / N" from the first second
+                # of a full re-score to the last, so the row said the library
+                # was done while every picture in it was being scored again.
+                total, missing = self.db.run_immediate_read_task(
+                    SmartScoreTask.count_progress
+                ) or (0, 0)
+                label = "smart_scored"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
