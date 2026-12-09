@@ -2951,6 +2951,8 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 
 Backend rule: errors must use FastAPI's `HTTPException(status_code, detail=...)` with a human-readable `detail`. Never return a `500` for an expected validation failure.
 
+A request refused before its route runs (a body, query, path or header value of the wrong type or shape, or a validator's `ValueError`) is answered by `validation_exception_handler` in `pixlstash/server.py` as `422 {"detail": [{type, loc, msg}]}`. Pydantic's `input`, `ctx` and `url` are never sent: `input` is the submitted value, and for a missing field the whole body, passwords included. A validator's `ValueError` text is sent as `msg`, so it must not carry a credential, a host path or the submitted value. A `password` field shorter than 8 characters (the login body) is the one string `detail`: "Password must be at least 8 characters long." `errorDetail` (`frontend/src/utils/apiError.js`) shows nothing for a list `detail`; the ComfyUI pack shows the `msg` texts.
+
 ---
 
 ## 14. Build & Deployment Coupling
