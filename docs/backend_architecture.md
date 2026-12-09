@@ -7781,6 +7781,11 @@ The union writes tags and scores, which are curation state, so it calls
 `enforce_pictures_not_locked` first: a locked-set member makes the union a 423
 rather than a half-applied write.
 
+A unioned tag can be an anomaly tag ("malformed eyes" on one member reaches all
+of them). The tag copy therefore runs inside `invalidate_on_anomaly_change`,
+which clears the cached smart score of each member whose anomaly inputs moved,
+so `MissingSmartScoreFinder` scores it again with the penalty.
+
 **Guard ordering is load-bearing.** `_stack_members` calls
 `enforce_stack_membership_not_locked` **before** it folds any other stack in, and
 that guard expands through `expand_picture_ids_to_stacks` — which is why a locked
