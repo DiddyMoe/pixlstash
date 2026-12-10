@@ -1431,6 +1431,28 @@ def test_a_one_shot_upload_the_disk_cannot_take_is_refused_with_507(
     assert not os.path.exists(os.path.dirname(writes[0]))
 
 
+def test_a_one_shot_upload_with_no_room_for_its_staging_dir_is_refused_with_507(
+    owner_server, monkeypatch
+):
+    """A full disk can refuse the upload's staging dir itself."""
+    srv, client = owner_server
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    makedirs = os.makedirs
+
+    def full_disk_makedirs(path, *args, **kwargs):
+        if str(path).startswith(staging_root):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr(import_routes.os, "makedirs", full_disk_makedirs)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes((57, 58, 59)), "image/png"))],
+    )
+
+    assert r.status_code == 507, r.text
+
+
 def test_a_library_switch_waits_for_a_committed_upload_import(
     owner_server, monkeypatch, tmp_path
 ):

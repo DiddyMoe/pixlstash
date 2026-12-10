@@ -477,14 +477,17 @@ def register_routes(router, server):
         # the dir when it ends; a request that ends before handing it over
         # removes it here.
         task_id = str(uuid.uuid4())
-        staging_dir = os.path.join(_staging_base_dir(), task_id)
-        os.makedirs(staging_dir)
+        staging_dir = None
         try:
+            new_dir = os.path.join(_staging_base_dir(), task_id)
+            os.makedirs(new_dir)
+            staging_dir = new_dir
             return await _stage_and_start_import(
                 request, file, project_id, task_id, staging_dir
             )
         except OSError as exc:
-            _remove_import_staging_dir(staging_dir)
+            if staging_dir is not None:
+                _remove_import_staging_dir(staging_dir)
             if exc.errno != errno.ENOSPC:
                 raise
             raise HTTPException(
@@ -492,7 +495,8 @@ def register_routes(router, server):
                 detail="Not enough disk space to receive the upload.",
             ) from exc
         except BaseException:
-            _remove_import_staging_dir(staging_dir)
+            if staging_dir is not None:
+                _remove_import_staging_dir(staging_dir)
             raise
 
     async def _stage_and_start_import(
