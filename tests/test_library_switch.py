@@ -30,6 +30,7 @@ from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
     read_vault_uuid,
+    resolve_path,
 )
 from pixlstash.server import Server
 from pixlstash.services.library_switch_service import (
@@ -1086,6 +1087,27 @@ class TestDiscardingAFirstImport:
         assert server.vault.image_root == landed.path
         assert server.auth.vault_db is server.vault.db
         assert landed.pending_import_at is None
+
+    def test_the_scratch_library_is_found_behind_a_namespace_prefix(self, server):
+        r"""Wrong if the scratch library registered as ``\\?\C:\...\images``
+        is missed when the hub is reached as ``C:\...``: landing a discard then
+        attaches its folder again, which the registry refuses as a duplicate."""
+        registry = server.library_registry
+        scratch = registry.active_library()
+        assert scratch.path == resolve_path(registry.scratch_folder())
+        with registry._hub.transaction() as conn:
+            conn.execute(
+                "UPDATE library SET path = ? WHERE id = ?",
+                ("\\\\?\\" + scratch.path, scratch.id),
+            )
+        try:
+            assert server.library_switch.switch_to_scratch_library().id == scratch.id
+        finally:
+            with registry._hub.transaction() as conn:
+                conn.execute(
+                    "UPDATE library SET path = ? WHERE id = ?",
+                    (scratch.path, scratch.id),
+                )
 
     def test_a_real_library_is_never_discarded(self, server):
         """Discarding one would delete something the owner kept."""
