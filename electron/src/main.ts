@@ -2399,7 +2399,14 @@ function registerIpc(): void {
   ipcMain.handle('accel:remove', async (event, raw: unknown) => {
     requireAppRenderer(event, 'accel:remove');
     refuseAccelChangeInDev();
-    await manager.remove(requireAccel(raw));
+    const accel = requireAccel(raw);
+    // A backend running on this overlay holds its DLLs open, and on Windows the
+    // delete fails on them: stop it first, as accel:install does.
+    if ((await manager.getActiveAccel()) === accel) {
+      await serverProcess?.stop();
+      serverProcess = null;
+    }
+    await manager.remove(accel);
     // Relaunch on whatever remains active (another overlay or null). A remaining
     // overlay that fails to start falls back to CPU; a null start failure
     // rethrows to the IPC caller unchanged, as before.
