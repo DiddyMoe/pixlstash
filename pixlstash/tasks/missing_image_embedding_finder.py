@@ -64,6 +64,10 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         selected = self._filter_and_claim(
             candidates, batch_size, pixel_budget=IMAGE_TASK_PIXEL_BUDGET
         )
+        # A task that ended during the query may have deferred some of these
+        # after `suppressed_ids` was read, and released them before the claim.
+        # They keep the claim just taken: they stay out for the session.
+        selected = [row for row in selected if row.id not in self._deferred]
         if not selected:
             return None
 

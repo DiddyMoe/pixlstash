@@ -585,13 +585,15 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
         assert [call["n"] for call in workflow.calls] == [1]
 
 
+@pytest.mark.parametrize("ends_during_next_query", [False, True])
 def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, ends_during_next_query
 ):
     """Wrong if CLIP's NaN vector is stored: the scorer turns it into a NaN
     score, SQLite stores NaN as NULL, and a NULL score is work again, so the
     picture would be embedded on every planner sweep. The picture decoded, so
-    its perceptual hash is still stored."""
+    its perceptual hash is still stored. *ends_during_next_query*: the task's
+    completion lands while the next sweep reads its candidates."""
     PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", torch.nn.Linear(4, 1))
@@ -627,7 +629,19 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
         task = finder.find_task()
         task._preload_images_task()
         task.run()
-        finder.on_task_complete(task, None)
+        if ends_during_next_query:
+            fetch_work = ImageEmbeddingTask.fetch_work
+
+            def fetch_work_then_complete(**kwargs):
+                rows = fetch_work(**kwargs)
+                finder.on_task_complete(task, None)
+                return rows
+
+            monkeypatch.setattr(
+                ImageEmbeddingTask, "fetch_work", fetch_work_then_complete
+            )
+        else:
+            finder.on_task_complete(task, None)
 
         embedding, perceptual_hash = vault.db.run_task(
             lambda session: (
