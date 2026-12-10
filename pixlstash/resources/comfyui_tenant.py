@@ -116,7 +116,12 @@ class ComfyUIProbe:
     # ── reads ────────────────────────────────────────────────────────────
 
     def _get(self, path: str):
-        response = requests.get(f"{self._base_url}{path}", timeout=5, proxies=_NO_PROXY)
+        response = requests.get(
+            f"{self._base_url}{path}",
+            timeout=5,
+            allow_redirects=False,
+            proxies=_NO_PROXY,
+        )
         response.raise_for_status()
         return response.json()
 
@@ -481,6 +486,7 @@ class ComfyUIProbe:
                 f"{self._base_url}/free",
                 json={"unload_models": True, "free_memory": True},
                 timeout=10,
+                allow_redirects=False,
                 proxies=_NO_PROXY,
             )
             response.raise_for_status()
