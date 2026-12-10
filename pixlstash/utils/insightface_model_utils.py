@@ -32,6 +32,7 @@ import time
 from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -257,7 +258,10 @@ def ensure_model_pack_available(model_pack: str) -> None:
     auto-downloads (e.g. ``buffalo_l``) this is a no-op - ``FaceAnalysis`` fetches
     them itself. For packs PixlStash provisions (e.g. ``auraface``), the pack is
     downloaded from a pinned HuggingFace revision into
-    ``<insightface_root()>/models/<pack>/`` if it is not already present.
+    ``<insightface_root()>/models/<pack>/`` if it is not already present. The
+    files are copied into ``<pack>.pixlstash-partial`` first and moved into place
+    once all of them are there, so a copy that stops part-way leaves the pack
+    absent.
 
     Args:
         model_pack: The configured InsightFace model pack name.
@@ -318,7 +322,6 @@ def ensure_model_pack_available(model_pack: str) -> None:
     try:
         from huggingface_hub import snapshot_download  # type: ignore[import]
 
-        os.makedirs(pack_dir, exist_ok=True)
         # AuraFace lays its .onnx files at the repo root, so the snapshot contents
         # need flattening into pack_dir. Download into a cache, then copy the
         # .onnx files to the exact layout FaceAnalysis expects:
@@ -328,7 +331,12 @@ def ensure_model_pack_available(model_pack: str) -> None:
             revision=revision,
             allow_patterns=["*.onnx"],
         )
-        copied = 0
+        # Copied beside pack_dir and moved in only once every file is there:
+        # any .onnx file in pack_dir makes the pack count as present, so a copy
+        # stopped part-way there would never be completed.
+        staging_dir = pack_dir + PARTIAL_SUFFIX
+        os.makedirs(staging_dir, exist_ok=True)
+        copied = []
         for root, _dirs, files in os.walk(snapshot_path):
             for name in files:
                 if not name.lower().endswith(".onnx"):
@@ -337,17 +345,23 @@ def ensure_model_pack_available(model_pack: str) -> None:
                 # Harden against a crafted filename escaping pack_dir (defence in
                 # depth beyond the SHA pin + allow_patterns); also marks the join
                 # as sanitised for CodeQL.
-                dst = resolve_path_within(pack_dir, name)
+                dst = resolve_path_within(staging_dir, name)
                 shutil.copy2(src, dst)
-                copied += 1
-        if copied == 0:
+                copied.append(name)
+        if not copied:
             raise RuntimeError(
                 f"No .onnx files found in downloaded snapshot for {repo_id}"
             )
+        os.makedirs(pack_dir, exist_ok=True)
+        for name in copied:
+            os.replace(
+                os.path.join(staging_dir, name), resolve_path_within(pack_dir, name)
+            )
+        os.rmdir(staging_dir)
         logger.info(
             "InsightFace pack %r downloaded: copied %d .onnx file(s) into %s",
             model_pack,
-            copied,
+            len(copied),
             pack_dir,
         )
         with _download_failures_lock:

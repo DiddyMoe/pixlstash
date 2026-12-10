@@ -464,6 +464,44 @@ def test_auraface_download_backoff_expires_then_retries(tmp_path, monkeypatch):
     assert "auraface" not in model_utils._download_failures
 
 
+def test_auraface_copy_stopped_part_way_is_downloaded_again(tmp_path, monkeypatch):
+    # A pack folder holding only the files copied before the disk filled would
+    # load without the rest (without the recogniser, every face is stored with
+    # no embedding). It must not count as installed, here or on the shelf.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    for name in ("scrfd_10g_bnkps.onnx", "glintr100.onnx"):
+        (snapshot_dir / name).write_bytes(b"onnx")
+    fake_snapshot = mock.MagicMock(return_value=str(snapshot_dir))
+    real_copy = model_utils.shutil.copy2
+    copies = {"n": 0}
+
+    def _disk_full_on_second_file(src, dst):
+        copies["n"] += 1
+        if copies["n"] == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_copy(src, dst)
+
+    with mock.patch.dict(
+        "sys.modules",
+        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
+    ):
+        with mock.patch.object(model_utils.shutil, "copy2", _disk_full_on_second_file):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not dest.exists()
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+        assert sorted(os.listdir(dest)) == ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+
+        # The complete pack is taken as installed: no third download.
+        model_utils.ensure_model_pack_available("auraface")
+    assert fake_snapshot.call_count == 2
+
+
 # --------------------------------------------------------------------------- #
 # §4 - migration backfill (helper SQL on a temp SQLite DB)
 # --------------------------------------------------------------------------- #
