@@ -22,6 +22,7 @@ from pixlstash.tagger_plugins.clip_service import (
     ClipService,
 )
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.vault import Vault
 from tests.utils import serve_bytes
 
@@ -582,3 +583,55 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
     else:
         assert (a_embedding, a_prompt_match) == (old_embedding, 0.25), "kept"
         assert [call["n"] for call in workflow.calls] == [1]
+
+
+def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
+    monkeypatch, tmp_path
+):
+    """Wrong if CLIP's NaN vector is stored: the scorer turns it into a NaN
+    score, SQLite stores NaN as NULL, and a NULL score is work again, so the
+    picture would be embedded on every planner sweep."""
+    PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", torch.nn.Linear(4, 1))
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+
+    class _NanWorkflow(_RecordingWorkflow):
+        def suggested_batch_size(self):
+            return 8
+
+        def encode_images(self, images, tensors=None):
+            super().encode_images(images, tensors)
+            return np.full((len(images), 4), np.nan, dtype=np.float32)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        now = datetime.now(timezone.utc)
+
+        def seed(session: Session):
+            picture = Picture(
+                file_path="a.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        pid = vault.db.run_task(seed)
+        engine = SimpleNamespace(clip_embedding_workflow=_NanWorkflow())
+        finder = MissingImageEmbeddingFinder(vault.db, lambda: engine)
+        task = finder.find_task()
+        task._preload_images_task()
+        task.run()
+        finder.on_task_complete(task, None)
+
+        embedding = vault.db.run_task(
+            lambda session: session.get(Picture, pid).image_embedding
+        )
+        again = finder.find_task()
+
+    assert embedding is None, "a NaN vector was stored as the embedding"
+    assert again is None, "the picture was handed out again on the next sweep"
