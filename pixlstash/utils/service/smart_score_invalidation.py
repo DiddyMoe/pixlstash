@@ -25,6 +25,7 @@ and the stored score stands - over-invalidating here would re-score the whole li
 every routine re-tag, which is a serious throughput regression on a small box.
 """
 
+import functools
 import json
 import threading
 from collections import OrderedDict
@@ -564,8 +565,12 @@ def invalidate_on_anchor_change(session: "Session", *, context: str):
         invalidate_all_smart_scores(session)
         # Counted on commit, not here: a batch that reads the count before
         # its anchors must not see the new value while the old anchors are
-        # still what it reads.
-        event.listen(session, "after_commit", _count_anchor_reset, once=True)
+        # still what it reads. A fresh callable each time: registering the
+        # same function again does not re-arm a ``once`` listener that has
+        # fired, and one session can commit several resets.
+        event.listen(
+            session, "after_commit", functools.partial(_count_anchor_reset), once=True
+        )
         outcome["reset"] = True
 
 

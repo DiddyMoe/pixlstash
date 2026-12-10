@@ -13,7 +13,10 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.scoring import fetch_smart_score_data
 from pixlstash.server import Server
 from pixlstash.tasks.smart_score_task import SmartScoreTask
-from pixlstash.utils.service.smart_score_invalidation import anchor_set_signature
+from pixlstash.utils.service.smart_score_invalidation import (
+    anchor_set_signature,
+    invalidate_on_anchor_change,
+)
 from tests.utils import upload_pictures_and_wait
 
 
@@ -316,3 +319,21 @@ def test_rating_resets_smart_scores_only_when_the_anchor_lists_move():
             assert score_batch_around(lambda: rate(fives[0], 5)) == (True, [])
             assert server.vault.db.run_task(smart_scores) == {None}
             assert score_batch_around(lambda: rate(older, 3)) == (False, batch)
+
+            # One session can commit several resets, as bulk auto-stacking
+            # does once per group: each one counts.
+            def reset_and_commit(session, score):
+                with invalidate_on_anchor_change(session, context="test") as outcome:
+                    session.get(Picture, fives[0]).score = score
+                session.commit()
+                assert outcome["reset"] is True
+
+            def score_batch_between_two_resets(session):
+                reset_and_commit(session, 4)
+                before = SmartScoreTask._fetch_score_data(session, batch)[4]
+                reset_and_commit(session, 5)
+                return SmartScoreTask._persist_scores(
+                    session, dict.fromkeys(batch, 3.0), before
+                )
+
+            assert server.vault.db.run_task(score_batch_between_two_resets) == []
