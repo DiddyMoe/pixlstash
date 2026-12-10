@@ -48,7 +48,11 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
     ScrapheapRetentionPurgeFinder,
 )
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import wipe_tables
 
@@ -175,6 +179,37 @@ def _make_reference_picture(server, folder_dir, file_name, *, allow_delete):
         return pic.id
 
     return server.vault.db.run_task(_insert), abs_file_path
+
+
+def _make_library_picture(server, stored, color):
+    """A real file in the library's own folder + its indexed Picture row."""
+    path = os.path.join(server.vault.image_root, stored)
+    Image.new("RGB", (8, 8), color=color).save(path, format="PNG")
+    pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
+
+    def _insert(session: Session):
+        pic = Picture(
+            file_path=stored,
+            pixel_sha=pixel_sha,
+            size_bytes=os.path.getsize(path),
+            format="PNG",
+            width=8,
+            height=8,
+            original_file_name=stored,
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    return server.vault.db.run_task(_insert), path
+
+
+def _write_render(server, stored, suffix):
+    """A render the picture route cached beside *stored*; its own bytes."""
+    path = ImageUtils.render_cache_path(server.vault.image_root, stored, suffix)
+    Image.new("RGB", (4, 4), color=(250, 0, 0)).save(path, format="PNG")
+    return path
 
 
 def _set_deleted_at(server, picture_id, when):
@@ -1278,6 +1313,28 @@ def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path
     assert not holds.is_suppressed(pic_id)
 
 
+def test_delete_forever_keeps_a_picture_at_the_purged_pictures_render_name(
+    server, tmp_path
+):
+    """A file at a render's name can be another picture: a layout move or an
+    older scan can put one there. It stays, and the purged picture's own
+    render still goes."""
+    client = _client(server)
+    pic_id, path = _make_library_picture(server, "a.png", (10, 20, 30))
+    render = _write_render(server, "a.png", ORIENTED_CACHE_SUFFIX)
+    sibling_id, sibling = _make_library_picture(
+        server, f"a{WATERMARK_CACHE_SUFFIX}.png", (40, 50, 60)
+    )
+    delete_resp = client.delete(f"/pictures/{pic_id}")
+    assert delete_resp.status_code == 200, delete_resp.text
+
+    assert _delete_forever(client, False)["deleted_count"] == 1
+    assert not os.path.isfile(path)
+    assert not os.path.isfile(render)
+    assert _get_picture(server, sibling_id) is not None
+    assert os.path.isfile(sibling)
+
+
 # ── The server must require its own confirmation, not trust the dialog ────────
 
 
@@ -2339,6 +2396,25 @@ def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_pat
     server._cleanup_missing_pictures()
 
     assert _get_picture(server, pic_id) is not None
+
+
+def test_startup_cleanup_keeps_a_picture_renamed_to_its_own_render_name(server):
+    """The owner renamed a picture to its own render's name while the server
+    was off. Its row goes, as its file is gone from the stored path, but the
+    file holds its bytes and stays; its real render still goes. Asked after
+    the row is deleted, no row would hold those bytes any more."""
+    pic_id, path = _make_library_picture(server, "a.png", (10, 20, 30))
+    render = _write_render(server, "a.png", ORIENTED_CACHE_SUFFIX)
+    renamed = ImageUtils.render_cache_path(
+        server.vault.image_root, "a.png", WATERMARK_CACHE_SUFFIX
+    )
+    os.rename(path, renamed)
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is None
+    assert not os.path.isfile(render)
+    assert os.path.isfile(renamed)
 
 
 def _picture_on_a_mounted_drive(server, tmp_path, monkeypatch):
