@@ -3285,11 +3285,12 @@ and drops when it finds none, or the largest unassigned face of one already
 extracted. **Two or more** are matched to the faces by likeness
 (`scoring.match_faces_to_characters`), liberally, since the run loaded
 them: each person is scored against every face nobody names by their
-reference faces (`select_reference_faces_for_character`), the strongest pair
+reference faces (`select_reference_faces_for_character`) of that face's model
+pack, since embeddings of two packs are not comparable; the strongest pair
 is taken first, then the strongest of what is left, one face per person, with
-no floor. Whoever is left without a face (no reference faces to score, or no
-scored face left) takes the largest face nobody took, in turn, until the
-people or the faces run out. A face already naming somebody, and that
+no floor. Whoever is left without a face (no reference faces of a face's pack
+to score, or no scored face left) takes the largest face nobody took, in turn,
+until the people or the faces run out. A face already naming somebody, and that
 somebody, are left out. A picture already extracted is matched at once;
 one not yet extracted gets a `picture_pending_person` row per person (`PicturePendingPerson`, a vault
 table cascading from both `picture` and `character`), which

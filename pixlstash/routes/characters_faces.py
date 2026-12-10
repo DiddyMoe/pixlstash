@@ -296,14 +296,26 @@ def create_router(server) -> APIRouter:
                     ties); without one, or when no face has features, fall back
                     to the largest face. This is the long-standing selection
                     rule, shared by the reference-faces path and the bootstrap
-                    path below.
+                    path below. A face is compared only with comparison faces
+                    of its own model pack (embeddings of two packs are not
+                    comparable), and scores 0 when there is none.
                     """
                     if comparison_faces:
                         faces_with_features = [f for f in faces if f.features]
                         if faces_with_features:
-                            likeness_map = compute_character_likeness_for_faces(
-                                comparison_faces, faces_with_features
-                            )
+                            likeness_map = {}
+                            for pack in {f.model_pack for f in faces_with_features}:
+                                refs = [
+                                    r for r in comparison_faces if r.model_pack == pack
+                                ]
+                                cands = [
+                                    f
+                                    for f in faces_with_features
+                                    if f.model_pack == pack
+                                ]
+                                likeness_map |= compute_character_likeness_for_faces(
+                                    refs, cands
+                                )
                             return max(
                                 faces_with_features,
                                 key=lambda f: (
