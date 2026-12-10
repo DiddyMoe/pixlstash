@@ -3325,6 +3325,9 @@ def _make_ref_image(folder_dir, file_name):
     os.makedirs(folder_dir, exist_ok=True)
     path = os.path.join(folder_dir, file_name)
     Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+    # Past the scan's settle window, so the scan indexes it.
+    old = os.stat(path).st_mtime - 600
+    os.utime(path, (old, old))
     return path
 
 

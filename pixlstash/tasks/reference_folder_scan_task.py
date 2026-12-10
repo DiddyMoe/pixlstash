@@ -63,7 +63,7 @@ from pixlstash.services.layout_move_service import (
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
-from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
+from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -332,10 +332,13 @@ class ReferenceFolderScanTask(BaseTask):
         _thumb_suffix = f"_thumb{THUMBNAIL_EXTENSION}"
         other_roots = self._other_resolved_paths
         disk_paths: set[str] = set()
-        # Root mode: files too young to be anyone's but the writer's. On disk,
-        # so never "removed"; not indexed, so never "new" - see _ROOT_SETTLE_S.
+        # Files too young to be anyone's but the writer's. On disk, so never
+        # "removed"; not indexed, so never "new". For the root see
+        # _ROOT_SETTLE_S. A new file in a reference folder may still be being
+        # copied in, and its last write wakes the watcher, which scans again
+        # once the folder has been quiet for _DEBOUNCE_S.
         settling: set[str] = set()
-        settle_before = time.time() - _ROOT_SETTLE_S
+        settle_before = time.time() - (_ROOT_SETTLE_S if self._is_root else _DEBOUNCE_S)
         # Every subtree this walk did not look inside. "Absent from disk_paths"
         # is what this task hard-deletes a Picture row for -- tags, scores,
         # memberships and all -- so a subtree nobody looked in must never be
@@ -494,6 +497,19 @@ class ReferenceFolderScanTask(BaseTask):
         deleted_path_shas: set[str] = self._db.run_task(
             fetch_deleted_path_shas, priority=DBPriority.LOW
         )
+
+        if not self._is_root:
+            for path in disk_paths - existing_by_path.keys():
+                try:
+                    if os.stat(path).st_mtime > settle_before:
+                        settling.add(path)
+                except OSError as exc:
+                    logger.debug(
+                        "Reference folder %s: could not stat %s: %s",
+                        self._folder_path,
+                        path,
+                        exc,
+                    )
 
         # Determine what is new and what has been removed.  A disk path is new
         # only if it is not already indexed.
@@ -831,13 +847,14 @@ class ReferenceFolderScanTask(BaseTask):
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is
                 # deferred is only the delete. A file copied across
-                # filesystems inside the root is a removal plus a young file,
+                # filesystems inside the folder is a removal plus a young file,
                 # and deleting the row now would lose the pairing the next scan
                 # makes once the copy has settled.
                 logger.info(
-                    "Library root: %d indexed path(s) vanished while %d file(s) "
-                    "are still settling; keeping their records until the next "
-                    "scan.",
+                    "Reference folder %s: %d indexed path(s) vanished while %d "
+                    "file(s) are still settling; keeping their records until "
+                    "the next scan.",
+                    self._folder_path,
                     len(still_missing),
                     len(settling),
                 )
