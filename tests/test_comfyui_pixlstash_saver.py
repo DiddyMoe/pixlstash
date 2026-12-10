@@ -1506,6 +1506,7 @@ class TestTheEndingIsToldAndKept:
         )
         outcome = comfyui_service.run_outcome("prompt-1")
         assert (outcome["status"], outcome["code"]) == ("failed", "vram_oom")
+        assert outcome["picture_ids"] == [40], "a held run's tab cannot find it"
         assert server.vault.events[0][1]["ids"] == [40]
         assert server.vault.events[-1][1]["status"] == "failed"
 

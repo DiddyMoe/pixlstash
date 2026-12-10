@@ -2385,12 +2385,21 @@ def _process_comfyui_outputs(
         return candidate, PinnedVaultServer(server, candidate.vault)
 
     def emit_failure(
-        message: str, stopped: bool = False, code: str | None = None
+        message: str,
+        stopped: bool = False,
+        code: str | None = None,
+        picture_ids: list[int] | None = None,
     ) -> None:
         """Say the run failed: on the library already pinned, else on the
-        origin if it is still the current one."""
+        origin if it is still the current one. *picture_ids* are the pictures
+        it saved before it failed: a held run's tab finds them only there."""
         record_run_outcome(
-            prompt_id, "failed", message=message, stopped=stopped, code=code
+            prompt_id,
+            "failed",
+            message=message,
+            stopped=stopped,
+            code=code,
+            picture_ids=picture_ids,
         )
         failure_lease, failure_server = None, pinned_server
         if failure_server is None:
@@ -2414,6 +2423,7 @@ def _process_comfyui_outputs(
                 server.library_coordinator.release_read(failure_lease)
 
     failure: RuntimeError | None = None
+    saved_ids: list[int] | None = None
     try:
         try:
             images, pixlstash_ids = _wait_for_comfyui_outputs(
@@ -2560,6 +2570,7 @@ def _process_comfyui_outputs(
         if not hold:
             _assign_outputs_to_lora_people(pinned_server, lora_character_ids, new_ids)
         if failure is not None:
+            saved_ids = new_ids
             raise failure
         held = []
         if duplicate_ids:
@@ -2583,15 +2594,19 @@ def _process_comfyui_outputs(
     except ComfyUIRunStopped as exc:
         settle_vram("aborted")
         logger.warning("ComfyUI prompt %s was stopped: %s", prompt_id, exc)
-        emit_failure(str(exc), stopped=True)
+        emit_failure(str(exc), stopped=True, picture_ids=saved_ids)
     except RuntimeError as exc:
         logger.warning("ComfyUI prompt %s failed: %s", prompt_id, exc)
         if (exc is failure or not released) and _is_vram_oom_text(str(exc)):
             settle_vram("oom")
-            emit_failure(f"{mark_alone_after_oom()} {exc}", code="vram_oom")
+            emit_failure(
+                f"{mark_alone_after_oom()} {exc}",
+                code="vram_oom",
+                picture_ids=saved_ids,
+            )
         else:
             settle_vram("failed")
-            emit_failure(str(exc))
+            emit_failure(str(exc), picture_ids=saved_ids)
     except Exception as exc:
         settle_vram("failed")
         logger.warning(
