@@ -274,9 +274,9 @@ def final_path_of_handle(handle: int) -> str:
     """The path Windows resolves an open *handle* to, spelled as ``realpath``
     spells it, so it compares with a path resolved that way."""
     # Windows-only, and it would pull the database stack into every importer.
-    from pixlstash.trusted_sqlite import _win32
+    from pixlstash.trusted_sqlite import win32
 
-    api = _win32()
+    api = win32()
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())

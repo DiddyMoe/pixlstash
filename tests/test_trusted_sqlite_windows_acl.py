@@ -4,7 +4,7 @@ Four layers, matching the code's split. The classifier is a pure function of
 owner SID, user SID and ACE list, so its whole decision table runs here on the
 Linux gate with synthetic ACLs. The guard's wiring runs under a simulated
 ``nt`` with a fake reader. The ctypes reader and the DACL writer run on Linux
-too, against a fake ``_win32()`` over real ctypes buffers, which pins the byte
+too, against a fake ``win32()`` over real ctypes buffers, which pins the byte
 layouts and the error dispatch. The last class runs against real files on the
 Windows lane only (``backend_windows`` in ``.github/workflows/ci.yml`` names
 this file).
@@ -747,7 +747,7 @@ class TestSidecarsAreLockedDown:
         assert set(windows.locked) == {str(hub) + "-shm"}
 
 
-# --- The ctypes layer over a fake _win32(), on real ctypes buffers ---------
+# --- The ctypes layer over a fake win32(), on real ctypes buffers ---------
 
 
 def _sid_bytes(sid: str) -> bytes:
@@ -970,7 +970,7 @@ def fake_win32(monkeypatch):
 
     def install(*args, **kwargs):
         fake = _FakeWin32(*args, **kwargs)
-        monkeypatch.setattr(trusted_sqlite, "_win32", fake.namespace)
+        monkeypatch.setattr(trusted_sqlite, "win32", fake.namespace)
         return fake
 
     return install

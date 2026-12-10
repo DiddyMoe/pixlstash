@@ -735,7 +735,7 @@ def _lock_down_sidecar_by_handle(
         return False
 
     try:
-        api = _win32()
+        api = win32()
         handle = api.CreateFileW(
             path,
             _READ_CONTROL | _WRITE_DAC,
@@ -947,7 +947,7 @@ def _check_windows_acl(
 
 
 # The ctypes reader. Everything below touches the Windows API and is only
-# reached when os.name == "nt"; `_win32()` resolves the DLLs on first use so
+# reached when os.name == "nt"; `win32()` resolves the DLLs on first use so
 # importing this module on POSIX never needs them.
 
 _SE_FILE_OBJECT = 1
@@ -1032,7 +1032,7 @@ class _SecurityAttributes(ctypes.Structure):
 
 
 @functools.lru_cache(maxsize=1)
-def _win32() -> types.SimpleNamespace:
+def win32() -> types.SimpleNamespace:
     """advapi32 and kernel32 with explicit signatures, resolved on first use."""
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1250,7 +1250,7 @@ def _windows_user_sid() -> str:
         _UnverifiableWindowsAcl: the token could not be read; nothing can be
             judged without it, and that is reported like any unreadable path.
     """
-    api = _win32()
+    api = win32()
     token = ctypes.c_void_p()
     if not api.OpenProcessToken(
         api.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
@@ -1377,7 +1377,7 @@ def _read_windows_security(path: str) -> _WindowsSecurity:
         TrustedSQLiteLocationError: the path vanished (chained from
             ``FileNotFoundError``, which the sidecar loop tolerates).
     """
-    api = _win32()
+    api = win32()
     root = _volume_root(api, path)
     serial, flags = _volume_info(api, root)
     if not flags & _FILE_PERSISTENT_ACLS:
@@ -1494,7 +1494,7 @@ def _private_security_attributes(
     object is created with the permissions its folder hands down. The second
     element keeps the ACL and descriptor buffers alive for the create call.
     """
-    api = _win32()
+    api = win32()
     try:
         parent = os.path.dirname(path) or path
         _serial, flags = _volume_info(api, _volume_root(api, parent))
@@ -1601,7 +1601,7 @@ def create_private_file(path: str, *, mode: int = 0o600) -> int:
 
 def _windows_create_private_file(path: str) -> int:
     """The Windows half of :func:`create_private_file`."""
-    api = _win32()
+    api = win32()
     attributes, _keep_alive = _private_security_attributes(path, is_directory=False)
     handle = api.CreateFileW(
         path,
@@ -1657,7 +1657,7 @@ def create_private_directory(path: str) -> None:
 
 def _windows_create_private_directory(path: str) -> None:
     """The Windows half of :func:`create_private_directory`."""
-    api = _win32()
+    api = win32()
     attributes, _keep_alive = _private_security_attributes(path, is_directory=True)
     if not api.CreateDirectoryW(
         path, ctypes.byref(attributes) if attributes is not None else None
