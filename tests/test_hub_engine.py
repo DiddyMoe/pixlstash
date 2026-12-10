@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import sys
 import threading
 import time
 import types
@@ -1268,6 +1269,47 @@ class TestLoosePermissionsAreReportedOnce:
         assert warnings(f"SQLite directory {directory} ") == 2
         assert warnings(f"SQLite file {vault} ") == 2
         assert warnings(f"SQLite credential file {hub} ") == 2
+
+    def test_findings_logged_and_forgotten_on_several_threads_do_not_raise(
+        self, monkeypatch, caplog
+    ):
+        """Guarded opens run on several threads, and all of them share one memory."""
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
+        # Thousands of warnings otherwise.
+        caplog.set_level("CRITICAL", logger="pixlstash.trusted_sqlite")
+        threads = 4
+        barrier = threading.Barrier(threads)
+        failures = []
+
+        def churn(n):
+            try:
+                barrier.wait(timeout=10)
+                for i in range(5000):
+                    path = f"/library/{i % 4}"
+                    trusted_sqlite._log_notice_once(
+                        path, None, f"{path} {n}", problem="owner"
+                    )
+                    trusted_sqlite._forget_notice(path, "owner")
+            except Exception as exc:  # pragma: no cover - asserted below
+                failures.append(repr(exc))
+
+        # A thread switch at almost every chance, so the threads interleave
+        # inside each call and not only between them.
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            workers = [
+                threading.Thread(target=churn, args=(n,)) for n in range(threads)
+            ]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=60)
+        finally:
+            sys.setswitchinterval(interval)
+
+        assert all(not worker.is_alive() for worker in workers)
+        assert failures == []
 
 
 class TestAuthServiceOnTheHub:

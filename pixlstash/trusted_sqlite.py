@@ -217,6 +217,7 @@ import secrets
 import shlex
 import sqlite3
 import stat
+import threading
 import types
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -636,8 +637,10 @@ class _WindowsSecurity:
     dacl_protected: bool = False
 
 
-# (volume, path, text) -> the problem that text reports.
+# (volume, path, text) -> the problem that text reports. Guarded opens run on
+# several threads, so it is read and changed only under _notices_lock.
 _notices_logged: dict[tuple[int | None, str, str], str] = {}
+_notices_lock = threading.Lock()
 
 
 def _log_notice_once(
@@ -657,9 +660,10 @@ def _log_notice_once(
     the accounts involved and a clean check cannot rebuild it.
     """
     key = (volume_key, path, text)
-    if key in _notices_logged:
-        return
-    _notices_logged[key] = text if problem is None else problem
+    with _notices_lock:
+        if key in _notices_logged:
+            return
+        _notices_logged[key] = text if problem is None else problem
     logger.warning(text)
 
 
@@ -668,12 +672,13 @@ def _forget_notice(path: str, problem: str) -> None:
 
     The volume is not matched because a read that failed may not know it.
     """
-    for key in [
-        key
-        for key, logged in _notices_logged.items()
-        if key[1] == path and logged == problem
-    ]:
-        del _notices_logged[key]
+    with _notices_lock:
+        for key in [
+            key
+            for key, logged in _notices_logged.items()
+            if key[1] == path and logged == problem
+        ]:
+            del _notices_logged[key]
 
 
 def _accept_unverifiable_windows_acl(
