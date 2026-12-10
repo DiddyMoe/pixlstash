@@ -7324,14 +7324,16 @@ function invalidateThumbnailIndex(index) {
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
-  const idx = allGridImages.value.findIndex(
-    (img) => getPictureId(img?.id) === dId,
-  );
-  if (idx === -1) return;
+  const findRow = () =>
+    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+  if (findRow() === -1) return;
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
+  // Rows can be removed, inserted or re-sorted while the read is out.
+  const idx = findRow();
+  if (idx === -1) return;
   if (latestInfo && !Array.isArray(latestInfo)) {
     const current = allGridImages.value[idx] || {};
     const nextImages = allGridImages.value.slice();
