@@ -28,7 +28,11 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
     text_search_arguments,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    is_truthy_flag,
+    numeric_id,
+)
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 from ._helpers import (
@@ -240,7 +244,7 @@ def find_pictures_by_text(
             candidate_ids = None
         elif character_id == "SCRAPHEAP":
             candidate_ids = None
-        elif str(character_id).isdigit():
+        elif (person_id := numeric_id(str(character_id))) is not None:
 
             def fetch_character_ids(session, character_id_value):
                 character_picture_ids = select(Face.picture_id).where(
@@ -255,19 +259,16 @@ def find_pictures_by_text(
                 return list(rows)
 
             candidate_ids = set(
-                server.vault.db.run_immediate_read_task(
-                    fetch_character_ids, int(character_id)
-                )
+                server.vault.db.run_immediate_read_task(fetch_character_ids, person_id)
             )
     else:
         search_character_ids_raw = request.query_params.getlist("character_ids")
         search_character_id_list = []
         for _v in search_character_ids_raw:
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    search_character_id_list.append(_cid)
-            except (TypeError, ValueError):
+            _cid = numeric_id(_v)
+            if _cid:
+                search_character_id_list.append(_cid)
+            else:
                 logger.warning(
                     "Ignoring invalid character_ids value %r in /pictures/search request",
                     _v,
