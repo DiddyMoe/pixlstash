@@ -58,10 +58,11 @@ export function workflowCoverUrl(cover) {
  *
  * `one_offs` and `hidden` are counted over the same sets whatever the two
  * flags say, so the Filters panel can label a ticked checkbox with the number
- * it is letting in (F7).
+ * it is letting in (F7). `renamed` maps every retired workflow id to the one
+ * that took its place.
  *
  * @param {{includeHidden?: boolean, includeOneOffs?: boolean}} [options]
- * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number}>}
+ * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number, renamed: Object<string, string>}>}
  */
 export async function listWorkflowCards({
   includeHidden = false,
@@ -76,6 +77,7 @@ export async function listWorkflowCards({
     cards: Array.isArray(body?.cards) ? body.cards : [],
     one_offs: body?.one_offs ?? 0,
     hidden: body?.hidden ?? 0,
+    renamed: body?.renamed ?? {},
   };
 }
 

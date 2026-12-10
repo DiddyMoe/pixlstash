@@ -469,6 +469,25 @@ describe("onWorkflowsChanged", () => {
     expect(listWorkflowCards).toHaveBeenCalledTimes(1);
   });
 
+  // A reconnect's re-read: the regrouped frame went out while the socket was
+  // down, so the grid's answer is the only one that names the heir.
+  it("follows a rename the grid's read reports", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    store.selectRange(["workhorse", "few-but-loved"]);
+    listWorkflowCards.mockResolvedValue({
+      cards: CARDS,
+      one_offs: 3,
+      hidden: 1,
+      renamed: { workhorse: "auto:heir" },
+    });
+
+    store.onWorkflowsChanged({ reason: "recipes" });
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(store.selectedKeys).toEqual(["auto:heir", "few-but-loved"]);
+  });
+
   it("leaves the selection alone without a rename, and says recipes moved", async () => {
     const store = useWorkflowsStore();
     await store.fetchCards();

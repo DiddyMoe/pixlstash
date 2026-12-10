@@ -2909,6 +2909,27 @@ def test_a_stale_key_version_variant_does_not_keep_a_workflow_alive(run_env):
             )
 
 
+def test_the_grid_names_the_heir_of_every_workflow_a_pass_retired(run_env):
+    """A tab whose socket was down missed the pass's ``workflows_changed``, so
+    the grid read it makes on reconnect answers the same ``renamed`` pairs."""
+    server = run_env.server
+    hub = server.hub
+    keys = record_api_graph(
+        hub,
+        make_graph(ckpt="house-finetune-v31.safetensors", upscale=True),
+        server.vault.library_uuid,
+    )
+    old_id = workflow_of_variant(hub, keys.structural_hash)
+    _identify(hub, "house-finetune-v31.safetensors", "3643" + "a" * 60)
+
+    renamed = convert.reidentify_families(hub)["renamed"]
+
+    assert renamed[old_id] == workflow_of_variant(hub, keys.structural_hash)
+    r = run_env.owner.get(f"{API}/workflows")
+    assert r.status_code == 200, r.text
+    assert renamed.items() <= r.json()["renamed"].items()
+
+
 def test_a_failed_family_pass_waits_for_the_shelf_to_change(run_env):
     """A crash must not hand the same pass out on every sweep forever.
 

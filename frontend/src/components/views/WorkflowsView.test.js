@@ -450,6 +450,7 @@ describe("the cursor survives the list being rebuilt", () => {
           cards: manual.filter((entry) => !gone.includes(entry.id)),
           one_offs: 0,
           hidden: 0,
+          renamed: {},
         }),
       );
       const wrapper = await grid(1008);

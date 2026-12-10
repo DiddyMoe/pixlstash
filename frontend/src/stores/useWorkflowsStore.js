@@ -522,6 +522,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
         includeOneOffs: !filters.value.hideOneOffs,
       });
       if (mine !== epoch) return;
+      followSelection(body.renamed);
       cards.value = keepUnchanged(cards.value, body.cards);
       oneOffs.value = body.one_offs;
       hidden.value = body.hidden;
@@ -960,21 +961,29 @@ export const useWorkflowsStore = defineStore("workflows", () => {
   }
 
   /**
+   * Move selected ids `renamed` retired onto their heirs, so the rail's open
+   * card does not 404; an id the grid then does not list drops out of
+   * `selectedCards` on its own. The grid's read answers every retired id, so
+   * the selection is reassigned only when one of them is selected.
+   */
+  function followSelection(renamed) {
+    const followed = selectedKeys.value.map((id) => followRenames(renamed, id));
+    if (followed.some((id, index) => id !== selectedKeys.value[index])) {
+      selectedKeys.value = [...new Set(followed)];
+    }
+  }
+
+  /**
    * React to the backend's `workflows_changed` (any tab, or a background pass).
    *
    * `renamed` maps a retired workflow id to the one that took its pictures
-   * (reason "regrouped": the shelf identified an unknown base model). The
-   * selection follows the rename, so the rail's open card does not 404; an id
-   * the grid then does not list drops out of `selectedCards` on its own. The
-   * grid is re-read only if it has been read (`invalidate`).
+   * (reason "regrouped": the shelf identified an unknown base model), and the
+   * selection follows it. The grid is re-read only if it has been read
+   * (`invalidate`), and that read's `renamed` is followed too, for a tab
+   * whose socket was down when the event went out.
    */
   function onWorkflowsChanged({ reason, renamed } = {}) {
-    const map = renamed && typeof renamed === "object" ? renamed : {};
-    if (Object.keys(map).length && selectedKeys.value.length) {
-      selectedKeys.value = [
-        ...new Set(selectedKeys.value.map((id) => followRenames(map, id))),
-      ];
-    }
+    followSelection(renamed && typeof renamed === "object" ? renamed : {});
     if (reason === "recipes") notedRecipesChanged();
     invalidate();
   }

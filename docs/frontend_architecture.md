@@ -3988,7 +3988,9 @@ new code calls a *variant*. Owner-only, like everything under `/workflows`.
   epoch is the writer's in-process half. The same handler follows a
   `"regrouped"` event's `renamed` map (a background pass retired `auto:` ids
   when the shelf identified a base model): the selection moves to the heir and
-  the grid is re-read. A `"pictures"` event (a ComfyUI run's output was filed
+  the grid is re-read. Every grid read follows `GET /workflows`' own `renamed`
+  the same way, so a tab whose socket missed the event follows it on the
+  reconnect's re-read. A `"pictures"` event (a ComfyUI run's output was filed
   onto the workflows in `keys`) is handled like any other, so covers update
   without leaving the view. Every re-read keeps each card that reads exactly as
   before as its old object (`keepUnchanged`), so only the changed cards are

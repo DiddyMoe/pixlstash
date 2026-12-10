@@ -93,6 +93,7 @@ from pixlstash.hub.workflow_card_reads import (
     picture_keys,
     run_filed_workflow_ids,
     workflow_group_defaults,
+    workflow_id_successors,
     workflow_of_variant,
 )
 from pixlstash.hub.workflow_card_writes import (
@@ -1123,6 +1124,14 @@ class WorkflowCards(BaseModel):
     cards: list[WorkflowCard]
     one_offs: int = 0
     hidden: int = 0
+    renamed: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "{retired workflow id: the workflow that took its place}, every one "
+            "`workflow_id_successor` holds, so a tab whose socket missed a "
+            "`regrouped` event follows it on its next read."
+        ),
+    )
 
 
 class ModelFixRow(BaseModel):
@@ -5105,7 +5114,12 @@ def create_router(server) -> APIRouter:
             card.vram = WorkflowVram(**vram[card.id])
             if card.id in waiting:
                 card.unsaved_changes = _count_changes(waiting[card.id], card.id)
-        return WorkflowCards(cards=cards, one_offs=grid.one_offs, hidden=grid.hidden)
+        return WorkflowCards(
+            cards=cards,
+            one_offs=grid.one_offs,
+            hidden=grid.hidden,
+            renamed=workflow_id_successors(_hub()),
+        )
 
     @router.get(
         "/workflows/{workflow_id}",

@@ -447,6 +447,7 @@ beforeEach(() => {
     cards: [card()],
     one_offs: 0,
     hidden: 0,
+    renamed: {},
   });
   patchWorkflowCard.mockReset().mockResolvedValue(detail());
   setWorkflowDefaults.mockReset().mockResolvedValue(detail());
@@ -5350,6 +5351,7 @@ describe("the tab as the editor (#1850)", () => {
         cards: [card(), made],
         one_offs: 0,
         hidden: 0,
+        renamed: {},
       });
       saveWorkflowAsNew.mockImplementation(() => {
         waitingOnServer = null;
@@ -5398,6 +5400,7 @@ describe("the tab as the editor (#1850)", () => {
         cards: [card(), card({ id: OTHER, name: "Softer" })],
         one_offs: 0,
         hidden: 0,
+        renamed: {},
       });
       await name().trigger("keydown", { key: "Enter" });
       await name().trigger("keydown", { key: "Enter" });
@@ -6440,7 +6443,12 @@ describe("the tab as the editor (#1850)", () => {
       const dialog = await openDialog(wrapper);
       const after = versioned(4, { models: plain().models });
       getWorkflowCard.mockClear().mockResolvedValue(chainDetail({ card: after }));
-      listWorkflowCards.mockResolvedValue({ cards: [after], one_offs: 0, hidden: 0 });
+      listWorkflowCards.mockResolvedValue({
+        cards: [after],
+        one_offs: 0,
+        hidden: 0,
+        renamed: {},
+      });
       getLoraChain.mockClear();
 
       dialog.vm.$emit("overwritten", KEY);
