@@ -117,8 +117,10 @@ def _foreign_keys_suspended(connection):
     an existing library on every open, with no way back.
 
     The PRAGMA has to be issued outside a transaction to take effect, hence the
-    commit on the way in; pysqlite does not emit ``BEGIN`` for DDL or PRAGMA,
-    so this is the last statement before Alembic opens its own transaction.
+    commit on the way in. pysqlite emits ``BEGIN`` only before INSERT, UPDATE
+    or DELETE, so the run then issues its own: otherwise each schema change
+    made before the run's first data change commits as it runs, and the
+    rollback below cannot undo it.
     """
     if connection.dialect.name != "sqlite":
         yield
@@ -142,6 +144,7 @@ def _foreign_keys_suspended(connection):
             dict(pre_existing),
         )
     connection.commit()
+    connection.exec_driver_sql("BEGIN")
 
     completed = False
     try:
