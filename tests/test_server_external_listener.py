@@ -409,3 +409,37 @@ def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
         _run_desktop_listeners(monkeypatch)
     assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text
+
+
+def test_a_desktop_listener_that_cannot_bind_is_named_in_the_log(caplog):
+    """The log must say which listener lost its port, not only that one did."""
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    busy_port = blocker.getsockname()[1]
+    blocker.listen(1)
+
+    async def app(scope, receive, send):
+        pass
+
+    stand_in = SimpleNamespace(
+        _build_electron_configs=lambda host, port: (
+            [
+                uvicorn.Config(
+                    app, host=host, port=busy_port, lifespan="off", log_config=None
+                )
+            ],
+            [("Window", "test")],
+        ),
+        _print_banner=lambda *args: None,
+    )
+    try:
+        with (
+            caplog.at_level(logging.ERROR, logger="pixlstash.listeners"),
+            pytest.raises(SystemExit),
+        ):
+            ListenersMixin._run_electron_listeners(
+                stand_in, "0.0.0-test", "127.0.0.1", 0
+            )
+    finally:
+        blocker.close()
+    assert "Desktop Window (test) failed" in caplog.text
