@@ -33,10 +33,10 @@ logger = get_logger(__name__)
 _STAGING_ID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
-# Longer than a live session leaves its folder unwritten: its server evicts an
-# idle one after an hour, and a committed import reads its files (at most
-# ``_STAGING_MAX_FILES``) without writing the folder.
-_STAGING_LEFTOVER_MAX_AGE_SECONDS = 24 * 60 * 60
+# A committed import reads its files without writing the folder while it
+# waits and runs, and nothing bounds how long that takes, so the cutoff is set
+# far past any real import rather than derived from one.
+_STAGING_LEFTOVER_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 
 class MaintenanceMixin:

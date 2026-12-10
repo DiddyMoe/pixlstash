@@ -387,8 +387,9 @@ def test_staging_status_unknown_session_404(owner_server):
 def test_a_start_removes_old_staging_leftovers_but_not_a_live_session(owner_server):
     """A start removes what a stopped server left in .staging, nothing newer.
 
-    A second server can work on the same library, so a session it is still
-    filling must come through this one's start and still import.
+    A second server can work on the same library, so a session it still
+    holds, even one left unwritten for days, must come through this one's
+    start and still import.
     """
     srv, client = owner_server
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
@@ -399,12 +400,15 @@ def test_a_start_removes_old_staging_leftovers_but_not_a_live_session(owner_serv
         files=[("file", ("live.png", _png_bytes(), "image/png"))],
     )
     assert r.json()["staged"] == 1, r.text
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    live = os.path.join(srv.vault.image_root, ".staging", staging_id)
+    os.utime(live, (two_days_ago, two_days_ago))
     leftover = os.path.join(srv.vault.image_root, ".staging", str(uuid.uuid4()))
     os.makedirs(leftover)
     with open(os.path.join(leftover, "a.png"), "wb") as handle:
         handle.write(_png_bytes((10, 10, 10)))
-    two_days_ago = time.time() - 2 * 24 * 60 * 60
-    os.utime(leftover, (two_days_ago, two_days_ago))
+    eight_days_ago = time.time() - 8 * 24 * 60 * 60
+    os.utime(leftover, (eight_days_ago, eight_days_ago))
 
     with TestClient(srv.api):
         pass
