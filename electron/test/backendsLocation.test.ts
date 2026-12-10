@@ -1,7 +1,36 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { posix, resolve, sep, win32 } from 'node:path';
+import { join, posix, resolve, sep, win32 } from 'node:path';
 import { computeDefaultBackendsRoot, normalizeBackendsRoot } from '../src/config';
+
+/**
+ * Source text: `main.ts` registers its handlers as a side effect of an Electron
+ * app boot and exposes no module boundary to import.
+ */
+describe('changeBackendsLocation refuses a folder the move would delete', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('async function changeBackendsLocation(');
+  const body = main.slice(start, main.indexOf('\n}\n', start));
+
+  it('refuses, before stopping the backend, a folder whose <pack> folder is, holds or lies in the pack', () => {
+    assert.match(
+      body,
+      /const from = realpathSync\(join\(oldRoot, accel\)\);\s*const dest = realpathSync\(to\);\s*if \(isSameOrInside\(from, dest\)/,
+      'moveDir empties <new>/<pack> before moving <old>/<pack> there, deleting it when it is that folder',
+    );
+    assert.match(
+      body,
+      /isSameOrInside\(dest, from\)\) \{\s*throw new Error\(/,
+      'emptying a <new>/<pack> inside the pack deletes part of it before the move into itself fails',
+    );
+    assert.match(
+      body,
+      /isSameOrInside\([\s\S]*await activeOverlayAccel\(\)/,
+      'a refusal after the stop leaves the app restarting for nothing',
+    );
+  });
+});
 
 describe('computeDefaultBackendsRoot — where GPU overlays default to', () => {
   it('Windows packaged installs next to the app (inside the chosen install folder)', () => {

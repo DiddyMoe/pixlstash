@@ -14,7 +14,7 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
@@ -974,6 +974,21 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
+  // moveDir empties <new>/<pack> before moving <old>/<pack> there. That folder can
+  // be the pack under another spelling (letter case the file system ignores, a
+  // link), hold it or lie inside it, and emptying it would delete pack files.
+  for (const accel of await manager.listInstalled()) {
+    const to = join(targetRoot, accel);
+    if (!existsSync(to)) continue;
+    const from = realpathSync(join(oldRoot, accel));
+    const dest = realpathSync(to);
+    if (isSameOrInside(from, dest) || isSameOrInside(dest, from)) {
+      throw new Error(
+        `That folder is, holds or lies inside the current GPU install location (${oldRoot}). ` +
+          'Moving the GPU files there would delete them, so choose a different folder.',
+      );
+    }
+  }
 
   const active = await activeOverlayAccel();
   if (active) {
