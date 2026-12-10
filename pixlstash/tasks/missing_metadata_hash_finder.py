@@ -19,13 +19,18 @@ class MissingMetadataHashFinder(BaseTaskFinder):
     One task at a time. While each look returns a full batch the next look
     follows as soon as that task is done; after a short or failed batch it
     waits ``_CHECK_INTERVAL_S``, so a write that keeps failing is not retried
-    on every planning cycle.
+    on every planning cycle. The rows of a failed batch come up again in the
+    next pass.
     """
 
     def __init__(self, database):
         super().__init__()
         self._db = database
         self._more = False
+        # The last id handed out in this pass. Each look starts after it, so a
+        # pass walks the table once rather than over the stored rows again for
+        # every batch; a look that finds less than a full batch ends the pass.
+        self._after = 0
 
     def finder_name(self) -> str:
         return "MissingMetadataHashFinder"
@@ -38,18 +43,20 @@ class MissingMetadataHashFinder(BaseTaskFinder):
             return None
         self._more = False
         picture_ids = self._db.run_immediate_read_task(
-            self._fetch_missing, MetadataHashBackfillTask.BATCH_SIZE
+            self._fetch_missing, self._after, MetadataHashBackfillTask.BATCH_SIZE
         )
+        full = len(picture_ids) == MetadataHashBackfillTask.BATCH_SIZE
+        self._after = picture_ids[-1] if full else 0
         if not picture_ids:
             return None
         return MetadataHashBackfillTask(database=self._db, picture_ids=picture_ids)
 
     @staticmethod
-    def _fetch_missing(session, limit: int) -> list[int]:
+    def _fetch_missing(session, after: int, limit: int) -> list[int]:
         return list(
             session.exec(
                 select(Picture.id)
-                .where(Picture.metadata_hash.is_(None))
+                .where(Picture.id > after, Picture.metadata_hash.is_(None))
                 .order_by(Picture.id)
                 .limit(limit)
             ).all()

@@ -274,6 +274,19 @@ def test_face_character_assignment_changes_hash(server):
     )
 
 
+def _reset_hashes(session):
+    session.execute(update(Picture.__table__).values(metadata_hash=None))
+    session.commit()
+
+
+def _backfill_finder(server):
+    return WorkPlanner.work_finders(
+        database=server.vault.db,
+        engine_getter=lambda: None,
+        library_picture_path=server.vault.library_picture_path,
+    )[TaskType.METADATA_HASH_BACKFILL]
+
+
 def test_a_reset_hash_is_stored_again_batch_after_batch(server, monkeypatch):
     """A migration that changes what the hash covers resets it to NULL, and a
     snapshot hashes such rows without storing them. The planner's backfill
@@ -282,19 +295,23 @@ def test_a_reset_hash_is_stored_again_batch_after_batch(server, monkeypatch):
     monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
     pics = [_add_picture(server, f"reset-{index}.jpg") for index in range(3)]
     expected = {pic.id: _hash_of(server, pic.id) for pic in pics}
-
-    def _reset(session):
-        session.execute(update(Picture.__table__).values(metadata_hash=None))
-        session.commit()
-
-    server.vault.db.run_task(_reset)
-    finder = WorkPlanner.work_finders(
-        database=server.vault.db,
-        engine_getter=lambda: None,
-        library_picture_path=server.vault.library_picture_path,
-    )[TaskType.METADATA_HASH_BACKFILL]
+    server.vault.db.run_task(_reset_hashes)
+    finder = _backfill_finder(server)
     while (task := finder.find_task()) is not None:
         task.run()
         finder.on_task_complete(task, None)
 
     assert {pic.id: _hash_of(server, pic.id) for pic in pics} == expected
+
+
+def test_a_look_starts_after_the_last_batch_handed_out(server, monkeypatch):
+    """The column has no index, so a look that started over would walk every
+    row stored so far for each batch. The batch here is never run, so its
+    rows stay NULL: a look that started over would hand them out again."""
+    monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
+    pics = [_add_picture(server, f"after-{index}.jpg") for index in range(3)]
+    server.vault.db.run_task(_reset_hashes)
+    finder = _backfill_finder(server)
+    finder.on_task_complete(finder.find_task(), None)
+
+    assert finder.find_task().params["picture_ids"] == [pics[2].id]
