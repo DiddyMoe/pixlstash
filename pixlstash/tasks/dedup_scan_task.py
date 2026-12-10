@@ -151,13 +151,24 @@ class DedupScanTask(BaseTask):
                         seen_pictures,
                         pair_cap_reported,
                     )
-                    found = int(result["groups_found"])
                     pair_cap_reported = bool(result["pair_cap_reported"])
                     if result["incomplete"]:
                         incomplete_tiers.add(DedupTier.NEAR.value)
                         partial_reasons.extend(result["partial_reasons"])
                     self._set_task_progress(2 + index, total_phases)
-                signatures_by_tier[DedupTier.NEAR.value] = set(near_signatures.values())
+                # A picture deleted or changed during the scan can alter a group
+                # no later bucket touched, so the groups kept come from one
+                # pass over every pair.
+                near_groups = self._run_low_slice(
+                    dedup_tier_service.groups_from_pairs,
+                    [(a, b, sim) for (a, b), sim in pair_cache.items()],
+                    policy,
+                    DedupTier.NEAR,
+                )
+                found = int(initial["groups_found"]) + len(near_groups)
+                signatures_by_tier[DedupTier.NEAR.value] = {
+                    group.signature for group in near_groups
+                }
 
             if policy.embedding_enabled:
                 in_scope = self._run_low_slice(
@@ -471,7 +482,6 @@ class DedupScanTask(BaseTask):
                 "tracked-pair cap"
             )
         return {
-            "groups_found": found,
             "pair_cap_reported": pair_cap_reported,
             "incomplete": bool(partial_reasons),
             "partial_reasons": partial_reasons,

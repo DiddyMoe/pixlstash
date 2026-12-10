@@ -1365,7 +1365,8 @@ def _run_near_scan(server):
 def test_a_near_bucket_regroups_only_the_groups_it_touched(server, monkeypatch):
     """Four pairs, each found in its own folder bucket and seen again in its
     size bucket: each bucket assembles the one pair it found, not every pair
-    found so far, so a step does not cost more as the scan goes on."""
+    found so far, so a step does not cost more as the scan goes on. The scan
+    assembles every pair once, at the end."""
     _seed(
         server,
         [
@@ -1388,12 +1389,13 @@ def test_a_near_bucket_regroups_only_the_groups_it_touched(server, monkeypatch):
 
     monkeypatch.setattr(tiers, "groups_from_components", counting)
     assert _run_near_scan(server).groups_found == 4
-    assert regrouped == [2, 2, 2, 2]
+    assert regrouped == [2, 2, 2, 2, 8]
 
 
-def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server):
+def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server, monkeypatch):
     """A-B and C-D are found in two folder buckets, then the size bucket of
-    B and C joins them: the scan stores the one group a single pass finds."""
+    B and C joins them: the scan stores the one group a single pass finds,
+    and the count it shows after that bucket drops back to one."""
     _seed(
         server,
         [
@@ -1407,6 +1409,15 @@ def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server):
             },
         ],
     )
+    counts = []
+    original = DedupScanTask._run_near_bucket_slice
+
+    def run(session, scan_id, *rest):
+        result = original(session, scan_id, *rest)
+        counts.append(session.get(DedupScan, scan_id).groups_found)
+        return result
+
+    monkeypatch.setattr(DedupScanTask, "_run_near_bucket_slice", staticmethod(run))
     scan = _run_near_scan(server)
     expected = _run(
         server, tiers.find_near_groups_in_session, TierPolicy(near_enabled=True)
@@ -1421,6 +1432,50 @@ def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server):
         (group.signature, 4) for group in expected
     ]
     assert scan.groups_found == 1
+    assert counts == [1, 2, 1]
+
+
+def _near_groups(server):
+    return _run(
+        server,
+        lambda session: session.exec(
+            select(DedupGroup).where(DedupGroup.tier == "near")
+        ).all(),
+    )
+
+
+def _change_before_the_last_near_bucket(monkeypatch, change):
+    original = DedupScanTask._run_near_bucket_slice
+
+    def run(session, scan_id, bucket, policy, index, total_buckets, *rest):
+        if index == total_buckets:
+            change(session)
+            session.commit()
+        return original(session, scan_id, bucket, policy, index, total_buckets, *rest)
+
+    monkeypatch.setattr(DedupScanTask, "_run_near_bucket_slice", staticmethod(run))
+
+
+def test_a_near_group_that_loses_a_picture_during_the_scan_is_dropped(
+    server, monkeypatch
+):
+    """A-B are grouped by their folder bucket, then B is deleted before their
+    size bucket, which finds no pair: the scan neither counts nor keeps the
+    group."""
+    _a, b = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_ONE_BIT, "file_path": "/p/b.png"},
+        ],
+    )
+
+    def delete_b(session):
+        session.get(Picture, b).deleted = True
+
+    _change_before_the_last_near_bucket(monkeypatch, delete_b)
+    scan = _run_near_scan(server)
+    assert (scan.groups_found, _near_groups(server)) == (0, [])
 
 
 def test_task_runner_shutdown_stops_scan_after_current_slice():
@@ -1547,6 +1602,8 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "total_pictures": 0,
                     "groups_found": 0,
                 }
+            if func.__name__ == "groups_from_pairs":
+                return []
             raise AssertionError(f"unexpected slice {func.__name__}")
 
     task = DedupScanTask(FakeDatabase(), scan_id=1)
