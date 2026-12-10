@@ -23,8 +23,8 @@ from .base_task_finder import BaseTaskFinder
 
 logger = get_logger(__name__)
 
-# How long a failed task (most likely a captioner that cannot load) pauses the
-# finder, so the load is not tried again on every planner sweep.
+# How long a failed task (most likely a captioner that cannot load) waits
+# before it is tried again, so the load is not tried on every planner sweep.
 RETRY_AFTER_FAILURE_S = 600.0
 
 
@@ -40,6 +40,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
         self._db = database
         self._engine_getter = engine_getter
         self._paused_until = 0.0
+        # Pictures of a failed request that named a captioner, until when.
+        self._held_until: dict[int, float] = {}
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -49,7 +51,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None or time.monotonic() < self._paused_until:
+        now = time.monotonic()
+        if engine is None or now < self._paused_until:
             return None
 
         # Only queue description work when an active description plugin is configured.
@@ -66,7 +69,13 @@ class MissingDescriptionFinder(BaseTaskFinder):
             int(engine.description_batch_size()),
         )
 
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
+        self._held_until = {
+            pid: until for pid, until in self._held_until.items() if until > now
+        }
+        suppressed_ids = (
+            self._db.unprocessable_images.active_suppressed_ids()
+            | self._held_until.keys()
+        )
         pictures = self._db.run_immediate_read_task(
             lambda session: self._fetch_missing_descriptions(
                 session, batch_limit * 3, suppressed_ids
@@ -112,12 +121,25 @@ class MissingDescriptionFinder(BaseTaskFinder):
             and not isinstance(error, TaskCancelledError)
             and not is_vram_oom(error)
         ):
-            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
-            logger.warning(
-                "Captioning failed (%s); pausing it for %d s.",
-                error,
-                RETRY_AFTER_FAILURE_S,
-            )
+            until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            if task.engine_override is not None:
+                # A captioner a request named failed: only that request
+                # waits, so the active captioner keeps on with the rest.
+                for pid in task.params["picture_ids"]:
+                    self._held_until[pid] = until
+                logger.warning(
+                    "Captioning with %s failed (%s); its request waits %d s.",
+                    task.engine_override,
+                    error,
+                    RETRY_AFTER_FAILURE_S,
+                )
+            else:
+                self._paused_until = until
+                logger.warning(
+                    "Captioning failed (%s); pausing it for %d s.",
+                    error,
+                    RETRY_AFTER_FAILURE_S,
+                )
         super().on_task_complete(task, error)
 
     @staticmethod

@@ -62,6 +62,11 @@ class DescriptionTask(BaseTask):
         self._interactive = interactive
 
     @property
+    def engine_override(self) -> str | None:
+        """The captioner a request named, or None for the active one."""
+        return self._engine_override
+
+    @property
     def priority(self) -> TaskPriority:
         return TaskPriority.URGENT if self._interactive else TaskPriority.LOW
 

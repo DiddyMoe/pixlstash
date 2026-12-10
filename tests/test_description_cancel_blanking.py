@@ -34,6 +34,7 @@ from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
+from pixlstash.tasks import missing_description_finder
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
@@ -312,6 +313,52 @@ def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
 
     assert finder.find_task() is None, (
         "the finder handed out the batch again straight after a failed task"
+    )
+
+
+def test_a_failed_request_for_a_named_captioner_holds_up_only_that_request(
+    monkeypatch,
+):
+    """A request naming a captioner that fails waits on its own, so the active
+    captioner keeps working through the rest, and the request is tried again
+    once the wait is over."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        missing_description_finder,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock[0]),
+    )
+    db = _StubDB()
+    requested, waiting = _seed(db, 2)
+
+    def set_sentinel(session):
+        session.get(Picture, requested).description = make_description_sentinel(
+            "offline_captioner"
+        )
+        session.commit()
+
+    db.run_task(set_sentinel)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+
+    task = finder.find_task()
+    assert task.params["picture_ids"] == [requested]
+    finder.on_task_complete(task, OSError("fake: offline_captioner did not load"))
+
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [waiting], (
+        "a failed request for a named captioner held up the active captioner"
+    )
+
+    finder.on_task_complete(task, None)
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [requested], (
+        "the failed request was not tried again after the wait"
     )
 
 
