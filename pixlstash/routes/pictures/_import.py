@@ -503,6 +503,65 @@ def register_routes(router, server):
         uploaded_file_keys: list[tuple[str, str]] = []
         sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
+
+        def _unpack_zip(upload_file, zip_name: str) -> None:
+            """Read a zip's media and captions into ``uploaded_files`` and
+            ``sidecar_text_by_key``.
+
+            Runs on a worker thread: unpacking a multi-GB zip takes minutes.
+            """
+            with zipfile.ZipFile(upload_file) as zip_file:
+                entries = [i for i in zip_file.infolist() if not i.is_dir()]
+                if len(entries) > _MAX_ZIP_ENTRIES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Zip '{zip_name}' contains too many files (max {_MAX_ZIP_ENTRIES:,}).",
+                    )
+                total_decompressed = sum(i.file_size for i in entries)
+                budget = _ZipReadBudget(
+                    zip_name or "upload",
+                    total_bytes=_MAX_ZIP_DECOMPRESSED_BYTES,
+                    per_member_bytes=_MAX_UPLOAD_BYTES,
+                )
+                if total_decompressed > _MAX_ZIP_DECOMPRESSED_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Zip '{zip_name}' decompressed size exceeds the "
+                            f"{_MAX_ZIP_DECOMPRESSED_BYTES // 1024**3} GB limit."
+                        ),
+                    )
+                added = 0
+                for info in entries:
+                    inner_ext = os.path.splitext(info.filename)[1].lower()
+                    if (
+                        inner_ext not in STAGING_ALLOWED_MEDIA_EXTS
+                        and inner_ext not in allowed_caption_exts
+                    ):
+                        continue
+                    data = budget.read_member(zip_file, info)
+                    if not data:
+                        continue
+                    base_name = os.path.basename(info.filename)
+                    sidecar_key = (
+                        _zip_member_folder("", info.filename),
+                        _normalise_sidecar_stem(base_name),
+                    )
+                    if inner_ext in allowed_caption_exts:
+                        sidecar_text_by_key.setdefault(
+                            sidecar_key,
+                            data.decode("utf-8", errors="ignore"),
+                        )
+                        continue
+                    uploaded_files.append((data, inner_ext, base_name))
+                    uploaded_file_keys.append(sidecar_key)
+                    added += 1
+                if added == 0:
+                    logger.warning(
+                        "No valid media files found in zip: %s",
+                        zip_name,
+                    )
+
         if file is not None:
             for upload in file:
                 if not upload.filename:
@@ -527,57 +586,9 @@ def register_routes(router, server):
                             ),
                         )
                     try:
-                        with zipfile.ZipFile(upload_file) as zip_file:
-                            entries = [i for i in zip_file.infolist() if not i.is_dir()]
-                            if len(entries) > _MAX_ZIP_ENTRIES:
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=f"Zip '{upload.filename}' contains too many files (max {_MAX_ZIP_ENTRIES:,}).",
-                                )
-                            total_decompressed = sum(i.file_size for i in entries)
-                            budget = _ZipReadBudget(
-                                upload.filename or "upload",
-                                total_bytes=_MAX_ZIP_DECOMPRESSED_BYTES,
-                                per_member_bytes=_MAX_UPLOAD_BYTES,
-                            )
-                            if total_decompressed > _MAX_ZIP_DECOMPRESSED_BYTES:
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=(
-                                        f"Zip '{upload.filename}' decompressed size exceeds the "
-                                        f"{_MAX_ZIP_DECOMPRESSED_BYTES // 1024**3} GB limit."
-                                    ),
-                                )
-                            added = 0
-                            for info in entries:
-                                inner_ext = os.path.splitext(info.filename)[1].lower()
-                                if (
-                                    inner_ext not in STAGING_ALLOWED_MEDIA_EXTS
-                                    and inner_ext not in allowed_caption_exts
-                                ):
-                                    continue
-                                data = budget.read_member(zip_file, info)
-                                if not data:
-                                    continue
-                                base_name = os.path.basename(info.filename)
-                                sidecar_key = (
-                                    _zip_member_folder("", info.filename),
-                                    _normalise_sidecar_stem(base_name),
-                                )
-                                if inner_ext in allowed_caption_exts:
-                                    sidecar_text_by_key.setdefault(
-                                        sidecar_key,
-                                        data.decode("utf-8", errors="ignore"),
-                                    )
-                                    continue
-                                uploaded_files.append((data, inner_ext, base_name))
-                                uploaded_file_keys.append(sidecar_key)
-                                added += 1
-                            if added == 0:
-                                logger.warning(
-                                    "No valid media files found in zip: %s",
-                                    upload.filename,
-                                )
+                        await asyncio.to_thread(
+                            _unpack_zip, upload_file, upload.filename
+                        )
                     except zipfile.BadZipFile as exc:
                         logger.error("Invalid zip file: %s", upload.filename)
                         raise HTTPException(
