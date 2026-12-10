@@ -311,8 +311,8 @@ def write_orientation(file_path: str, orientation: int) -> None:
         orientation: The value to store, 1-8.
 
     Raises:
-        ValueError: If *orientation* is out of range or the format has no
-            in-place writer.
+        ValueError: If *orientation* is out of range, the format has no
+            in-place writer, or a JPEG's EXIF block cannot be read.
         OSError: If the file cannot be read or replaced.
     """
     if orientation not in _ROTATE_CW_STEP:
@@ -489,17 +489,19 @@ def _jpeg_with_orientation(data: bytes, orientation: int) -> bytes:
     rather than replaced. That matters beyond politeness:
     ``ImageUtils.extract_created_at_from_metadata`` reads ``DateTimeOriginal``
     out of it to date the picture.
+
+    Raises:
+        ValueError: If *data* has an EXIF block piexif cannot read.
     """
     try:
         exif_dict = piexif.load(data)
     except Exception as exc:
-        # A JPEG with no or corrupt EXIF still gets an orientation; starting
-        # from an empty block is correct here rather than a silent failure.
-        logger.debug(
-            "Could not parse existing EXIF while rotating (%s); writing a fresh block",
-            exc,
-        )
-        exif_dict = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
+        # piexif returns empty tables for a JPEG with no EXIF segment, so this
+        # is a block it cannot read; a fresh block would drop all its tags.
+        raise ValueError(
+            f"The JPEG's EXIF block could not be read ({exc}), so rewriting it "
+            f"would drop its other tags"
+        ) from exc
 
     exif_dict.setdefault("0th", {})[piexif.ImageIFD.Orientation] = orientation
     # A thumbnail embedded in the EXIF is a second, stale copy of the image that

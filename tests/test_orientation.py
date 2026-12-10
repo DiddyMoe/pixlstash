@@ -237,6 +237,36 @@ def test_jpeg_without_any_exif_still_rotates(tmp_path):
     assert read_orientation(path) == 6
 
 
+def test_jpeg_whose_exif_cannot_be_read_is_refused_and_left_as_it_is(tmp_path):
+    """A fresh block in its place would drop the camera model and capture date.
+
+    The Model entry is given type 129, which is not a TIFF type, so piexif
+    cannot read the block.
+    """
+    exif = piexif.dump(
+        {
+            "0th": {piexif.ImageIFD.Model: b"PixlCam 9000"},
+            "Exif": {piexif.ExifIFD.DateTimeOriginal: b"2026:03:15 14:32:04"},
+        }
+    )
+    exif = exif.replace(
+        struct.pack(">HH", piexif.ImageIFD.Model, 2),
+        struct.pack(">HH", piexif.ImageIFD.Model, 129),
+    )
+    path = tmp_path / "unreadable-exif.jpg"
+    buffer = io.BytesIO()
+    _tile().save(buffer, "JPEG", quality=95, exif=exif)
+    path.write_bytes(buffer.getvalue())
+    original = path.read_bytes()
+    with pytest.raises(ValueError):
+        piexif.load(original)
+
+    with pytest.raises(ValueError, match="EXIF block could not be read"):
+        write_orientation(path, 6)
+
+    assert path.read_bytes() == original
+
+
 def test_jpeg_embedded_thumbnail_is_dropped(tmp_path):
     """An EXIF thumbnail is a stale unrotated copy some viewers prefer."""
     path = tmp_path / "thumbed.jpg"
