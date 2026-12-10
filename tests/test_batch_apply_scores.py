@@ -9,15 +9,18 @@ from io import BytesIO
 from sqlalchemy import update
 from sqlmodel import select
 
+from pixlstash.db_models import Tag
 from pixlstash.db_models.picture import Picture
-from pixlstash.scoring import fetch_smart_score_data
+from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.scoring import fetch_smart_score_data, resolve_penalised_tag_weights
 from pixlstash.server import Server
+from pixlstash.tasks import smart_score_task
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.utils.service.smart_score_invalidation import (
     anchor_set_signature,
     invalidate_on_anchor_change,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 
 def _png_bytes(seed: int) -> bytes:
@@ -337,3 +340,105 @@ def test_rating_resets_smart_scores_only_when_the_anchor_lists_move():
                 )
 
             assert server.vault.db.run_task(score_batch_between_two_resets) == []
+
+
+def _seed_watermarked_picture(server) -> int:
+    """An unscored picture whose Smart score charges a ``watermark`` flaw."""
+
+    def seed(session):
+        pic = Picture(
+            file_path="watermarked.png",
+            image_embedding=np.random.default_rng(0)
+            .random(512, dtype=np.float32)
+            .tobytes(),
+        )
+        session.add(pic)
+        session.flush()
+        session.add(Tag(picture_id=pic.id, tag="watermark"))
+        session.add(
+            TagPrediction(
+                picture_id=pic.id,
+                tag="watermark",
+                confidence=0.95,
+                model_version="test-v1",
+                status="PENDING",
+                predicted_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+        return int(pic.id)
+
+    return server.vault.db.run_task(seed)
+
+
+def _score_with_save_mid_batch(server, client, monkeypatch, pic_id, change=None):
+    """Run one Smart score batch over the owed pictures.
+
+    *change* is saved through the settings route after the batch has resolved
+    its settings and before it reads the library. Returns the picture's stored
+    score and the ids still owed afterwards.
+    """
+
+    def resolve_then_save(auth_service):
+        weights = resolve_penalised_tag_weights(auth_service)
+        if change is not None:
+            resp = client.patch("/users/me/config", json=change)
+            assert resp.status_code == 200, resp.text
+        return weights
+
+    monkeypatch.setattr(
+        smart_score_task, "resolve_penalised_tag_weights", resolve_then_save
+    )
+
+    def owed(session):
+        return SmartScoreTask.find_pictures_missing_smart_score(session, 50)
+
+    SmartScoreTask(server.vault, server.vault.db.run_task(owed))._run_task()
+    stored = server.vault.db.run_task(lambda s: s.get(Picture, pic_id).smart_score)
+    return stored, [pic.id for pic in server.vault.db.run_task(owed)]
+
+
+def _forget_smart_score(server, pic_id):
+    def forget(session):
+        session.exec(
+            update(Picture).where(Picture.id == pic_id).values(smart_score=None)
+        )
+        session.commit()
+
+    server.vault.db.run_task(forget)
+
+
+def test_a_weight_change_mid_batch_leaves_the_batch_unstored(monkeypatch):
+    """A batch scored with the old penalised-tag weights stores nothing.
+
+    The change clears stored scores only, so it cannot reach the batch's
+    pictures while they are still unscored.
+    """
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            login_resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert login_resp.status_code == 200
+            quiesce_background_work(server)
+            pic_id = _seed_watermarked_picture(server)
+            light = {"smart_score_penalised_tags": {"watermark": 1}}
+            heavy = {"smart_score_penalised_tags": {"watermark": 5}}
+            assert client.patch("/users/me/config", json=light).status_code == 200
+
+            def score(change=None):
+                return _score_with_save_mid_batch(
+                    server, client, monkeypatch, pic_id, change
+                )
+
+            assert score(heavy) == (None, [pic_id])
+            stored, owed = score()
+            assert stored is not None and owed == []
+
+            # Saving the same weights again clears nothing.
+            _forget_smart_score(server, pic_id)
+            stored, owed = score(heavy)
+            assert stored is not None and owed == []
