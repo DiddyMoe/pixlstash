@@ -65,6 +65,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
+    picture_path_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -1533,7 +1534,7 @@ def create_router(server) -> APIRouter:
             # 11: the automatic crop is the best-ranked picture's face. (10
             # tightened it to the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 11
+            thumbnail_cache_version = 12
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1725,7 +1726,7 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            picture_path = picture_path_for(server.vault, request, best_pic.file_path)
             if picture_path is None:
                 # Refused like a missing file: the same 404 an unreadable one gets.
                 raise HTTPException(

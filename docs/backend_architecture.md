@@ -2622,7 +2622,15 @@ never on the read path:
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, and the zip and
   folder export. The original-file route keeps its own 503 for an unreadable
-  list.
+  list. The routes a share link's recipient can reach that build something
+  from the file (thumbnail, storyboard, waveform, video copy, set card,
+  character face crop, anomaly crop, picture metadata, ComfyUI workflow and
+  recipe, and the LoRA list of `/pictures/workflows`) take the path from
+  `routes/_helpers.picture_path_for`. For the recipient it answers
+  `Vault.contained_picture_path`, which is also `None` when a link in the path
+  leads outside every resolved root. Those routes then read the file by path,
+  so the check and the read are two steps; what they send is built from the
+  file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

@@ -37,6 +37,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
 from pixlstash.db_models import Picture
@@ -1389,10 +1390,10 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
 
 
-def _write_distinct_png(path) -> None:
+def _write_distinct_png(path, pnginfo=None) -> None:
     """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG")
+    Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG", pnginfo=pnginfo)
 
 
 def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_one(
@@ -1717,12 +1718,22 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert outside_file.read_bytes() not in refused.content
 
 
+_SECRET_GRAPH = {
+    "4": {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "example-secret.safetensors"},
+    }
+}
+
+
 def _reference_links(server, tmp_path):
     """A reference folder holding two links: ``out`` to a file outside every
-    library root, ``in`` to a file beside it in the folder. Returns the two
-    picture ids and the two targets."""
+    library root, which carries a ComfyUI graph, and ``in`` to a file beside it
+    in the folder. Returns the two picture ids and the two targets."""
     outside = tmp_path / "outside" / "secret.png"
-    _write_distinct_png(outside)
+    graph = PngInfo()
+    graph.add_text("prompt", json.dumps(_SECRET_GRAPH))
+    _write_distinct_png(outside, graph)
     folder = tmp_path / "refs"
     folder.mkdir()
     inside = folder / "kept.png"
@@ -1790,6 +1801,55 @@ def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_librar
     assert kept["range"].content == targets["in"][:4]
 
 
+def test_a_share_recipient_gets_nothing_built_from_a_file_a_link_leads_outside(
+    server, tmp_path
+):
+    """§13, the routes that build something from the file. Through a link whose
+    target lies outside every library root, the owner gets the thumbnail, the
+    file's metadata and its ComfyUI graph; a share link's recipient gets none of
+    them, though the owner's read cached the thumbnail first. Positive control:
+    the recipient gets the thumbnail of the link that stays inside."""
+    ids, _ = _reference_links(server, tmp_path)
+    secret = "example-secret.safetensors"
+
+    owner = _log_in(server)
+    try:
+        answers = {}
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                for who, client in (("owner", owner), ("token", recipient)):
+                    answers[name, who] = {
+                        "thumbnail": client.get(f"/pictures/thumbnails/{pid}.webp"),
+                        "metadata": client.get(f"/pictures/{pid}/metadata"),
+                        "graph": client.get(f"/comfyui/pictures/{pid}/workflow"),
+                    }
+            finally:
+                recipient.close()
+    finally:
+        owner.close()
+
+    owned, shared = answers["out", "owner"], answers["out", "token"]
+    assert owned["thumbnail"].status_code == 200
+    assert secret in owned["metadata"].text
+    assert owned["graph"].status_code == 200
+    assert secret in owned["graph"].text
+    assert shared["thumbnail"].status_code == 404
+    assert shared["metadata"].status_code == 200
+    assert secret not in shared["metadata"].text
+    assert shared["graph"].status_code == 404
+    assert secret not in shared["graph"].text
+    assert answers["in", "token"]["thumbnail"].status_code == 200
+
+
 def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     server, tmp_path
 ):
@@ -1802,7 +1862,9 @@ def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     ids, targets = _reference_links(server, tmp_path)
 
     def _exported(client) -> list[bytes]:
-        started = client.get("/pictures/export", params={"caption_mode": "none"})
+        # Kept, so each member is its file's bytes and a match means that file.
+        params = {"caption_mode": "none", "keep_generation_data": "true"}
+        started = client.get("/pictures/export", params=params)
         assert started.status_code == 200, started.text
         task_id = started.json()["task_id"]
         status = {}

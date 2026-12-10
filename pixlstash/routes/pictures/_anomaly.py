@@ -20,6 +20,7 @@ from fastapi import HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.services import picture_service
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
@@ -155,20 +156,22 @@ def register_routes(router, server):
                 status_code=503, detail="Anomaly tagger is unavailable."
             )
 
-        tag_key = sanitise_tag(tag_clean)
-        cached = _cache_get((pic_id, tag_key, int(service.version())))
-        if cached is not None:
-            return {"picture_id": pic_id, "tag": tag_clean, **cached}
-
         rel_path = picture_service.fetch_picture_file_path(server.vault.db, pic_id)
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        file_path = server.vault.library_picture_path(rel_path)
+        # Before the cache: an answer cached from the owner's read through a
+        # link must not reach a request that may not read the file.
+        file_path = picture_path_for(server.vault, request, rel_path)
         if not file_path or not os.path.isfile(file_path):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             )
+
+        tag_key = sanitise_tag(tag_clean)
+        cached = _cache_get((pic_id, tag_key, int(service.version())))
+        if cached is not None:
+            return {"picture_id": pic_id, "tag": tag_clean, **cached}
 
         try:
             with Image.open(file_path) as pil_img:

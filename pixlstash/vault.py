@@ -1021,10 +1021,10 @@ class Vault:
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
         Symlinks in the path are not followed: one the owner made is served to
         the owner, by design (§13, "Stored path containment"); a share link's
-        recipient reads through :meth:`open_contained_picture`. Anything else
-        answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        recipient reads through :meth:`open_contained_picture` and
+        :meth:`contained_picture_path`. Anything else answers ``None``, which
+        every caller already reads as a missing source. So does a list that
+        cannot be read: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1072,12 +1072,41 @@ class Vault:
         path = self.library_picture_path(stored_path)
         if path is None:
             raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        folder = self._root_holding_target(path)
+        if folder is None:
+            raise OSError(
+                f"{stored_path} leads to {real_path(path)}, outside the library"
+            )
+        return open_within(path, folder)
+
+    def contained_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+        """:meth:`library_picture_path` for a share link's recipient.
+
+        Also ``None`` when, with every link in the path resolved, the file lies
+        outside every one of :meth:`library_picture_roots`, each resolved too.
+        For a route that reads the file by path to build something from it (a
+        thumbnail, a crop, its metadata); the original's bytes are sent through
+        :meth:`open_contained_picture`. A missing file inside the library still
+        answers its path, so an offline drive keeps its cached thumbnails.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None or self._root_holding_target(path) is not None:
+            return path
+        logger.warning(
+            "Not reading picture %s for a share link: it leads to %s, outside the library",
+            stored_path,
+            real_path(path),
+        )
+        return None
+
+    def _root_holding_target(self, path: str) -> Optional[str]:
+        """The resolved library root that holds *path* with its links resolved."""
         resolved = real_path(path)
         for root in self.library_picture_roots():
             folder = real_path(root)
             if is_within(resolved, folder):
-                return open_within(path, folder)
-        raise OSError(f"{stored_path} leads to {resolved}, outside the library")
+                return folder
+        return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
