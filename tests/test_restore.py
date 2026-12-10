@@ -5756,6 +5756,35 @@ def test_a_snapshot_the_database_refuses_is_answered_without_its_sql(server):
     }
 
 
+def test_a_preview_the_database_refuses_warns_without_its_sql(server):
+    """A preview that cannot read the live pictures still answers, with a
+    warning that does not quote the statement."""
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_reads(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if action == sqlite3.SQLITE_READ and table == "picture":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    event.listen(engine, "connect", no_picture_reads)
+    try:
+        engine.dispose()
+        r = owner.get(f"/api/v1/snapshots/{cp.id}/restore/preview")
+    finally:
+        event.remove(engine, "connect", no_picture_reads)
+        engine.dispose()
+
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [
+        "Preview computation error. The server log says why."
+    ]
+
+
 def test_a_restore_refusal_still_reaches_the_client(server):
     """The restore's own refusals are written for the person reading them,
     so they keep their text."""
