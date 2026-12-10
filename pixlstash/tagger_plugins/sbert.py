@@ -30,9 +30,6 @@ class SBertService:
 
     def __init__(self, device: str) -> None:
         self._device = device
-        # What ``unload`` puts back: a CUDA error moves ``_device`` to the
-        # CPU, and the next load would otherwise stay there.
-        self._configured_device = device
         self._model = None
         # Serialises loading against unloading. ``aggressive_unload`` runs from
         # the idle sweep and from shutdown, neither of which knows a load is in
@@ -68,7 +65,6 @@ class SBertService:
         """Release model memory, waiting for any in-flight load to finish."""
         with self._load_lock:
             self._model = None
-            self._device = self._configured_device
 
     def encode(self, texts: list[str]) -> list[np.ndarray]:
         """Encode a list of texts into SBERT embeddings.

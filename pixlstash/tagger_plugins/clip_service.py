@@ -117,9 +117,6 @@ class ClipService:
 
     def __init__(self, device: str) -> None:
         self._device = device
-        # What ``unload`` puts back: a device error moves ``_device`` to the
-        # CPU, and the next load would otherwise stay there.
-        self._configured_device = device
         self._model = None
         self._preprocess = None
         self._tokenizer = None
@@ -151,7 +148,6 @@ class ClipService:
             self._model = None
             self._preprocess = None
             self._tokenizer = None
-            self._device = self._configured_device
 
     def _load(self) -> None:
         # Imported and built under the process-wide lock; see
