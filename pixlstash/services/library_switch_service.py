@@ -56,6 +56,7 @@ from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash.utils.path_utils import without_namespace_prefix
 
 if TYPE_CHECKING:
     from pixlstash.server import Server
@@ -704,8 +705,13 @@ class LibrarySwitchService:
         registry = self._server.library_registry
         folder = registry.scratch_folder()
         resolved = resolve_path(folder)
+        key = without_namespace_prefix(resolved)
         existing = next(
-            (lib for lib in registry.list_libraries() if lib.path == resolved),
+            (
+                lib
+                for lib in registry.list_libraries()
+                if without_namespace_prefix(lib.path) == key
+            ),
             None,
         )
         if existing is None:

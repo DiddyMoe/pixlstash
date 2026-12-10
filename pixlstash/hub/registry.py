@@ -1529,12 +1529,21 @@ class LibraryRegistry:
         return int(row[0]) if row else 0
 
     def _find_by_path(self, resolved_path: str) -> Optional[Library]:
-        """Return the library registered at *resolved_path*, if any."""
-        row = self._hub.fetchone(
-            f"SELECT {_LIBRARY_COLUMNS} FROM library WHERE path = ?",
-            (resolved_path,),
-        )
-        return self._row_to_library(row) if row else None
+        r"""Return the library registered at *resolved_path*, if any.
+
+        Compared without a Windows namespace prefix, so ``\\?\C:\Photos`` finds
+        the library registered as ``C:\Photos``; each row keeps the spelling it
+        was registered with. A folder can already have a row under each
+        spelling; when one is at this exact spelling, that row is returned.
+        """
+        key = without_namespace_prefix(resolved_path)
+        found = [
+            library
+            for library in self.list_libraries(include_detached=True)
+            if without_namespace_prefix(library.path) == key
+        ]
+        found.sort(key=lambda library: library.path != resolved_path)
+        return found[0] if found else None
 
     @staticmethod
     def _row_to_library(row: sqlite3.Row) -> Library:
