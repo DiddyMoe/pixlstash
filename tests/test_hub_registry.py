@@ -6,16 +6,19 @@ inert, ``detach`` never touches files, and the hub file is not group- or
 world-readable.
 """
 
+import ntpath
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import stat
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
 from pixlstash.hub.db import HUB_FILE_MODE, HubDatabase
+from pixlstash.hub import registry as registry_module
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.registry import (
     ActiveLibraryError,
@@ -23,6 +26,7 @@ from pixlstash.hub.registry import (
     LibraryError,
     LibraryExistsError,
     LibraryNotFoundError,
+    LibraryOverlapError,
     LibraryRegistry,
     NotAVaultError,
     validate_vault_folder,
@@ -799,6 +803,24 @@ class TestOverlapDetection:
         other = make_vault_folder(tmp_path, "two")
 
         assert registry.overlapping(other) == []
+
+    def test_a_folder_behind_a_namespace_prefix_overlaps_a_watch_folder(
+        self, registry, tmp_path, monkeypatch
+    ):
+        r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside the watch folder
+        ``C:\Photos``: a library added there has its pictures imported, or
+        deleted after import, by the other library's watch folder."""
+        registry.attach(make_vault_folder(tmp_path))
+        monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
+        monkeypatch.setattr(
+            registry_module, "read_vault_folder_roots", lambda _folder: ["C:\\Photos"]
+        )
+
+        with pytest.raises(LibraryOverlapError):
+            registry.refuse_overlapping_watch_or_reference_folder(
+                "\\\\?\\C:\\Photos\\Lib"
+            )
+        registry.refuse_overlapping_watch_or_reference_folder("\\\\?\\C:\\Elsewhere")
 
 
 class TestRename:

@@ -162,12 +162,12 @@ def path_is_within(path: str, base: str) -> bool:
     if not path or not base:
         return False
     try:
-        norm_path = os.path.normcase(os.path.normpath(path))
-        norm_base = os.path.normcase(os.path.normpath(base))
+        norm_path = without_namespace_prefix(os.path.normcase(os.path.normpath(path)))
+        norm_base = without_namespace_prefix(os.path.normcase(os.path.normpath(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(real_path(path))
-        resolved_base = os.path.normcase(real_path(base))
+        resolved_path = without_namespace_prefix(os.path.normcase(real_path(path)))
+        resolved_base = without_namespace_prefix(os.path.normcase(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.

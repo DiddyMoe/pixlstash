@@ -62,7 +62,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import path_utils, reference_folder_validator
 from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
@@ -412,7 +412,7 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
 
 
 class _WindowsOs:
-    r"""``os`` with Windows' path rules, for the validator module alone.
+    r"""``os`` with Windows' path rules, for one module.
 
     Swapped in for the module's own ``os`` name, for the reason
     :class:`_CaseFoldingOs` gives. ``ntpath.realpath`` resolves nothing on
@@ -466,6 +466,20 @@ def test_canonical_path_reads_a_namespace_prefix_as_the_folder_it_names(
     assert canonical_path("\\\\?\\UNC\\nas\\photos") == canonical_path(
         "\\\\nas\\photos"
     )
+
+
+def test_path_is_within_reads_a_namespace_prefix_as_the_folder_it_names(
+    monkeypatch,
+):
+    r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside ``C:\Photos``: the
+    overlap checks built on this then find no overlap, and a folder is added
+    inside another one that imports, moves or deletes its files."""
+    monkeypatch.setattr(path_utils, "os", _WindowsOs())
+    assert path_is_within("\\\\?\\C:\\Photos\\Lib", "C:\\Photos")
+    assert not path_is_within("\\\\?\\C:\\Elsewhere", "C:\\Photos")
+    # Through a junction, where only the resolved spellings share a folder.
+    monkeypatch.setattr(ntpath, "realpath", lambda p: p.replace("Link", "Photos"))
+    assert path_is_within("\\\\?\\C:\\Link\\Lib", "C:\\Photos")
 
 
 # ---------------------------------------------------------------------------

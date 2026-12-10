@@ -6,6 +6,7 @@ library 1, and a lost hub costs preferences rather than pictures.
 """
 
 import json
+import ntpath
 import os
 from pathlib import Path
 import shutil
@@ -1625,6 +1626,18 @@ class TestTheRecoveryReport:
         assert not os.path.exists(gone)
         assert not os.path.exists(os.path.join(kept, "nested"))
         assert self._active_path(hub_path) == gone
+
+    def test_a_folder_behind_a_namespace_prefix_overlaps_its_plain_spelling(
+        self, monkeypatch
+    ):
+        r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside ``C:\Photos``: a
+        new library is then started inside the missing one and hides it when
+        its drive comes back. A Windows path cannot reach ``bootstrap_hub`` on
+        POSIX, so the comparison is asked directly."""
+        monkeypatch.setattr(bootstrap_module, "os", SimpleNamespace(path=ntpath))
+        overlap = bootstrap_module._folders_overlap
+        assert overlap("\\\\?\\C:\\Photos\\Lib", "C:\\Photos")
+        assert not overlap("\\\\?\\C:\\Elsewhere", "C:\\Photos")
 
     def test_a_replacement_folder_with_a_broken_vault_comes_back_to_the_screen(
         self, hub_with_two, tmp_path, monkeypatch
