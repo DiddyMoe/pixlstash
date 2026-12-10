@@ -69,7 +69,10 @@ const kinds = [
       download_url: ZIP_URL,
     }),
     expectFinished: () => {
-      expect(apiGet).toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
+      expect(apiGet).toHaveBeenCalledWith(ZIP_URL, {
+        responseType: "blob",
+        timeout: 0,
+      });
       expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
     },
   },
