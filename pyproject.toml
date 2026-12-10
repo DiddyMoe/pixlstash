@@ -60,7 +60,11 @@ dependencies = [
     "send2trash>=2.1.0",
     "tomli>=2.4.0",
     "colorlog>=6.10.1",
-    "python-multipart>=0.0.22",
+    # Starlette parses every form body with python-multipart. Releases before
+    # 0.0.31 have published advisories, among them GHSA-pp6c-gr5w-3c5g
+    # (unbounded part headers) and GHSA-5rvq-cxj2-64vf (quadratic parsing of
+    # urlencoded bodies).
+    "python-multipart>=0.0.31",
     "onnxruntime>=1.24.3",
     "requests>=2.32.5",
     # requests accepts urllib3 releases older than 2.8.0. Body reads
