@@ -749,15 +749,22 @@ def test_a_picture_whose_exif_does_not_parse_imports_and_loads_as_stored(
     assert bgr.shape[:2] == (30, 40)
 
 
-@pytest.mark.parametrize("damage", ["header", "does-not-write-back"])
+@pytest.mark.parametrize(
+    "damage", ["header", "does-not-write-back", "offset-too-large"]
+)
 def test_a_png_whose_exif_does_not_parse_or_write_back_still_rotates(tmp_path, damage):
     """The rotate edits the PNG's own block, which raises for such a one."""
     path = tmp_path / "picture.png"
     if damage == "header":
         path.write_bytes(_png_whose_exif_does_not_parse(damage))
-    else:
+    elif damage == "does-not-write-back":
         exif = exif_that_does_not_write_back(1)
         Image.new("RGB", (80, 60)).save(path, "PNG", exif=exif)
+    else:
+        # The Exif sub-IFD pointer, a LONG8, holds an offset too large to seek to.
+        block = b"II*\x00\x08\x00\x00\x00\x01\x00"
+        block += struct.pack("<HHIIIQ", 0x8769, 16, 1, 26, 0, 2**64 - 1)
+        Image.new("RGB", (80, 60)).save(path, "PNG", exif=block)
 
     write_orientation(path, 6)
 

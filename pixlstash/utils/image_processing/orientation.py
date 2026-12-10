@@ -583,7 +583,8 @@ def _png_exif_body(data: bytes, orientation: int) -> bytes:
             exif.load(existing)
         exif[ORIENTATION_TAG] = orientation
         block = exif.tobytes()
-    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS as exc:
+    # OverflowError: tobytes() follows a sub-IFD offset too large to seek to.
+    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS + (OverflowError,) as exc:
         logger.warning(
             "EXIF in a rotated PNG does not parse or write back (%s: %s); "
             "it keeps the orientation alone",
