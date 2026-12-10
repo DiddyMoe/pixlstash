@@ -2376,8 +2376,11 @@ function registerIpc(): void {
       if (stopped) {
         try {
           await startWithOverlayFallback(await activeOverlayAccel());
-        } catch {
+        } catch (relaunchError) {
           // The install's error is the one to report.
+          console.error(
+            `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
+          );
         }
       }
       throw installError;
