@@ -22,6 +22,7 @@ from fastapi import (
 from sqlalchemy import (
     delete,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
 from typing import Literal, Optional
@@ -91,6 +92,12 @@ _RELPATH_MAX_LEN = 4096
 # text can name a server path, so it goes to the server log instead.
 FILE_UNREADABLE_REASON = "Not a picture or video this library can read."
 FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
+
+# Why the whole import failed, for a database error: SQLAlchemy's text quotes
+# the statement and its values, and the ComfyUI link key reads the job status.
+IMPORT_DATABASE_FAILED = (
+    "The library database failed this import. The server log says why."
+)
 
 
 # Bytes asked for per read while a zip member is decompressed, so the budget is
@@ -1168,7 +1175,11 @@ def register_routes(router, server):
                 )
                 server.import_tasks[task_id]["status"] = "failed"
                 server.import_tasks[task_id]["stage"] = "failed"
-                server.import_tasks[task_id]["error"] = str(exc)
+                server.import_tasks[task_id]["error"] = (
+                    IMPORT_DATABASE_FAILED
+                    if isinstance(exc, SQLAlchemyError)
+                    else str(exc)
+                )
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
                 if planner is not None:
