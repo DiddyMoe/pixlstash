@@ -67,6 +67,14 @@ describe('accel:install leaves a server running when the install fails', () => {
       'an install that throws must not skip the relaunch, or the app is left with no server',
     );
   });
+
+  it('shows the error itself once the restart has reloaded the window', () => {
+    assert.match(
+      body,
+      /await startWithOverlayFallback\(await activeOverlayAccel\(\)\);\s*(?:\/\/.*\s*)*dialog\.showErrorBox\(/,
+      'the restart replaces the Settings page awaiting the install, so it cannot show the error',
+    );
+  });
 });
 
 /**
