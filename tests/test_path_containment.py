@@ -720,9 +720,11 @@ def test_writeback_honours_a_legitimate_existing_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(server, file_path: str, reference_folder_id=None, **fields) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path, reference_folder_id=reference_folder_id, **fields
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -1713,6 +1715,132 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert served.content == ok.read_bytes()
     assert refused.status_code == 404
     assert outside_file.read_bytes() not in refused.content
+
+
+def _reference_links(server, tmp_path):
+    """A reference folder holding two links: ``out`` to a file outside every
+    library root, ``in`` to a file beside it in the folder. Returns the two
+    picture ids and the two targets."""
+    outside = tmp_path / "outside" / "secret.png"
+    _write_distinct_png(outside)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    inside = folder / "kept.png"
+    _write_png(str(inside))
+    os.symlink(outside, folder / "out.png")
+    os.symlink(inside, folder / "in.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    ids = {
+        name: _add_picture(server, str(folder / f"{name}.png"), rf_id, format="PNG")
+        for name in ("out", "in")
+    }
+    return ids, {"out": outside.read_bytes(), "in": inside.read_bytes()}
+
+
+def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_library(
+    server, tmp_path
+):
+    """§13. A link in a reference folder whose target lies outside every library
+    root is served to the owner and refused to a share link's recipient, on the
+    share route and on the picture route with a token tied to the picture.
+    Positive control: a link that stays in the folder is served to both, and a
+    byte range of it too."""
+    ids, targets = _reference_links(server, tmp_path)
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[name] = {
+                    "owner": owner.get(f"/pictures/{pid}.png"),
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                    "range": recipient.get(
+                        f"/pictures/{pid}.png", headers={"Range": "bytes=0-3"}
+                    ),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    out, kept = served["out"], served["in"]
+    assert out["owner"].status_code == 200
+    assert out["owner"].content == targets["out"]
+    for route in ("token", "share link", "range"):
+        assert out[route].status_code == 404, route
+        assert targets["out"] not in out[route].content, route
+    for route in ("owner", "token", "share link"):
+        assert kept[route].status_code == 200, route
+        assert kept[route].content == targets["in"], route
+    assert kept["range"].status_code == 206
+    assert kept["range"].content == targets["in"][:4]
+
+
+def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
+    server, tmp_path
+):
+    """§13, the zip export. The owner's export holds the outside target through
+    the link; a share link's recipient's export of the same picture does not.
+    Positive control: the recipient's export of the link that stays inside
+    holds its target."""
+    from tests.utils import API_PREFIX
+
+    ids, targets = _reference_links(server, tmp_path)
+
+    def _exported(client) -> list[bytes]:
+        started = client.get("/pictures/export", params={"caption_mode": "none"})
+        assert started.status_code == 200, started.text
+        task_id = started.json()["task_id"]
+        status = {}
+        for _ in range(300):
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()
+            if status.get("status") in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert status.get("status") == "completed", status
+        downloaded = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
+            return [zf.read(name) for name in zf.namelist()]
+
+    owner = _log_in(server)
+    exported = {"owner": _exported(owner)}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"link {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                exported[name] = _exported(recipient)
+            finally:
+                recipient.close()
+    finally:
+        owner.close()
+
+    assert targets["out"] in exported["owner"]
+    assert exported["out"] == []
+    assert exported["in"] == [targets["in"]]
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):

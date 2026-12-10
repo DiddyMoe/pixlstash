@@ -13,14 +13,14 @@ import os
 from io import BytesIO
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.routes.pictures._serving import (
     BROWSER_ORIENTED_FORMATS,
-    STRIPPED_ETAG_SUFFIX,
+    shared_file_response,
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
@@ -83,10 +83,13 @@ def create_router(server) -> APIRouter:
         if fmt_lower != ext:
             return _not_found
 
-        # Contained like every other read of a stored original: a row naming a
-        # file outside the library and its reference folders is not served.
-        file_path = server.vault.library_picture_path(pic.file_path)
-        if not file_path or not os.path.isfile(file_path):
+        # Contained like every other read of a stored original, and through
+        # every link in its path (§13): a file outside the library and its
+        # reference folders is not served. Every read below is from this handle.
+        try:
+            handle = server.vault.open_contained_picture(pic.file_path)
+        except OSError as exc:
+            logger.info("Refusing shared picture id=%s: %s", pic_id, exc)
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
@@ -98,6 +101,7 @@ def create_router(server) -> APIRouter:
             else None
         )
         if apply_wm and not wm_bytes:
+            handle.close()
             return HTMLResponse(content="503 Service Unavailable", status_code=503)
         # The owner's choice for this link (#3143), applied as the last step
         # of both branches below, as on the picture route.
@@ -118,7 +122,7 @@ def create_router(server) -> APIRouter:
         # extension and Content-Type remain consistent.
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
+                with handle, Image.open(handle) as pil_img:
                     pil_img.load()
                     source_info = pil_img.info
                     source_text = getattr(pil_img, "text", None) or {}
@@ -191,50 +195,16 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        from email.utils import formatdate
-
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        if strip:
-            try:
-                # Answered before the read, as the picture route does: the
-                # file is read and stripped again only when it changed.
-                stat = os.stat(file_path)
-                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
-                if request.headers.get("if-none-match") == etag:
-                    return Response(
-                        status_code=304,
-                        headers={
-                            "ETag": etag,
-                            "Cache-Control": "no-cache, must-revalidate",
-                        },
-                    )
-                with open(file_path, "rb") as fh:
-                    content = strip_shared_metadata(fh.read(), what)
-            except (OSError, ValueError) as exc:
-                logger.error(
-                    "Refused shared picture id=%s: its metadata could not be "
-                    "removed: %s",
-                    pic_id,
-                    exc,
-                )
-                return HTMLResponse(
-                    content="500 Internal Server Error", status_code=500
-                )
-            response = Response(content=content, media_type=media_type)
-        else:
-            response = FileResponse(file_path, media_type=media_type)
         try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}'
-            etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            # Use no-cache so that token revocation takes effect on the next request.
-            # The ETag/Last-Modified headers still allow conditional GETs (304) so
-            # bandwidth is not wasted for unchanged files.
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache"
-        return response
+            return shared_file_response(
+                handle,
+                media_type,
+                request,
+                (lambda data: strip_shared_metadata(data, what)) if strip else None,
+            )
+        except (OSError, ValueError) as exc:
+            logger.error("Refused shared picture id=%s: %s", pic_id, exc)
+            return HTMLResponse(content="500 Internal Server Error", status_code=500)
 
     return router

@@ -9,7 +9,7 @@ import threading
 import numpy as np
 
 from pathlib import Path
-from typing import Collection, Optional
+from typing import BinaryIO, Collection, Optional
 from concurrent.futures import Future
 
 from sqlmodel import Session, select
@@ -96,7 +96,13 @@ from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    is_within,
+    lexically_within,
+    open_within,
+    real_path,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_root
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
@@ -1013,8 +1019,9 @@ class Vault:
         a derivative from it. A relative path is joined to ``image_root``; the
         result, with ``..`` collapsed, must lie under
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
-        Symlinks in the path are not followed: one the owner made inside a root
-        is served, by design (§13, "Stored path containment"). Anything else
+        Symlinks in the path are not followed: one the owner made is served to
+        the owner, by design (§13, "Stored path containment"); a share link's
+        recipient reads through :meth:`open_contained_picture`. Anything else
         answers ``None``, which every caller already reads as a missing
         source. So does a list that cannot be read: for an allowlist an
         unknown answer refuses.
@@ -1048,6 +1055,29 @@ class Vault:
             stored_path,
         )
         return None
+
+    def open_contained_picture(self, stored_path: Optional[str]) -> BinaryIO:
+        """Open a stored picture for a share link's recipient.
+
+        :meth:`library_picture_path` with every link in the path resolved: the
+        file must lie inside one of :meth:`library_picture_roots`, each resolved
+        too, or nothing is opened. :func:`open_within` opens it, so a link
+        swapped in after the check fails the open, and what is read from the
+        handle is the file that was checked.
+
+        Raises:
+            OSError: The path is not one of this library's pictures, leads
+                outside every root, or cannot be opened.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None:
+            raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        resolved = real_path(path)
+        for root in self.library_picture_roots():
+            folder = real_path(root)
+            if is_within(resolved, folder):
+                return open_within(path, folder)
+        raise OSError(f"{stored_path} leads to {resolved}, outside the library")
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.

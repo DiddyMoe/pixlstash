@@ -2592,14 +2592,25 @@ never on the read path:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, not where a link points.** The
+- **For the owner, containment judges the stored path, not where a link
+  points; for a share link's recipient, it judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link. The serve
+  made, inside or outside the library, is served to the owner through the link.
+  A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
+  set, character or project: `filter_helpers.is_resource_scoped_request`) is
+  sent an original only through `Vault.open_contained_picture`: with every link
+  in it resolved, the path must lie inside one of those roots, each resolved
+  too, and `path_utils.open_within` opens it, so a link swapped in after the
+  check fails the open. The bytes sent come from that handle: on
+  `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
+  in the zip export, which copies each picture from it into the export's
+  private folder and leaves out one it refuses. A link that stays inside the
+  library is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
