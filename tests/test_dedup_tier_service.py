@@ -1478,6 +1478,28 @@ def test_a_near_group_that_loses_a_picture_during_the_scan_is_dropped(
     assert (scan.groups_found, _near_groups(server)) == (0, [])
 
 
+def test_a_near_pair_that_grows_closer_during_the_scan_sets_the_confidence(
+    server, monkeypatch
+):
+    """A-B are grouped at 60/64 by their folder bucket, then B's hash is
+    recomputed one bit from A's before their size bucket: the stored group
+    has the 63/64 a single pass over the new hashes gives."""
+    _a, b = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_FOUR_BITS, "file_path": "/p/b.png"},
+        ],
+    )
+
+    def rehash_b(session):
+        session.get(Picture, b).perceptual_hash = PHASH_ONE_BIT
+
+    _change_before_the_last_near_bucket(monkeypatch, rehash_b)
+    _run_near_scan(server)
+    assert [group.confidence for group in _near_groups(server)] == [63 / 64]
+
+
 def test_task_runner_shutdown_stops_scan_after_current_slice():
     """Shutdown lets one active callback finish but submits no later slice."""
     slice_started = threading.Event()

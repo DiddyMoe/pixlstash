@@ -151,6 +151,7 @@ class DedupScanTask(BaseTask):
                         seen_pictures,
                         pair_cap_reported,
                     )
+                    near_forest = result["forest"]
                     pair_cap_reported = bool(result["pair_cap_reported"])
                     if result["incomplete"]:
                         incomplete_tiers.add(DedupTier.NEAR.value)
@@ -420,6 +421,7 @@ class DedupScanTask(BaseTask):
         group, so the bucket assembles only the groups it touched.
         """
         touched: set[int] = set()
+        refold = False
         bucket_status: dict = {}
         for a, b, similarity in dedup_tier_service.near_pairs_in_bucket(
             session, bucket, policy.threshold, bucket_status
@@ -442,11 +444,18 @@ class DedupScanTask(BaseTask):
                     pair_cap_reported = True
                 continue
             if similarity > pair_cache.get(key, 0.0):
+                refold = refold or key in pair_cache
                 pair_cache[key] = similarity
                 forest.add_edge(a, b, similarity)
                 touched.update(key)
         seen_pictures.update(bucket.picture_ids)
 
+        if refold:
+            # The forest keeps each group's weakest link, so a pair seen again
+            # closer (its hash recomputed meanwhile) needs every pair refolded.
+            forest = dedup_tier_service.dedup_sweep_service._LikenessForest()
+            for (a, b), similarity in pair_cache.items():
+                forest.add_edge(a, b, similarity)
         if touched:
             components = forest.components_of(touched, policy.min_group_size)
             # A touched component holds every member of the groups it joined.
@@ -482,6 +491,7 @@ class DedupScanTask(BaseTask):
                 "tracked-pair cap"
             )
         return {
+            "forest": forest,
             "pair_cap_reported": pair_cap_reported,
             "incomplete": bool(partial_reasons),
             "partial_reasons": partial_reasons,
