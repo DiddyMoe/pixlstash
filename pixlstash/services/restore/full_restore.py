@@ -462,10 +462,14 @@ class FullRestoreMixin:
         # would silently halt every background worker (daily snapshots,
         # missing-file detection, embedding generation, ...) until restart.
         try:
+            if task_runner is not None:
+                # A request waiting on a queued task holds up the drain below;
+                # cancelling the task releases it.
+                cancelled = task_runner.cancel_pending_tasks()
             if auth_service is not None:
                 auth_service.close_auth_for_restore(restore_request_lease)
             if task_runner is not None:
-                cancelled = task_runner.cancel_pending_tasks()
+                cancelled += task_runner.cancel_pending_tasks()
                 if cancelled:
                     logger.info(
                         "RestoreService: cancelled %d pending background task(s).",

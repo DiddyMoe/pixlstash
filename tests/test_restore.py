@@ -599,6 +599,50 @@ def test_full_restore_starts_the_planner_again_when_the_drain_times_out(
     assert later in _live_picture_paths(server)
 
 
+def test_full_restore_releases_a_request_waiting_on_queued_work_before_the_drain(
+    server, task_runner, monkeypatch
+):
+    """A request waiting on a queued task, the way face detection waits for
+    its result, ends only when the task does. Wrong if the drain waits for it
+    before the queued task is cancelled: the drain times out and refuses the
+    restore."""
+    cp, _later = _snapshot_then_add_a_later_picture(server, "queued")
+    monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
+    monkeypatch.setattr(server.auth, "_RESTORE_DRAIN_TIMEOUT_SECONDS", 5)
+    held = _HeldTask()
+    task_runner.submit(held)
+    assert held.started.wait(5)
+    submit = task_runner.submit
+    queued = threading.Event()
+
+    def submit_then_signal(task):
+        task_id = submit(task)
+        queued.set()
+        return task_id
+
+    monkeypatch.setattr(task_runner, "submit", submit_then_signal)
+    lease = server.auth._acquire_restore_http_lease()
+    assert lease is not None
+
+    def request():
+        try:
+            task_runner.submit_and_wait(_HeldTask(), 60)
+        except RuntimeError:
+            pass
+        finally:
+            server.auth._release_restore_http_lease(lease)
+
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    try:
+        assert queued.wait(5)
+        with pytest.raises(RuntimeError, match="still running"):
+            server.vault.restore_service.restore_full(cp.id)
+    finally:
+        held.release.set()
+        thread.join(timeout=20)
+
+
 class _QueueingTask(BaseTask):
     """Queues its last write when asked to stop and returns without waiting
     for it, the way face extraction stores its rows. Another write holds the
