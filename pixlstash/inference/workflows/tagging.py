@@ -245,6 +245,11 @@ class TaggingWorkflow:
 
         Returns:
             ``{path: [tag, ...]}`` mapping.
+
+        Raises:
+            RuntimeError: The PixlStash tagger could not be loaded.
+            Exception: Whatever a third-party plugin raised while loading or
+                tagging.
         """
         active = self.active_plugin_name(engine_override)
 
@@ -275,10 +280,9 @@ class TaggingWorkflow:
                 True,
             )
             if not success:
-                logger.warning(
-                    "[TaggingWorkflow] PixlStash tagger failed to load; returning empty results."
-                )
-                return {}
+                # Not an empty answer: a caller would read that as "no tags"
+                # and treat the pictures as done.
+                raise RuntimeError("The PixlStash tagger could not be loaded")
             return self._tag_images_custom(
                 image_paths,
                 stop_event=stop_event,
@@ -528,7 +532,10 @@ class TaggingWorkflow:
                 the caller cannot tell "no confidence" from "scored zero".
 
         Returns:
-            ``{path: [tag, ...]}`` or an empty dict on failure.
+            ``{path: [tag, ...]}``, or an empty dict when the plugin is missing.
+
+        Raises:
+            Exception: Whatever the plugin raised while loading or tagging.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
@@ -573,10 +580,9 @@ class TaggingWorkflow:
             return {str(p): [] for p in image_paths}
         except Exception:
             logger.exception(
-                "[TaggingWorkflow] Plugin %r failed during tag_images; returning empty results.",
-                plugin_name,
+                "[TaggingWorkflow] Plugin %r failed during tag_images.", plugin_name
             )
-            return {}
+            raise
 
         combined: dict[str, list[str]] = {}
         for path, tag_results in raw.items():

@@ -283,6 +283,19 @@ def test_plugin_confidences_reach_the_caller(monkeypatch):
     assert scores["/tmp/a.png"] == {"watermark": 0.8, "sunset": 0.25}
 
 
+def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if the failure reads as "no tags": the pictures keep their pending
+    mark and the plugin is loaded again on every planner sweep."""
+
+    class _Unloadable(_StubTagger):
+        def init(self, parameters) -> None:
+            raise OSError("weights missing")
+
+    workflow = _workflow(monkeypatch, _Unloadable())
+    with pytest.raises(OSError, match="weights missing"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):
     workflow = _workflow(monkeypatch, _StubTagger("2026-01"))
     assert workflow.active_model_version() == "stub_tagger@2026-01"
