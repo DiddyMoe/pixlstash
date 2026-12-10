@@ -2421,6 +2421,9 @@ function registerIpc(): void {
       await startWithOverlayFallback(await activeOverlayAccel());
     } catch (relaunchErr) {
       if (!removeError) throw relaunchErr;
+      console.error(
+        `[overlay] backend did not start again after the failed ${accel} removal: ${(relaunchErr as Error).message}`,
+      );
     }
     if (removeError) throw removeError;
     return acceleratorState();
