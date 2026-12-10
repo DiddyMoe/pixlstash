@@ -69,13 +69,14 @@ class MissingDescriptionFinder(BaseTaskFinder):
             int(engine.description_batch_size()),
         )
 
-        self._held_until = {
-            pid: until for pid, until in self._held_until.items() if until > now
-        }
-        suppressed_ids = (
-            self._db.unprocessable_images.active_suppressed_ids()
-            | self._held_until.keys()
-        )
+        # The planner can run a sweep while a task's completion callback is
+        # still adding holds, so both sides take the claim lock.
+        with self._claim_lock:
+            self._held_until = {
+                pid: until for pid, until in self._held_until.items() if until > now
+            }
+            held = set(self._held_until)
+        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids() | held
         pictures = self._db.run_immediate_read_task(
             lambda session: self._fetch_missing_descriptions(
                 session, batch_limit * 3, suppressed_ids
@@ -125,8 +126,9 @@ class MissingDescriptionFinder(BaseTaskFinder):
             if task.engine_override is not None:
                 # A captioner a request named failed: only that request
                 # waits, so the active captioner keeps on with the rest.
-                for pid in task.params["picture_ids"]:
-                    self._held_until[pid] = until
+                with self._claim_lock:
+                    for pid in task.params["picture_ids"]:
+                        self._held_until[pid] = until
                 logger.warning(
                     "Captioning with %s failed (%s); its request waits %d s.",
                     task.engine_override,
