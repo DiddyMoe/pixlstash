@@ -17,7 +17,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
-from pixlstash.db_models.picture import AssignmentScope
+from pixlstash.db_models.picture import AssignmentScope, named_face_rule
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -874,23 +874,17 @@ def _character_scope_picture_ids(
         .where(Picture.deleted.is_(False))
     )
     if character_id == "UNASSIGNED":
+        is_named = named_face_rule(session, assignment_scope)
         other_face = aliased(Face)
-        named_face_query = select(other_face.id).where(
-            other_face.picture_id == Face.picture_id,
-            other_face.character_id.is_not(None),
-        )
-        if assignment_scope is not None:
-            named_face_query = named_face_query.where(
-                other_face.character_id.in_(
-                    scope_id_subquery(
-                        session,
-                        assignment_scope.character_ids,
-                        name="_pixlstash_visible_character_ids",
-                    )
-                )
-            )
         query = base.where(Face.character_id.is_(None)).where(
-            ~exists(named_face_query.correlate(Face))
+            ~exists(
+                select(other_face.id)
+                .where(
+                    other_face.picture_id == Face.picture_id,
+                    is_named(other_face),
+                )
+                .correlate(Face)
+            )
         )
     else:
         query = base.where(Face.character_id == int(character_id))
