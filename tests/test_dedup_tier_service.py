@@ -1354,6 +1354,75 @@ def test_sliced_scan_preserves_cross_bucket_chaining_and_restart(server):
     assert sorted(members) == sorted(ids)
 
 
+def _run_near_scan(server):
+    progress = _run(
+        server, tiers.request_scan_in_session, TierPolicy(near_enabled=True), None
+    )
+    DedupScanTask(server.vault.db, progress["scan_id"])._run_task()
+    return _run(server, lambda session: session.get(DedupScan, progress["scan_id"]))
+
+
+def test_a_near_bucket_regroups_only_the_groups_it_touched(server, monkeypatch):
+    """Four pairs, each found in its own folder bucket and seen again in its
+    size bucket: each bucket assembles the one pair it found, not every pair
+    found so far, so a step does not cost more as the scan goes on."""
+    _seed(
+        server,
+        [
+            {
+                "perceptual_hash": phash,
+                "width": 100 + pair,
+                "file_path": f"/pair{pair}/{name}.png",
+            }
+            for pair in range(4)
+            for name, phash in (("a", PHASH_ZERO), ("b", PHASH_ONE_BIT))
+        ],
+    )
+    regrouped = []
+    original = tiers.groups_from_components
+
+    def counting(session, components, *args):
+        components = list(components)
+        regrouped.append(sum(len(members) for members, _low, _high in components))
+        return original(session, components, *args)
+
+    monkeypatch.setattr(tiers, "groups_from_components", counting)
+    assert _run_near_scan(server).groups_found == 4
+    assert regrouped == [2, 2, 2, 2]
+
+
+def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server):
+    """A-B and C-D are found in two folder buckets, then the size bucket of
+    B and C joins them: the scan stores the one group a single pass finds."""
+    _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "width": 101, "file_path": "/m1/a.png"},
+            {"perceptual_hash": "0000000000000001", "file_path": "/m1/b.png"},
+            {"perceptual_hash": "0000000000000003", "file_path": "/m2/c.png"},
+            {
+                "perceptual_hash": "0000000000000007",
+                "width": 103,
+                "file_path": "/m2/d.png",
+            },
+        ],
+    )
+    scan = _run_near_scan(server)
+    expected = _run(
+        server, tiers.find_near_groups_in_session, TierPolicy(near_enabled=True)
+    )
+    rows = _run(
+        server,
+        lambda session: session.exec(
+            select(DedupGroup).where(DedupGroup.tier == "near")
+        ).all(),
+    )
+    assert [(row.signature, row.member_count) for row in rows] == [
+        (group.signature, 4) for group in expected
+    ]
+    assert scan.groups_found == 1
+
+
 def test_task_runner_shutdown_stops_scan_after_current_slice():
     """Shutdown lets one active callback finish but submits no later slice."""
     slice_started = threading.Event()
