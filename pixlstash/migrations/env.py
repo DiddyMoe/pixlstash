@@ -185,6 +185,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     supplied_connection = config.attributes.get("connection")
     if supplied_connection is not None:
+        # Alembic leaves the commit to _foreign_keys_suspended only when the
+        # connection is in a transaction as it is configured. A new library's
+        # connection has run nothing yet, and Alembic would then commit each
+        # migration on its own, so a failure could not roll the run back.
+        if not supplied_connection.in_transaction():
+            supplied_connection.begin()
         context.configure(
             connection=supplied_connection,
             target_metadata=target_metadata,

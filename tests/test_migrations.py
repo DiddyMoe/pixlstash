@@ -2349,13 +2349,15 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
             )
 
 
-def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind():
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing):
     """A schema change made before a run fails must be rolled back with it.
 
     Otherwise the next start runs the same migration on a half-changed schema
     and fails at the statement that already went through, on every start.
     Only a data change makes the SQLite driver open a transaction, so the run
-    under test changes only the schema before it fails.
+    under test changes only the schema before it fails. A new library runs
+    every migration, so its failure comes after many that succeeded.
     """
     from alembic import command
     from alembic.config import Config
@@ -2364,7 +2366,8 @@ def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind():
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
-        _database_at_head_with_a_character_in_a_project(db_path)
+        if existing:
+            _database_at_head_with_a_character_in_a_project(db_path)
 
         with _migration_tree_with(_FAILING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
@@ -2373,9 +2376,10 @@ def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind():
             engine = create_configured_engine(db_path)
             try:
                 with engine.connect() as conn:
-                    # As database._run_migrations hands it over: inspected, with
-                    # its transaction left open.
-                    conn.exec_driver_sql("SELECT 1")
+                    if existing:
+                        # As database._run_migrations hands an existing library
+                        # over: inspected, with its transaction left open.
+                        conn.exec_driver_sql("SELECT 1")
                     config.attributes["connection"] = conn
                     with pytest.raises(RuntimeError, match="the step after the column"):
                         command.upgrade(config, "head")
