@@ -1,7 +1,10 @@
 import asyncio
 import json
+import math
+import struct
 import tempfile
 import os
+import zlib
 from io import BytesIO
 
 import numpy as np
@@ -20,6 +23,7 @@ from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
     SEARCH_UPLOAD_MAX_BYTES,
     SEARCH_UPLOAD_MAX_FILES,
+    SEARCH_UPLOAD_MAX_PIXELS,
     SearchUploadLengthMiddleware,
 )
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
@@ -1500,6 +1504,62 @@ def test_search_pixel_budget_is_per_request(set_env, path, monkeypatch):
         files=[("files", (f"{i}.png", small, "image/png")) for i in range(3)],
     )
     assert resp.status_code == 413, resp.text
+
+
+def _header_only_png(width: int, height: int) -> bytes:
+    """A PNG that declares its size and holds no pixels: it opens, but decoding fails."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + crc
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
+
+
+def _score_likeness(client, character_id: int, files):
+    return client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=files,
+        data={"reference_character_id": character_id},
+    )
+
+
+def test_score_character_likeness_upload_count_is_capped(set_env):
+    """The gate's scoring route takes the search file cap: a batch of the cap (the
+    ComfyUI gate's chunk) is scored, one file more is refused."""
+    client, _server, _ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "Gate Count"})
+    assert resp.status_code == 200, resp.text
+    character_id = resp.json()["character"]["id"]
+    batch = [
+        ("files", (f"f{i}.png", _png(8, 8), "image/png"))
+        for i in range(SEARCH_UPLOAD_MAX_FILES)
+    ]
+    resp = _score_likeness(client, character_id, batch)
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["results"]) == SEARCH_UPLOAD_MAX_FILES
+
+    extra = ("files", ("extra.png", _png(8, 8), "image/png"))
+    resp = _score_likeness(client, character_id, [*batch, extra])
+    assert resp.status_code == 413, resp.text
+    assert f"At most {SEARCH_UPLOAD_MAX_FILES} files" in resp.json()["detail"]
+
+
+def test_score_character_likeness_pixel_cap_is_checked_before_decode(set_env):
+    """A picture over the per-image pixel cap is refused on its header size. The
+    file holds no pixels, so decoding it first would have answered 400."""
+    client, _server, _ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "Gate Pixels"})
+    assert resp.status_code == 200, resp.text
+    character_id = resp.json()["character"]["id"]
+    side = math.isqrt(SEARCH_UPLOAD_MAX_PIXELS) + 1
+    huge = _header_only_png(side, side)
+    resp = _score_likeness(
+        client, character_id, [("files", ("huge.png", huge, "image/png"))]
+    )
+    assert resp.status_code == 413, resp.text
+    assert "too large in pixels" in resp.json()["detail"]
 
 
 def _run_upload_middleware(path: str, headers: list, method: str = "POST"):
