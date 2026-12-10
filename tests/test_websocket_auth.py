@@ -1186,6 +1186,34 @@ def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
     assert epoch() != first
 
 
+def test_the_session_check_answers_the_epoch_the_socket_opens_with(
+    server, owner_client
+):
+    """A tab reads ``GET /check-session`` before anything else and compares its
+    first socket's epoch with that answer's, so a switch or a restore between
+    the two is seen. An anonymous caller is told no epoch."""
+
+    def socket_epoch():
+        with owner_client.websocket_connect(WS_UPDATES) as websocket:
+            frame = websocket.receive_json()
+        assert frame["type"] == "connected"
+        return frame["epoch"]
+
+    answer = owner_client.get(f"{API}/check-session")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["updates_epoch"] == socket_epoch()
+
+    server.auth.close_auth_for_restore()
+    server.auth.reopen_auth_after_restore()
+    rolled = owner_client.get(f"{API}/check-session").json()["updates_epoch"]
+    assert rolled != answer.json()["updates_epoch"]
+    assert rolled == socket_epoch()
+
+    anonymous = TestClient(server.api).get(f"{API}/check-session")
+    assert anonymous.status_code == 401
+    assert "updates_epoch" not in anonymous.json()
+
+
 def test_a_handshake_checked_across_a_restore_is_refused(
     server, owner_client, monkeypatch
 ):

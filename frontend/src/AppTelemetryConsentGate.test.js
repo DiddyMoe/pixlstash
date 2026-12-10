@@ -52,6 +52,7 @@ vi.mock("./utils/apiClient", async () => {
     activateShareToken: vi.fn(),
     checkLoginStatus: vi.fn(),
     checkSession: vi.fn(),
+    sessionCheckUpdatesEpoch: () => null,
     isAuthenticated: ref(true),
     login: vi.fn(),
     logout: vi.fn(),

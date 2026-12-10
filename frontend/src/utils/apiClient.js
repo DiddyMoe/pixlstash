@@ -9,6 +9,10 @@ let _shareToken = null;
 const sessionContext = ref(null);
 const isReadOnly = computed(() => sessionContext.value?.scope === 'READ');
 
+// The live-updates epoch from the last `GET /check-session` that answered,
+// which `Root.vue` awaits before App.vue makes its first reads.
+let _sessionCheckUpdatesEpoch = null;
+
 // Per-tab client id, mirrored from useWsStore into module scope so the request
 // interceptor can attach it without depending on Pinia being initialised. Used
 // ONLY for echo-matching of our own WebSocket events - never for authorization.
@@ -73,6 +77,7 @@ function notifySessionReset(reason) {
   }
   _shareToken = null;
   sessionContext.value = null;
+  _sessionCheckUpdatesEpoch = null;
 }
 
 function activateShareToken(token) {
@@ -359,6 +364,7 @@ async function logout() {
 async function checkSession() {
   try {
     const response = await apiClient.get('/check-session');
+    _sessionCheckUpdatesEpoch = response.data.updates_epoch;
     isAuthenticated.value = true;  // Update authentication state
     return {status: 'ok', data: response.data};
   } catch (error) {
@@ -370,6 +376,15 @@ async function checkSession() {
     console.warn('Backend unreachable while checking session:', error);
     return {status: 'unreachable'};
   }
+}
+
+/**
+ * The live-updates epoch the session check answered, or null when none has
+ * answered since the last sign-in, sign-out or share link.
+ * @returns {string|null}
+ */
+function sessionCheckUpdatesEpoch() {
+  return _sessionCheckUpdatesEpoch;
 }
 
 // Check if registration is required
@@ -411,6 +426,7 @@ export {
   notifySessionReset,
   onSessionReset,
   operationBatchHeaders,
+  sessionCheckUpdatesEpoch,
   sessionContext,
   setRequestClientId,
   toBackendWebSocketUrl,

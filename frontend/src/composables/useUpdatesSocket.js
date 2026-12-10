@@ -4,6 +4,7 @@ import {
   appendShareToken,
   checkSession,
   isReadOnly,
+  sessionCheckUpdatesEpoch,
   toBackendWebSocketUrl,
 } from "../utils/apiClient";
 import { useGridRealtimeSync } from "./useGridRealtimeSync";
@@ -194,10 +195,12 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
-  // The server's epoch from this tab's first socket. Each socket opens with a
+  // The server's epoch for what this tab has read. Each socket opens with a
   // `connected` frame carrying the current one, which a library switch or a
-  // full restore replaces.
-  let epoch = null;
+  // full restore replaces. The session check that came before the tab's first
+  // reads answers one too; without that answer, the first socket's is kept.
+  let epoch = sessionCheckUpdatesEpoch();
+  let connectedBefore = false;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -383,13 +386,16 @@ export function useUpdatesSocket({
         return;
       }
       if (payload?.type === "connected") {
+        const reconnected = connectedBefore;
+        connectedBefore = true;
         if (epoch === null) {
           epoch = payload.epoch;
         } else if (payload.epoch !== epoch) {
           // A library switch or a full restore happened while the socket was
-          // down, so every id this tab holds may be gone. The tab's own full
-          // restore is left to its request, which reloads the tab once it
-          // settles, a failure with an answer included.
+          // down, or before the first one opened, so every id this tab holds
+          // may be gone. The tab's own full restore is left to its request,
+          // which reloads the tab once it settles, a failure with an answer
+          // included.
           if (isFullRestoreRequestInFlight()) {
             // Its events are about the restored library, which this tab does
             // not show yet, so it stops listening until the request settles.
@@ -399,7 +405,7 @@ export function useUpdatesSocket({
           }
           disconnectUpdatesSocket();
           window.location.reload();
-        } else {
+        } else if (reconnected) {
           // A reconnect does not replay the events sent while the socket was
           // down.
           resyncStores();

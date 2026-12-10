@@ -332,6 +332,12 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    updates_epoch: str = Field(
+        description=(
+            "The epoch the `/ws/updates` socket's `connected` frame carries now; "
+            "a library switch or a full restore replaces it."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -2411,7 +2417,7 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            return self.auth.check_session(request, self._updates_epoch)
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

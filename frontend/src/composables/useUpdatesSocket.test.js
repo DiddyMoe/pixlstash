@@ -97,6 +97,7 @@ import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import {
   API_BASE_URL,
   apiClient,
+  checkSession,
   isAuthenticated,
   notifySessionReset,
 } from "../utils/apiClient";
@@ -538,6 +539,65 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       });
       vi.useRealTimers();
     }
+  });
+
+  // The tab's first reads follow its session check, so its first socket is
+  // compared with the epoch that check answered.
+  describe("against the session check's epoch", () => {
+    let reload;
+    let location;
+    let sessionCheck;
+
+    beforeEach(async () => {
+      reload = vi.fn();
+      location = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { reload },
+      });
+      sessionCheck = vi.spyOn(apiClient, "get").mockResolvedValue({
+        data: { status: "success", updates_epoch: "test-epoch-a" },
+      });
+      await checkSession();
+    });
+
+    afterEach(() => {
+      sessionCheck.mockRestore();
+      notifySessionReset("test");
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+    });
+
+    it("reloads a tab whose first socket brings another epoch", () => {
+      const refetchInPlace = vi.fn();
+      connect({ gridContainer: ref({ refetchInPlace }) });
+      receive({ type: "connected", epoch: "test-epoch-b" });
+
+      expect(reload).toHaveBeenCalledOnce();
+      expect(refetchInPlace).not.toHaveBeenCalled();
+    });
+
+    it("re-reads nothing when the first socket brings the same epoch", () => {
+      const reads = stubResyncReads();
+      const refetchInPlace = vi.fn();
+      connect({ gridContainer: ref({ refetchInPlace }) });
+      receive({ type: "connected", epoch: "test-epoch-a" });
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(refetchInPlace).not.toHaveBeenCalled();
+      expect(reads.operations).not.toHaveBeenCalled();
+    });
+
+    // A tab mounted after a sign-in read nothing before the reset.
+    it("forgets the epoch when the session changes", () => {
+      notifySessionReset("login");
+      connect();
+      receive({ type: "connected", epoch: "test-epoch-b" });
+
+      expect(reload).not.toHaveBeenCalled();
+    });
   });
 
   it("leaves the initiating tab to its restore request when its socket reopens on the restored library", async () => {

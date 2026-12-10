@@ -2422,7 +2422,7 @@ All frontend code **must** route HTTP traffic through this client; bypassing it 
 On app mount, the SPA calls:
 
 - `GET /api/v1/login` — determines whether registration is needed.
-- `GET /api/v1/check-session` — validates the current cookie; on `401`, the SPA renders the login screen.
+- `GET /api/v1/check-session` — validates the current cookie; on `401`, the SPA renders the login screen. A `200` also carries `updates_epoch`, the epoch the `/ws/updates` socket's `connected` frame carries (§8).
 - `GET /api/v1/users/me/config` (or equivalent) — fetches the user's settings (`sessionContext` ref).
   `ai_toolkit_repo_path` / `ai_toolkit_python` are host paths: they are `null`
   unless the request passes the §16.3 local rule, and `ai_toolkit_configured`
@@ -2484,7 +2484,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose socket brings a different epoch from its last one, or its first socket a different epoch from the `GET /check-session` answer the tab read before its first reads, has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
 3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 4. The server pushes JSON events as state changes occur.
 5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).

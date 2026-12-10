@@ -3545,10 +3545,17 @@ class AuthService:
         )
         return {"shared_ids": shared}
 
-    def check_session(self, request: Request) -> JSONResponse:
+    def check_session(self, request: Request, updates_epoch: str) -> JSONResponse:
+        """``{"status", "updates_epoch"}`` for a live session cookie, else 401.
+
+        ``updates_epoch`` is answered only here: it is what the ``connected``
+        frame of ``/ws/updates`` carries, which this session can open anyway.
+        """
         session_id = request.cookies.get("session_id")
         if self._session_user_id(session_id) is not None:
-            return JSONResponse(content={"status": "success"})
+            return JSONResponse(
+                content={"status": "success", "updates_epoch": updates_epoch}
+            )
         raise HTTPException(status_code=401, detail="Invalid session")
 
     def login(self, request, http_request: Optional[Request] = None) -> Response:
