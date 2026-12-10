@@ -502,6 +502,31 @@ def test_auraface_copy_stopped_part_way_is_downloaded_again(tmp_path, monkeypatc
     assert fake_snapshot.call_count == 2
 
 
+def test_auraface_pack_appears_whole_or_not_at_all(tmp_path, monkeypatch):
+    # The process can stop between any two moves, and what the pack folder
+    # holds at that point is what the next start takes as installed.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)  # left empty by an earlier failed download
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    real_replace = os.replace
+    seen = []
+
+    def _replace_then_look(src, dst):
+        real_replace(src, dst)
+        seen.append(sorted(os.listdir(dest)))
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "replace", _replace_then_look):
+            model_utils.ensure_model_pack_available("auraface")
+    assert seen == [pack]
+
+
 # --------------------------------------------------------------------------- #
 # §4 - migration backfill (helper SQL on a temp SQLite DB)
 # --------------------------------------------------------------------------- #

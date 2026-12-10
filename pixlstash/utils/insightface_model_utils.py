@@ -259,9 +259,9 @@ def ensure_model_pack_available(model_pack: str) -> None:
     them itself. For packs PixlStash provisions (e.g. ``auraface``), the pack is
     downloaded from a pinned HuggingFace revision into
     ``<insightface_root()>/models/<pack>/`` if it is not already present. The
-    files are copied into ``<pack>.pixlstash-partial`` first and moved into place
-    once all of them are there, so a copy that stops part-way leaves the pack
-    absent.
+    files are copied into ``<pack>.pixlstash-partial`` first, which is renamed to
+    ``<pack>`` once all of them are there, so a copy that stops part-way leaves
+    the pack absent.
 
     Args:
         model_pack: The configured InsightFace model pack name.
@@ -336,7 +336,7 @@ def ensure_model_pack_available(model_pack: str) -> None:
         # stopped part-way there would never be completed.
         staging_dir = pack_dir + PARTIAL_SUFFIX
         os.makedirs(staging_dir, exist_ok=True)
-        copied = []
+        copied = 0
         for root, _dirs, files in os.walk(snapshot_path):
             for name in files:
                 if not name.lower().endswith(".onnx"):
@@ -347,21 +347,22 @@ def ensure_model_pack_available(model_pack: str) -> None:
                 # as sanitised for CodeQL.
                 dst = resolve_path_within(staging_dir, name)
                 shutil.copy2(src, dst)
-                copied.append(name)
-        if not copied:
+                copied += 1
+        if copied == 0:
             raise RuntimeError(
                 f"No .onnx files found in downloaded snapshot for {repo_id}"
             )
-        os.makedirs(pack_dir, exist_ok=True)
-        for name in copied:
-            os.replace(
-                os.path.join(staging_dir, name), resolve_path_within(pack_dir, name)
-            )
-        os.rmdir(staging_dir)
+        # One rename, so the pack appears whole or not at all. pack_dir can
+        # exist empty (left by a download that failed after making it, or made
+        # to place the pack by hand), and Windows will not rename a folder onto
+        # an existing one.
+        if os.path.isdir(pack_dir):
+            os.rmdir(pack_dir)
+        os.replace(staging_dir, pack_dir)
         logger.info(
             "InsightFace pack %r downloaded: copied %d .onnx file(s) into %s",
             model_pack,
-            len(copied),
+            copied,
             pack_dir,
         )
         with _download_failures_lock:
