@@ -1004,6 +1004,9 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
       await startWithOverlayFallback(active);
     } catch (relaunchErr) {
       if (!moveError) throw relaunchErr;
+      console.error(
+        `[overlay] backend did not start again after the failed move to ${targetRoot}: ${(relaunchErr as Error).message}`,
+      );
     }
   }
   if (moveError) throw moveError;
