@@ -2199,10 +2199,12 @@ class Vault:
                             "origin_client_id": origin,
                         },
                     )
-                remaining = int(
-                    self.db.run_immediate_read_task(SmartScoreTask.count_remaining) or 0
+                # One waiting picture is enough to defer the event; a count
+                # would walk every waiting row after every batch.
+                waiting = self.db.run_immediate_read_task(
+                    SmartScoreTask.find_pictures_missing_smart_score, 1
                 )
-                if remaining == 0:
+                if not waiting:
                     # Exclude ids already announced origin-stamped above: re-announcing
                     # them origin-less here would raise the "view changed externally" pill
                     # on the very tab that made the edit (a self-pill). Unregistered
@@ -2228,9 +2230,8 @@ class Vault:
                         )
                 else:
                     logger.debug(
-                        "SmartScoreTask updated %s pictures; deferring CHANGED_PICTURES event with %s smart scores remaining.",
+                        "SmartScoreTask updated %s pictures; deferring CHANGED_PICTURES event while smart scores remain.",
                         changed_count,
-                        remaining,
                     )
             return
 
