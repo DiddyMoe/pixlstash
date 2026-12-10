@@ -1033,7 +1033,12 @@ class _SecurityAttributes(ctypes.Structure):
 
 @functools.lru_cache(maxsize=1)
 def win32() -> types.SimpleNamespace:
-    """advapi32 and kernel32 with explicit signatures, resolved on first use."""
+    """advapi32 and kernel32 with explicit signatures, resolved on first use.
+
+    The DLLs are loaded apart from ``ctypes.windll``, whose function objects
+    the whole process shares, so these signatures and ``use_last_error``
+    apply to these calls alone.
+    """
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     void_p = ctypes.c_void_p
@@ -1204,6 +1209,7 @@ def win32() -> types.SimpleNamespace:
             ctypes.c_wchar_p,
             dword,
         ),
+        GetDriveTypeW=bind(kernel32, "GetDriveTypeW", dword, ctypes.c_wchar_p),
     )
 
 

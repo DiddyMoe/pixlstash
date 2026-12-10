@@ -1,10 +1,10 @@
-import ctypes
 import subprocess
 import sys
 import types
 
 import pytest
 
+from pixlstash import trusted_sqlite
 from pixlstash.utils import system_utils, vram_utils
 
 
@@ -79,10 +79,8 @@ def test_a_windows_volume_label_that_fills_its_buffer_is_read(monkeypatch):
         buffer.value = "L" * (size - 1)
         return 1
 
-    kernel32 = types.SimpleNamespace(GetVolumeInformationW=get_volume_information)
-    monkeypatch.setattr(
-        ctypes, "windll", types.SimpleNamespace(kernel32=kernel32), raising=False
-    )
+    api = types.SimpleNamespace(GetVolumeInformationW=get_volume_information)
+    monkeypatch.setattr(trusted_sqlite, "win32", lambda: api)
     monkeypatch.setattr(sys, "platform", "win32")
 
     assert system_utils.volume_label("D:") == "L" * 260

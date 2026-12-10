@@ -234,9 +234,12 @@ def _windows_volume_label(mount_point: str) -> Optional[str]:
     try:
         import ctypes
 
+        # Windows-only, and it would pull the database stack into every importer.
+        from pixlstash.trusted_sqlite import win32
+
         buffer = ctypes.create_unicode_buffer(261)
         root = mount_point if mount_point.endswith("\\") else mount_point + "\\"
-        ok = ctypes.windll.kernel32.GetVolumeInformationW(
+        ok = win32().GetVolumeInformationW(
             ctypes.c_wchar_p(root),
             buffer,
             # In characters, not bytes: Windows writes up to this many.
@@ -330,8 +333,10 @@ def _windows_device_kind(mount_point: str) -> Optional[str]:
     try:
         import ctypes
 
+        from pixlstash.trusted_sqlite import win32
+
         root = mount_point if mount_point.endswith("\\") else mount_point + "\\"
-        drive_type = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+        drive_type = win32().GetDriveTypeW(ctypes.c_wchar_p(root))
     except (AttributeError, OSError, ValueError) as exc:
         logger.debug("GetDriveTypeW failed for %r (%s).", mount_point, exc)
         return None
