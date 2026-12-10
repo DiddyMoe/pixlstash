@@ -18,6 +18,8 @@ except ImportError:  # POSIX
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+# Windows' device namespace prefix, as in \\.\C:\Photos.
+_DEVICE_PREFIX = "\\\\.\\"
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -72,6 +74,23 @@ def real_path(path: str | os.PathLike[str]) -> str:
     if os.name != "nt":
         return resolved
     return _without_added_prefix(path, resolved)
+
+
+def without_namespace_prefix(path: str) -> str:
+    r"""*path* without a Windows ``\\?\`` or ``\\.\`` prefix, to compare it.
+
+    ``realpath`` keeps a ``\\?\`` prefix the caller wrote, so a string
+    comparison would read ``\\?\C:\Windows`` as a folder other than
+    ``C:\Windows``. A share's ``\\?\UNC\`` becomes the ``\\`` it stands for,
+    in either case, as ``normcase`` lowers it. *path* is already normalised; a
+    POSIX path starts with ``/`` and is returned as it is. Comparison only: a
+    long path may need its prefix to be opened.
+    """
+    if path[: len(_EXTENDED_UNC_PREFIX)].upper() == _EXTENDED_UNC_PREFIX:
+        return "\\\\" + path[len(_EXTENDED_UNC_PREFIX) :]
+    if path.startswith((_EXTENDED_PREFIX, _DEVICE_PREFIX)):
+        return path[len(_EXTENDED_PREFIX) :]
+    return path
 
 
 def resolve_path_within(base_dir: str, *segments: str) -> str:
@@ -280,12 +299,7 @@ def final_path_of_handle(handle: int) -> str:
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())
-    resolved = buffer.value
-    if resolved.startswith(_EXTENDED_UNC_PREFIX):
-        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
-    if resolved.startswith(_EXTENDED_PREFIX):
-        return resolved[len(_EXTENDED_PREFIX) :]
-    return resolved
+    return without_namespace_prefix(buffer.value)
 
 
 def open_within(path: str, folder: str) -> BinaryIO:
