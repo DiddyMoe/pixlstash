@@ -1154,7 +1154,8 @@ def _seed_embedded_pictures(db, n, tagged):
 
 
 def _traced_scan(db):
-    """Scan ``scantag`` under tracemalloc, after an untraced warm-up scan.
+    """Scan ``scantag`` under tracemalloc, after an untraced warm-up scan, and
+    return the scan's result and its traced peak.
 
     The warm-up fills SQLAlchemy's statement caches, which would otherwise add
     about half a matrix of one-time allocations to the trace.
@@ -1165,9 +1166,11 @@ def _traced_scan(db):
     tag_scan_service.scan_tag(vault, "scantag", project=None)
     tracemalloc.start()
     try:
-        return tag_scan_service.scan_tag(vault, "scantag", project=None)
+        res = tag_scan_service.scan_tag(vault, "scantag", project=None)
+        _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
+    return res, peak
 
 
 def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypatch):
@@ -1189,13 +1192,29 @@ def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypa
     db = VaultDatabase(str(tmp_path / "vault.db"))
     try:
         _seed_embedded_pictures(db, n, tagged=1)
-        res = _traced_scan(db)
+        res, _ = _traced_scan(db)
     finally:
         db.close()
 
     assert res["scanned"] == n
     assert traced["held"] < 1.5 * matrix_bytes
     assert traced["peak"] < 2.5 * matrix_bytes
+
+
+def test_scan_tag_fallback_builds_no_embedding_matrix(tmp_path):
+    """A tag nobody has applied takes the confidence fallback, which reads none
+    of the vote's arrays: the scan never builds the embedding matrix, so its
+    peak stays near the loaded rows alone."""
+    n = 4000
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        _seed_embedded_pictures(db, n, tagged=0)
+        res, peak = _traced_scan(db)
+    finally:
+        db.close()
+
+    assert res["scanned"] == n
+    assert peak < 1.5 * n * EMBEDDING_BYTES
 
 
 def test_accept_missing_suggestion_returns_404():
