@@ -2212,6 +2212,44 @@ def test_an_upgrade_needs_room_for_the_database_and_half_again(monkeypatch):
         assert asked == []
 
 
+def test_an_upgrade_counts_committed_pages_still_in_the_wal(monkeypatch):
+    """Pages that no checkpoint has copied into the database file yet are
+    part of the database a migration rewrites, so they count towards its
+    size."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    free = {"bytes": 0}
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"]),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        # The open holder keeps the writer's close from checkpointing.
+        with contextlib.closing(sqlite3.connect(db_path)) as holder:
+            holder.execute("PRAGMA journal_mode=WAL")
+            with contextlib.closing(sqlite3.connect(db_path)) as writer:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE ballast (data BLOB)")
+                writer.execute("INSERT INTO ballast VALUES (zeroblob(8388608))")
+                writer.commit()
+            (page_size,) = holder.execute("PRAGMA page_size").fetchone()
+            (pages,) = holder.execute("PRAGMA page_count").fetchone()
+            size = page_size * pages
+            needed = size + size // 2
+            free["bytes"] = needed - 1
+            file_size = os.path.getsize(db_path)
+            assert file_size + file_size // 2 <= free["bytes"]
+
+            with pytest.raises(
+                StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+            ):
+                VaultDatabase(db_path)
+
+
 def test_a_library_carrying_dangling_rows_still_opens():
     """Orphan rows that predate the run must not stop a library opening.
 

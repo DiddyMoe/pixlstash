@@ -1006,8 +1006,10 @@ def _refuse_migration_without_room(connection, config, db_path: str) -> None:
     Migrations run on the only copy of the library, and a table rebuild and
     the WAL both grow beside the database file. The volume needs the
     database's size plus half again, at most
-    ``_MIGRATION_MARGIN_CAP_BYTES`` more. A database already at the
-    newest revision migrates nothing and is not checked.
+    ``_MIGRATION_MARGIN_CAP_BYTES`` more. The size is the connection's page
+    count times its page size, which includes committed pages still in the
+    WAL. A database already at the newest revision migrates nothing and is
+    not checked.
 
     Raises:
         StartupCheckError: The volume has less free space than that.
@@ -1018,7 +1020,8 @@ def _refuse_migration_without_room(connection, config, db_path: str) -> None:
     current = set(MigrationContext.configure(connection).get_current_heads())
     if current == set(ScriptDirectory.from_config(config).get_heads()):
         return
-    size = os.path.getsize(db_path)
+    page_size = connection.exec_driver_sql("PRAGMA page_size").scalar()
+    size = page_size * connection.exec_driver_sql("PRAGMA page_count").scalar()
     needed = size + min(size // 2, _MIGRATION_MARGIN_CAP_BYTES)
     folder = os.path.dirname(os.path.abspath(db_path))
     free = shutil.disk_usage(folder).free
