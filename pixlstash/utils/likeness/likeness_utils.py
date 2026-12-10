@@ -213,8 +213,9 @@ class LikenessUtils:
         Takes pre-decoded ``BulkCandidateArrays`` (built once per sweep by the
         finder) so blobs are never re-decoded per task.  Every queued picture
         is compared with every candidate by embedding cosine, a block of
-        ``CANDIDATE_BLOCK_ROWS`` queued pictures at a time; the pairs that
-        reach the likeness threshold then go through the hash filter.
+        ``CANDIDATE_BLOCK_ROWS`` queued pictures at a time; of the pairs that
+        reach the likeness threshold and pass the hash filter, each queued
+        picture keeps its ``TOP_K`` closest.
         """
         if bulk is None or not queued_ids:
             return []
@@ -222,7 +223,6 @@ class LikenessUtils:
         ids_arr = bulk.ids
         emb_norm = bulk.emb_norm
         phash_vec = bulk.phash_vec
-        id_to_idx = bulk.id_to_idx
 
         queued_ids_arr = np.array(list(queued_ids), dtype=np.int64)
         queued_rows = np.nonzero(np.isin(ids_arr, queued_ids_arr))[0]
@@ -232,58 +232,43 @@ class LikenessUtils:
 
         # Each pair is one int64: high 32 bits = max(a, b), low 32 bits = min(a, b).
         pair_chunks: List[np.ndarray] = []
+        cosine_chunks: List[np.ndarray] = []
         for start in range(0, len(queued_rows), self.CANDIDATE_BLOCK_ROWS):
             rows = queued_rows[start : start + self.CANDIDATE_BLOCK_ROWS]
-            block_pos, cols = np.nonzero(emb_norm[rows] @ emb_norm.T >= min_cosine)
-            a_rows = rows[block_pos]
-            not_self = a_rows != cols
-            a_ids = ids_arr[a_rows[not_self]]
-            b_ids = ids_arr[cols[not_self]]
-            pair_chunks.append(
-                (np.maximum(a_ids, b_ids) << 32) | np.minimum(a_ids, b_ids)
-            )
+            block = emb_norm[rows] @ emb_norm.T
+            for row, cosines in zip(rows.tolist(), block):
+                cols = np.nonzero(cosines >= min_cosine)[0]
+                hamming = np.bitwise_count(phash_vec[cols] ^ phash_vec[row])
+                phash_sim = 1.0 - hamming / float(self.PHASH_BITS)
+                cols = cols[(cols != row) & (phash_sim >= self.PHASH_MIN_SIM)]
+                sims = cosines[cols]
+                # Only the TOP_K closest per queued picture, so a batch holds at
+                # most MAX_A_PER_CYCLE * TOP_K pairs however many pictures look
+                # alike.
+                if cols.size > self.TOP_K:
+                    closest = np.argpartition(sims, -self.TOP_K)[-self.TOP_K :]
+                    cols, sims = cols[closest], sims[closest]
+                a_id = ids_arr[row]
+                b_ids = ids_arr[cols]
+                pair_chunks.append(
+                    (np.maximum(a_id, b_ids) << 32) | np.minimum(a_id, b_ids)
+                )
+                cosine_chunks.append(sims)
+            # Free this block before the next one is computed.
+            del block, cosines
 
         if not pair_chunks:
             return []
 
         # Two queued pictures find each other twice.
-        keep = np.unique(np.concatenate(pair_chunks))
+        keep, first = np.unique(np.concatenate(pair_chunks), return_index=True)
         if keep.size == 0:
             return []
+        sims = np.concatenate(cosine_chunks)[first]
 
-        # Decode back to (a, b) pairs - both are in id_to_idx by construction.
-        cand_a = keep & np.int64(0xFFFFFFFF)  # low 32 bits
-        cand_b = (keep >> 32) & np.int64(0xFFFFFFFF)  # high 32 bits
+        cand_a_f = keep & np.int64(0xFFFFFFFF)  # low 32 bits
+        cand_b_f = (keep >> 32) & np.int64(0xFFFFFFFF)  # high 32 bits
 
-        # ------------------------------------------------------------------ #
-        # Vectorised phash filter: XOR int64s, popcount, threshold.          #
-        # ------------------------------------------------------------------ #
-        a_idx = np.array([id_to_idx[int(a)] for a in cand_a.tolist()], dtype=np.int64)
-        b_idx = np.array([id_to_idx[int(b)] for b in cand_b.tolist()], dtype=np.int64)
-
-        xor = phash_vec[a_idx] ^ phash_vec[b_idx]  # (K,) uint64
-        # Vectorised Hamming weight (SWAR popcount).
-        v = xor.copy()
-        v = v - ((v >> np.uint64(1)) & np.uint64(0x5555555555555555))
-        v = (v & np.uint64(0x3333333333333333)) + (
-            (v >> np.uint64(2)) & np.uint64(0x3333333333333333)
-        )
-        v = (v + (v >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
-        hamming = ((v * np.uint64(0x0101010101010101)) >> np.uint64(56)).astype(
-            np.float32
-        )
-        phash_sim = 1.0 - hamming / float(self.PHASH_BITS)
-        phash_keep = phash_sim >= self.PHASH_MIN_SIM
-
-        if not np.any(phash_keep):
-            return []
-
-        # ------------------------------------------------------------------ #
-        # Batch embedding similarity.                                         #
-        # ------------------------------------------------------------------ #
-        a_idx_f = a_idx[phash_keep]
-        b_idx_f = b_idx[phash_keep]
-        sims = np.sum(emb_norm[a_idx_f] * emb_norm[b_idx_f], axis=1)
         sims = np.clip(sims, -1.0, 1.0)
         likeness_vals = 0.5 * (sims + 1.0)
         if self.LIKENESS_GAMMA != 1.0:
@@ -292,8 +277,6 @@ class LikenessUtils:
             )
         likeness_vals = np.clip(likeness_vals, 0.0, 1.0)
 
-        cand_a_f = cand_a[phash_keep]
-        cand_b_f = cand_b[phash_keep]
         likeness_filter = likeness_vals >= self.EMBEDDING_MIN_SIM
 
         results: List[PictureLikeness] = [

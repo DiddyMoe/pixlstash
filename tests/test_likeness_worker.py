@@ -14,6 +14,7 @@ from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.utils.likeness.likeness_utils import BulkCandidateArrays, LikenessUtils
 from pixlstash.vault import Vault
 from sqlalchemy import delete, func
 from sqlmodel import select
@@ -376,6 +377,33 @@ def test_a_late_copy_is_paired_with_its_original_among_unrelated_pictures(
             ).all()
         )
         assert (original_id, copy_id) in [tuple(pair) for pair in pairs]
+
+
+def test_a_picture_with_many_lookalikes_keeps_only_its_closest_pairs():
+    """A queued picture that passes the likeness filters with more than TOP_K
+    others yields only its TOP_K closest pairs, so the pairs a batch holds do
+    not grow with the number of pictures that look alike."""
+    helper = LikenessUtils(None)
+    count = helper.TOP_K + 50
+    rng = np.random.default_rng(11)
+    noise = np.linspace(0.05, 0.3, count + 1)[:, None]
+    embeddings = rng.normal(size=512) + noise * rng.normal(size=(count + 1, 512))
+    emb_norm = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    emb_norm = emb_norm.astype(np.float32)
+    ids = np.arange(1, count + 2, dtype=np.int64)
+    bulk = BulkCandidateArrays(
+        ids=ids,
+        param_matrix=np.zeros((count + 1, len(LikenessParameter)), np.float32),
+        emb_norm=emb_norm,
+        phash_vec=np.zeros(count + 1, np.uint64),
+        id_to_idx={int(pid): row for row, pid in enumerate(ids)},
+    )
+
+    pairs = helper.compute_bulk_likeness([1], bulk)
+
+    assert len(pairs) == helper.TOP_K
+    closest = ids[1:][np.argsort(-(emb_norm[1:] @ emb_norm[0]))][: helper.TOP_K]
+    assert {pair.picture_id_b for pair in pairs} == set(closest.tolist())
 
 
 def test_a_full_restore_lets_the_likeness_finder_sweep_again(tmp_path):
