@@ -1256,7 +1256,7 @@ def load_stack_facts(
                 Picture.thumbnail_height,
                 Picture.orientation,
                 Picture.file_path,
-            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_(False))
+            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_not(True))
         ).all()
         for (
             picture_id,
@@ -1434,7 +1434,7 @@ def find_exact_groups_in_session(
     for start in range(0, len(shas), ID_CHUNK):
         chunk = shas[start : start + ID_CHUNK]
         member_query = select(Picture.id, Picture.pixel_sha, Picture.size_bytes).where(
-            Picture.pixel_sha.in_(chunk), Picture.deleted.is_(False)
+            Picture.pixel_sha.in_(chunk), Picture.deleted.is_not(True)
         )
         if predicate is not None:
             member_query = member_query.where(predicate)
