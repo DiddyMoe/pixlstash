@@ -8,6 +8,7 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
@@ -342,17 +343,35 @@ class WatchFolderImportTask(BaseTask):
                 continue
 
             def find_existing(session: Session, hash_value: str):
-                return session.exec(
+                picture = session.exec(
                     select(Picture).where(Picture.pixel_sha == hash_value)
                 ).first()
+                if picture is not None:
+                    return picture, False
+                # The finder remembers the files it handed over only while the
+                # server runs, so the ledger is what keeps a kept source of a
+                # picture deleted forever out after a restart.
+                deleted = session.exec(
+                    select(DeletedFileLog.id).where(
+                        DeletedFileLog.pixel_sha == hash_value
+                    )
+                ).first()
+                return None, deleted is not None
 
-            existing = self._db.run_task(find_existing, pixel_sha)
+            existing, deleted_forever = self._db.run_task(find_existing, pixel_sha)
             if existing:
                 logger.info(
                     "Not importing watched file %s: the library already has it "
                     "as picture %s",
                     file_path,
                     existing.id,
+                )
+                self._processed_count += 1
+                continue
+            if deleted_forever:
+                logger.info(
+                    "Not importing watched file %s: its picture was deleted forever",
+                    file_path,
                 )
                 self._processed_count += 1
                 continue
