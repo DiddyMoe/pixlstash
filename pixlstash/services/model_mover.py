@@ -768,9 +768,11 @@ def move_directory(source_path: str, destination_path: str) -> None:
     resolved = real_path(source_path)
     if os.path.islink(source_path):
         # ``copytree`` follows the directory it is handed, whatever ``symlinks``
-        # says. Tested after ``resolved`` so that a swap from here on is caught
-        # by the check after the copy.
+        # says. The link is removed by name, so it is checked as a copy is.
         os.symlink(os.readlink(source_path), destination_path, target_is_directory=True)
+        if real_path(source_path) != resolved:
+            os.unlink(destination_path)
+            raise OSError(f"{source_path} leads elsewhere than when its move began.")
         os.unlink(source_path)
         return
     try:
