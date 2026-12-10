@@ -274,3 +274,22 @@ it("exports only the matches of a search narrowed to In text", async () => {
   expect(params.getAll("id")).toEqual(["3"]);
   expect(params.get("query")).toBeNull();
 });
+
+// Members picked from an expanded stack are sent by id and each is exported;
+// a selection of the whole view sends the view's query, which takes a stack's
+// cover alone.
+it("counts each member picked from an expanded stack", async () => {
+  await mountGrid();
+  wrapper.vm.allGridImages = [
+    { id: 1, stack_id: 7, stack_count: 3 },
+    { id: 2, stack_id: 7, stack_count: 3 },
+    { id: 3, stack_id: 7, stack_count: 3 },
+    { id: 4, stack_id: null },
+  ];
+
+  wrapper.vm.selectedImageIds = [2, 3];
+  expect(wrapper.vm.getExportCount().selectedCount).toEqual({ covers: 2, all: 3 });
+
+  wrapper.vm.selectedImageIds = [1, 2, 3, 4];
+  expect(wrapper.vm.getExportCount().selectedCount).toEqual({ covers: 2, all: 4 });
+});
