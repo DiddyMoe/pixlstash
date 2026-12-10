@@ -198,6 +198,23 @@ class ComfyUIRunStopped(RuntimeError):
     rather than one a node failed in."""
 
 
+class ComfyUIRunFailedAfterOutputs(Exception):
+    """A run that ended in *failure* after some of its nodes had written
+    outputs: ComfyUI files those beside the error, so *images* and
+    *pixlstash_ids* are still the run's to import."""
+
+    def __init__(
+        self,
+        failure: RuntimeError,
+        images: list[dict],
+        pixlstash_ids: list[int] | None,
+    ) -> None:
+        super().__init__(str(failure))
+        self.failure = failure
+        self.images = images
+        self.pixlstash_ids = pixlstash_ids
+
+
 def record_run_outcome(
     prompt_id: str,
     status: str,
@@ -1464,7 +1481,9 @@ def _wait_for_comfyui_outputs(
     the prompt as running or pending the wait goes on.
 
     Returns the files to download and import, plus the picture ids a PixlStash
-    saver node imported on its own (None when no such node ran).
+    saver node imported on its own (None when no such node ran). A run that
+    failed or was stopped after some of its nodes wrote outputs raises
+    ``ComfyUIRunFailedAfterOutputs`` instead, which carries both.
 
     Raises ``ComfyUIRunStopped`` for a prompt that was interrupted, and for one
     ComfyUI holds neither in its queue nor in its history: taken off the queue
@@ -1501,19 +1520,24 @@ def _wait_for_comfyui_outputs(
         status_str, error_text = _extract_history_status_and_error(
             history_payload, prompt_id
         )
+        failure: RuntimeError | None = None
+        if status_str in {"interrupted", "cancelled"}:
+            failure = ComfyUIRunStopped(error_text or "Interrupted")
+        elif status_str in {"error", "failed", "failure"}:
+            failure = RuntimeError(error_text or f"ComfyUI status={status_str}")
+        elif error_text and status_str != "success":
+            failure = RuntimeError(error_text)
         if images or pixlstash_ids is not None:
+            if failure is not None:
+                raise ComfyUIRunFailedAfterOutputs(failure, images, pixlstash_ids)
             return images, pixlstash_ids
         if status_str == "success":
             # Finished with nothing to import: ComfyUI writes a prompt's outputs
             # and its status together, so polling on would only wait out the
             # timeout before saying the same thing.
             return [], None
-        if status_str in {"interrupted", "cancelled"}:
-            raise ComfyUIRunStopped(error_text or "Interrupted")
-        if status_str in {"error", "failed", "failure"}:
-            raise RuntimeError(error_text or f"ComfyUI status={status_str}")
-        if error_text and status_str != "success":
-            raise RuntimeError(error_text)
+        if failure is not None:
+            raise failure
         if gone:
             if not _extract_history_entry(history_payload, prompt_id):
                 raise ComfyUIRunStopped(
@@ -2218,7 +2242,9 @@ def _process_comfyui_outputs(
       external/null.
 
     Failures emit a ``PLUGIN_PROGRESS`` failure event via
-    ``_emit_comfyui_failure_progress`` and never a ``PICTURE_IMPORTED`` event.
+    ``_emit_comfyui_failure_progress``. A run that failed after some of its
+    nodes wrote outputs (``ComfyUIRunFailedAfterOutputs``) imports and
+    announces those first; any other failure emits no ``PICTURE_IMPORTED``.
     Its ``message`` names the node that failed and why
     (``_describe_execution_event``), and ``stopped`` is true for a run that was
     interrupted or taken off ComfyUI's queue (``ComfyUIRunStopped``).
@@ -2387,10 +2413,16 @@ def _process_comfyui_outputs(
             if failure_lease is not None:
                 server.library_coordinator.release_read(failure_lease)
 
+    failure: RuntimeError | None = None
     try:
-        images, pixlstash_ids = _wait_for_comfyui_outputs(
-            base_url, prompt_id, output_node_ids
-        )
+        try:
+            images, pixlstash_ids = _wait_for_comfyui_outputs(
+                base_url, prompt_id, output_node_ids
+            )
+        except ComfyUIRunFailedAfterOutputs as ended:
+            # What was written is imported; the run still ends as its failure.
+            failure = ended.failure
+            images, pixlstash_ids = ended.images, ended.pixlstash_ids
         # ComfyUI is done with the card; the peak waits for how the run ends.
         release_vram()
         if not images and pixlstash_ids is None:
@@ -2527,6 +2559,8 @@ def _process_comfyui_outputs(
         # A held picture is nobody's until it is kept.
         if not hold:
             _assign_outputs_to_lora_people(pinned_server, lora_character_ids, new_ids)
+        if failure is not None:
+            raise failure
         held = []
         if duplicate_ids:
             try:
@@ -2551,8 +2585,8 @@ def _process_comfyui_outputs(
         logger.warning("ComfyUI prompt %s was stopped: %s", prompt_id, exc)
         emit_failure(str(exc), stopped=True)
     except RuntimeError as exc:
-        logger.warning("ComfyUI prompt %s failed before outputs: %s", prompt_id, exc)
-        if not released and _is_vram_oom_text(str(exc)):
+        logger.warning("ComfyUI prompt %s failed: %s", prompt_id, exc)
+        if (exc is failure or not released) and _is_vram_oom_text(str(exc)):
             settle_vram("oom")
             emit_failure(f"{mark_alone_after_oom()} {exc}", code="vram_oom")
         else:
