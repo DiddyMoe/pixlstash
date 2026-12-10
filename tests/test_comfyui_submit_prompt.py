@@ -438,7 +438,7 @@ def _free_an_idle_comfyui(monkeypatch):
     monkeypatch.setattr(probe, "idle", lambda: True)
     monkeypatch.setattr(probe, "usage_mb", lambda: 0)
     monkeypatch.setattr(comfyui_tenant, "FREE_SETTLE_TIMEOUT_S", 0.0)
-    probe.free()
+    return probe.free()
 
 
 # Every request PixlStash sends a ComfyUI it runs graphs on.
@@ -496,3 +496,10 @@ def test_a_comfyui_answering_at_its_address_is_still_read(monkeypatch):
     result = comfyui_service._submit_comfyui_prompt(PLAIN, WORKFLOW)
     assert result == {"prompt_id": "test-p"}
     assert sent == [("POST", f"{PLAIN}/prompt", {})]
+
+
+def test_a_redirect_from_free_is_not_taken_as_memory_freed(monkeypatch):
+    """Not followed, a redirect frees nothing; taken as an answer, the free
+    route and the arbiter's reclaim would count the memory as given back."""
+    _requests_sent(monkeypatch, redirect=True)
+    assert _free_an_idle_comfyui(monkeypatch) is None
