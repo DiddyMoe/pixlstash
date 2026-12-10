@@ -692,8 +692,7 @@ def _clip_service_on(device, message, monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    service = clip_module.ClipService.__new__(clip_module.ClipService)
-    service._device = device
+    service = clip_module.ClipService(device)
     service._model = _FakeClipModel()
     service._preprocess = lambda image: _FakeTensor(1, device, message)
     service.ensure_ready = lambda: None
@@ -752,6 +751,81 @@ def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatc
     assert len(results) == 1
     assert results[0] is not None
     assert service.device == CPU
+
+
+def test_a_clip_that_spilled_to_the_cpu_loads_on_its_device_after_an_unload(
+    monkeypatch,
+):
+    """Wrong if the spill outlives the model: every later load, after an idle
+    unload or one that made room for another program, is a CPU load."""
+    service = _clip_service_on(
+        CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB", monkeypatch
+    )
+    service.encode_image_batch([object()])
+    assert service.device == CPU
+
+    service.unload()
+
+    assert service.device == CUDA
+
+
+def test_sbert_that_spilled_to_the_cpu_loads_on_its_device_after_an_unload(
+    monkeypatch,
+):
+    from pixlstash.tagger_plugins import sbert as sbert_module
+
+    loaded_on = []
+
+    class _Model:
+        def __init__(self, device):
+            self.device = device
+
+        def encode(self, texts, show_progress_bar):
+            if self.device == CUDA:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB")
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    def _load(name, device, **kwargs):
+        loaded_on.append(device)
+        return _Model(device)
+
+    monkeypatch.setattr(sbert_module, "load_sentence_transformer", _load)
+    service = sbert_module.SBertService(device=CUDA)
+    service.encode(["a cat"])
+
+    service.unload()
+    service.ensure_ready()
+
+    assert loaded_on == [CUDA, CPU, CUDA]
+
+
+def test_a_tagger_that_fell_back_to_the_cpu_loads_on_its_device_after_an_unload(
+    tmp_path, monkeypatch
+):
+    import safetensors.torch
+
+    from pixlstash.tagger_plugins import pixlstash_tagger as tagger_module
+
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_FILENAME).write_bytes(b"")
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_META_FILENAME).write_text(
+        '{"labels": ["blur"]}'
+    )
+    loaded_on = []
+
+    def _load_file(path, device):
+        loaded_on.append(device)
+        if device == CUDA:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB")
+        raise RuntimeError("the weights are not read in this test")
+
+    monkeypatch.setattr(safetensors.torch, "load_file", _load_file)
+    service = tagger_module.PixlStashTaggerService(CUDA, str(tmp_path), lambda: 1)
+    service.init_or_cpu_fallback()
+
+    service.unload()
+    service.init_or_cpu_fallback()
+
+    assert loaded_on == [CUDA, CPU, CUDA, CPU]
 
 
 def test_the_cache_flush_accepts_the_device_being_spilled_from():
