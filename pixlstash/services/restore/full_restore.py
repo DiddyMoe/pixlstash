@@ -444,11 +444,26 @@ class FullRestoreMixin:
             planner.stop()
             logger.info("RestoreService: WorkPlanner stopped for full restore.")
 
+        # Close authentication before waiting for running tasks: a request let
+        # in during that wait could start an import or an interactive task that
+        # runs across the swap. The swap and token deletion are separate
+        # writer-queue jobs too; without this gate, an old cookie or cached
+        # token can authenticate in the gap between them. A refusal before the
+        # swap reopens the gate, since the live database is untouched. Once the
+        # swap starts, the gate deliberately stays closed after any
+        # swap/finalisation failure: the process cannot prove its in-memory
+        # auth state matches the live database, so only a successful
+        # recovery/reset (or a process restart) may admit credentials again.
+        auth_service = getattr(self._vault, "auth_service", None)
+        swap_started = False
+
         # Everything after the pause runs in try/finally so the planner always
         # restarts - if a step below raises, leaving the planner stopped
         # would silently halt every background worker (daily snapshots,
         # missing-file detection, embedding generation, ...) until restart.
         try:
+            if auth_service is not None:
+                auth_service.close_auth_for_restore(restore_request_lease)
             if task_runner is not None:
                 cancelled = task_runner.cancel_pending_tasks()
                 if cancelled:
@@ -809,20 +824,10 @@ class FullRestoreMixin:
                         reinserted_deleted,
                     )
 
-            # Close authentication before the database cutover.  The swap and
-            # token deletion are separate writer-queue jobs; without this gate, an
-            # old cookie or cached token can authenticate in the gap between them.
-            # The gate deliberately stays closed after any swap/finalisation
-            # failure.  At that point the process cannot prove its in-memory auth
-            # state matches the live database, so only a successful recovery/reset
-            # (or a process restart) may admit credentials again.
-            auth_service = getattr(self._vault, "auth_service", None)
-            if auth_service is not None:
-                auth_service.close_auth_for_restore(restore_request_lease)
-
             snapshot_manifest = self._get_snapshot_or_raise(
                 snapshot_id
             ).manifest_relative_path
+            swap_started = True
             db.run_control_task(_do_swap)
             # The skin-detail freckle maps are files beside the database; bring
             # back the ones the restored rows may name again.
@@ -851,6 +856,8 @@ class FullRestoreMixin:
                 getattr(self._vault, "library_uuid", None),
             )
         finally:
+            if auth_service is not None and not swap_started:
+                auth_service.reopen_auth_after_restore()
             if planner is not None:
                 planner.start()
                 logger.info("RestoreService: WorkPlanner restarted after full restore.")
