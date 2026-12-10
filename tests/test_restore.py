@@ -5725,3 +5725,49 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     assert [row["id"] for row in r.json()] == [], (
         "the newer project's link sees a picture the restore filed into it"
     )
+
+
+# ---------------------------------------------------------------------------
+# What a failed snapshot request tells the client
+# ---------------------------------------------------------------------------
+
+
+def test_a_snapshot_the_database_refuses_is_answered_without_its_sql(server):
+    """SQLAlchemy's text quotes the statement and its values, the label
+    among them; the client gets a fixed sentence instead."""
+    owner = _owner(server)
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post("/api/v1/snapshots", json={"label": "Kept private"})
+    finally:
+        event.remove(engine, "connect", read_only)
+        # The pooled connections keep the pragma.
+        engine.dispose()
+
+    assert r.status_code == 500
+    assert r.json() == {
+        "detail": "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_restore_refusal_still_reaches_the_client(server):
+    """The restore's own refusals are written for the person reading them,
+    so they keep their text."""
+    owner = _owner(server)
+    for i in range(10):
+        name = f"refused_{i}.jpg"
+        if i < 3:
+            _create_file(server, name)
+        _add_picture(server, filename=name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+
+    assert r.status_code == 500
+    assert "network mount" in r.json()["detail"]
