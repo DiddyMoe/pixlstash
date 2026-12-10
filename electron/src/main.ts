@@ -2419,6 +2419,11 @@ function registerIpc(): void {
     // error is the one reported.
     try {
       await startWithOverlayFallback(await activeOverlayAccel());
+      // The start reloaded the window, so the Settings page awaiting this call
+      // is gone and cannot show the error.
+      if (removeError) {
+        dialog.showErrorBox('GPU acceleration removal failed', (removeError as Error).message);
+      }
     } catch (relaunchErr) {
       if (!removeError) throw relaunchErr;
       console.error(
