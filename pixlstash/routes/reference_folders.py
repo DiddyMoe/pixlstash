@@ -3,6 +3,7 @@
 import os
 import pathlib
 import shutil
+import stat
 import sys
 from typing import Optional
 
@@ -104,11 +105,14 @@ def _validate_sidecar_suffix(suffix: str) -> None:
 
 def _copy_and_flush(source: str, destination: str) -> None:
     """``shutil.move``'s copy between drives, after which it deletes the source,
-    so the copy is flushed to disk first. The flush opens the copy for writing,
-    so the source's mode, which may be read-only, is applied after it."""
-    shutil.copyfile(source, destination)
+    so the copy is flushed to disk first. ``copy2``, not ``copyfile``: on
+    Windows it also copies the file's alternate data streams. The flush opens
+    the copy for writing, so a read-only copy is made writable for it."""
+    shutil.copy2(source, destination)
+    mode = os.stat(destination).st_mode
+    os.chmod(destination, mode | stat.S_IWRITE)
     _fsync_file_and_parent(destination)
-    shutil.copystat(source, destination)
+    os.chmod(destination, mode)
 
 
 def _rollback_relocation(

@@ -1867,7 +1867,7 @@ def test_a_move_between_drives_removes_a_file_only_once_its_copy_is_on_disk(
     copy still only in memory is lost to a power cut, and the source with it.
     Wrong if a source is removed before its copy is flushed, if a failed flush
     removes it, or if rolling back the files moved before it removes their
-    copies before the copies back are flushed."""
+    copies before the copies back are flushed. A read-only file still moves."""
     client = _login_client(server)
     source_dir = str(tmp_path / "source")
     dest_dir = str(tmp_path / "dest")
@@ -1879,6 +1879,7 @@ def test_a_move_between_drives_removes_a_file_only_once_its_copy_is_on_disk(
     second = _make_image(source_dir, "second.png")
     first_id = _index_picture(server, source_folder_id, first)
     second_id = _index_picture(server, source_folder_id, second)
+    os.chmod(second, 0o444)
     _set_picture_sidecars(server, first_id, tags_file=tags)
     moves = {
         first: os.path.join(dest_dir, "first.png"),
@@ -1903,6 +1904,7 @@ def test_a_move_between_drives_removes_a_file_only_once_its_copy_is_on_disk(
         assert _flushed_before_removed(events, first, moves[first])
         assert _flushed_before_removed(events, tags, moves[tags])
     else:
+        assert resp.status_code == 200, resp.text
         for source, destination in moves.items():
             assert _flushed_before_removed(events, destination, source)
 
