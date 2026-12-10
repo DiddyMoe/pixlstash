@@ -16,7 +16,7 @@ from contextlib import closing
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
 
 from pixlstash.database import DBPriority
@@ -5800,3 +5800,89 @@ def test_a_restore_refusal_still_reaches_the_client(server):
 
     assert r.status_code == 500
     assert "network mount" in r.json()["detail"]
+
+
+def _restore_failure_texts(server):
+    """Register a listener and return a list that accrues the text of each
+    RESTORE_FAILED event, which the snapshots page shows in a banner."""
+    from pixlstash.event_types import EventType
+
+    texts: list = []
+
+    def _listener(event_type, data):
+        if event_type == EventType.RESTORE_FAILED:
+            texts.append(data["error"])
+
+    server.vault.add_event_listener(_listener)
+    return texts
+
+
+def test_a_safety_snapshot_the_database_refuses_is_answered_without_its_sql(
+    server,
+):
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+    finally:
+        event.remove(engine, "connect", read_only)
+        engine.dispose()
+
+    assert r.status_code == 412
+    assert r.json() == {
+        "detail": "Safety snapshot failed and allow_without_safety=False; "
+        "refusing to proceed without a rollback point: "
+        "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_restore_the_database_refuses_fails_without_its_sql(server):
+    _create_file(server, "refused_write.jpg")
+    pic = _add_picture(server, filename="refused_write.jpg", description="v1")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_writes(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if table == "picture" and action in (
+                sqlite3.SQLITE_INSERT,
+                sqlite3.SQLITE_UPDATE,
+                sqlite3.SQLITE_DELETE,
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    failures = _restore_failure_texts(server)
+    event.listen(engine, "connect", no_picture_writes)
+    try:
+        engine.dispose()
+        with pytest.raises(SQLAlchemyError):
+            server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    finally:
+        event.remove(engine, "connect", no_picture_writes)
+        engine.dispose()
+
+    assert failures == [
+        "The library database failed this request. The server log says why."
+    ]
+
+
+def test_a_restore_that_fails_otherwise_keeps_its_text(server):
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+        fh.write(b"not a snapshot")
+
+    failures = _restore_failure_texts(server)
+    with pytest.raises(RuntimeError):
+        server.vault.restore_service.restore_resource(cp.id, "picture", 1)
+
+    assert failures == ["Schema upgrade failed; aborting restore."]
