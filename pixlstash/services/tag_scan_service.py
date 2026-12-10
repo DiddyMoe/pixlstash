@@ -476,9 +476,12 @@ def scan_tag(
     emb = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(
         len(ids), EMBEDDING_DIM
     )
+    # Let the rows' blobs go once joined: kept, they would hold a second copy
+    # of every embedding until the scan returns.
+    del emb_rows, blobs
     norms = np.linalg.norm(emb, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
-    emb = (emb / norms).astype(np.float32)
+    emb = emb / norms
 
     has_literal = np.array([pid in literal for pid in ids], dtype=bool)
     has_concept = np.array([pid in concept for pid in ids], dtype=bool)
