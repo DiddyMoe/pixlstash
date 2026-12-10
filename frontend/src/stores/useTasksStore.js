@@ -9,8 +9,10 @@ import { cancelLease, freeComfyui, runLeaseAnyway } from "../api/resources";
 import { listTrainingJobs, quitComfyuiForTrainingJob } from "../api/training";
 import { deviceVramBar, runKey, runMatches } from "../utils/gpuMemory";
 import { gbTenths } from "../utils/trainingPlan";
+import { formatUserDate } from "../utils/utils";
 import { useNoticeStore } from "./useNoticeStore";
 import { useSidebarStore } from "./useSidebarStore";
+import { useUserPrefsStore } from "./useUserPrefsStore";
 
 // Adaptive poll cadence (ms). Fast while the Tasks tab is open or something is
 // actively running; slow when the app is merely idle-watching for new work.
@@ -27,6 +29,8 @@ const WORKER_REMOVE_GRACE_SECONDS = 10;
 const RATE_AVERAGE_WINDOW_SECONDS = 60;
 // How much sparkline history to retain per worker.
 const SERIES_WINDOW_SECONDS = 120;
+
+const SNAPSHOT_FAILURE_NOTICE_KEY = "automatic-snapshot-failure";
 
 /** "Downloading… 1.2 GB of 6.5 GB", or the bytes alone while the size is unknown. */
 export function downloadMessage(download) {
@@ -248,6 +252,28 @@ export const useTasksStore = defineStore("tasks", () => {
         seenDownloadStatus.delete(id);
       }
     }
+  }
+
+  // ── Automatic snapshots (backend-reported) ────────────────────────────────
+  // Told once until a snapshot succeeds: the failure is listed on every poll
+  // and a retry that fails again is the same news, so a card the owner closed
+  // stays closed. A tab opened later is told again.
+  let snapshotFailureTold = false;
+
+  function noteSnapshotFailure(failure) {
+    if (Boolean(failure) === snapshotFailureTold) return;
+    snapshotFailureTold = Boolean(failure);
+    const notices = useNoticeStore();
+    if (!failure) {
+      notices.dismissByKey(SNAPSHOT_FAILURE_NOTICE_KEY);
+      return;
+    }
+    const when = formatUserDate(failure.at, useUserPrefsStore().dateFormat);
+    // Sticky: snapshots keep failing until the cause is fixed.
+    notices.warning(`The automatic snapshot of ${when} failed: ${failure.reason}`, {
+      key: SNAPSHOT_FAILURE_NOTICE_KEY,
+      timeout: 0,
+    });
   }
 
   /** Record a download this tab just started, so its ending is told here. */
@@ -837,6 +863,7 @@ export const useTasksStore = defineStore("tasks", () => {
       noteDownloads(
         Array.isArray(progress?.downloads) ? progress.downloads : [],
       );
+      noteSnapshotFailure(progress?.automatic_snapshot_failure ?? null);
       resources.value = progress?.resources ?? null;
       noteClearPhases(resources.value?.leases ?? []);
       const now = Date.now() / 1000;
@@ -928,8 +955,9 @@ export const useTasksStore = defineStore("tasks", () => {
     reschedule(true);
   }
 
-  // The owner's runs, downloads and card readings are not the next session's
-  // to see. A tab's own imports (importRuns) are its uploads, not server data.
+  // The owner's runs, downloads, snapshot warning and card readings are not
+  // the next session's to see. A tab's own imports (importRuns) are its
+  // uploads, not server data.
   function reset() {
     generation += 1;
     workerSnapshots.value = {};
@@ -947,6 +975,8 @@ export const useTasksStore = defineStore("tasks", () => {
     seenClearPhase.clear();
     modelDownloads.value = [];
     seenDownloadStatus.clear();
+    snapshotFailureTold = false;
+    useNoticeStore().dismissByKey(SNAPSHOT_FAILURE_NOTICE_KEY);
     clearTransientProgress();
   }
 
