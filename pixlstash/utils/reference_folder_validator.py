@@ -5,12 +5,13 @@ import ntpath
 import os
 import socket
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO, Iterable
 
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import is_within, open_within, real_path
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -285,6 +286,45 @@ def canonical_path(path: str) -> str:
     message quotes the caller's own spelling.
     """
     return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+
+
+def reference_link_refusal(path: str, data_folders: Iterable[str]) -> str | None:
+    """Why a reference picture at *path* may not be read, or ``None``.
+
+    A reference folder may hold links, and a link to an ordinary location is
+    followed. One whose target lies inside a library's folder or a system
+    folder is refused: anyone who can write to the reference folder could
+    otherwise expose that file as a reference picture, to a share link scoped
+    to it among others.
+
+    Args:
+        path: An absolute path to a file in a reference folder.
+        data_folders: Every library's folder (``library_folders``).
+
+    Returns:
+        The reason, or ``None`` when the file may be read.
+    """
+    target = canonical_path(path)
+    for folder in data_folders:
+        if is_within(target, canonical_path(folder)):
+            return f"it leads into a library's folder ({folder})"
+    return validate_reference_folder_path(target)
+
+
+def open_reference_picture(path: str, data_folders: Iterable[str]) -> BinaryIO:
+    """Open a reference picture to read, refused as :func:`reference_link_refusal` says.
+
+    The file is opened at the target that was checked (``open_within``), so a
+    link swapped in after the check fails the open instead of being read.
+
+    Raises:
+        OSError: The file is refused or cannot be opened.
+    """
+    target = real_path(path)
+    refusal = reference_link_refusal(target, data_folders)
+    if refusal is not None:
+        raise OSError(f"{path} is refused: {refusal}")
+    return open_within(target, os.path.dirname(target))
 
 
 def data_folder_conflict_detail(
