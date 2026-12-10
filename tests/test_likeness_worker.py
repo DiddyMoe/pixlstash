@@ -306,6 +306,78 @@ def test_a_sweep_that_finds_no_pair_lets_the_likeness_finder_rest(tmp_path):
         assert isinstance(finder.find_task(), LikenessTask)
 
 
+def test_a_late_copy_is_paired_with_its_original_among_unrelated_pictures(
+    tmp_path,
+):
+    """A copy added after its original and dated a year later, with each
+    quality value a little off, has an embedding and hash that pass the
+    likeness filters, so the sweep pairs it with its original however many
+    pictures lie between them in quality or date."""
+    rng = np.random.default_rng(7)
+    year = 365 * 24 * 3600.0
+
+    def unit(vector):
+        return (vector / np.linalg.norm(vector)).astype(np.float32)
+
+    def picture(name, embedding, params, phash):
+        return Picture(
+            file_path=name,
+            filename=name,
+            format="png",
+            width=64,
+            height=64,
+            image_embedding=embedding.tobytes(),
+            likeness_parameters=params.astype(np.float32).tobytes(),
+            perceptual_hash=phash,
+            size_bin_index=0,
+        )
+
+    def unrelated(i):
+        params = rng.random(len(LikenessParameter))
+        params[LikenessParameter.DATE] = rng.random() * year
+        return picture(
+            f"other_{i}.png", unit(rng.normal(size=512)), params, rng.bytes(8).hex()
+        )
+
+    original_embedding = unit(rng.normal(size=512))
+    original_params = rng.random(len(LikenessParameter))
+    original_params[LikenessParameter.DATE] = 0.0
+    original_hash = rng.bytes(8).hex()
+    # Cosine about 0.95 to the original, three of 64 hash bits flipped.
+    copy_embedding = unit(original_embedding + 0.33 * unit(rng.normal(size=512)))
+    copy_params = original_params + 0.01
+    copy_params[LikenessParameter.DATE] = year
+    copy_hash = f"{int(original_hash, 16) ^ 0b111:016x}"
+
+    def add(session, pictures):
+        session.add_all(pictures)
+        session.commit()
+        PictureLikenessQueue.enqueue(session, [p.id for p in pictures])
+        session.commit()
+        return pictures[0].id
+
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        original = picture(
+            "original.png", original_embedding, original_params, original_hash
+        )
+        others = [unrelated(i) for i in range(300)]
+        original_id = vault.db.run_task(lambda s: add(s, [original, *others]))
+        finder = MissingLikenessFinder(vault.db)
+        assert finder.find_task().run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        copy = picture("copy.png", copy_embedding, copy_params, copy_hash)
+        copy_id = vault.db.run_task(lambda s: add(s, [copy]))
+        finder.find_task().run()
+
+        pairs = vault.db.run_task(
+            lambda s: s.exec(
+                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+            ).all()
+        )
+        assert (original_id, copy_id) in [tuple(pair) for pair in pairs]
+
+
 def test_a_full_restore_lets_the_likeness_finder_sweep_again(tmp_path):
     """A full restore swaps the database under the running finder, and the
     restored library has no pairs. It is swept again even when the library had
