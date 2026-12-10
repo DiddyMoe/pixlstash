@@ -687,6 +687,9 @@ def test_the_watch_folder_finder_scans_once_per_settle_window(tmp_path, monkeypa
         return walk(top, *args, **kwargs)
 
     with Server(str(tmp_path / "server-config.json")) as server:
+        # The server's own finder would walk the folder and write its
+        # last_checked too.
+        server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
         db = server.vault.db
 
         def add_folder(session):
