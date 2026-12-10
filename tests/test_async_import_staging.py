@@ -685,6 +685,64 @@ def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
     assert not os.path.isdir(srv.staging_sessions[staging_id]["staging_dir"])
 
 
+def test_staging_zip_member_is_written_as_it_decompresses(owner_server, monkeypatch):
+    """A video of a few GB inside a zip is never held whole in memory."""
+    srv, client = owner_server
+    member = bytes(range(256)) * (3 * 4096)  # 3 MiB, three read chunks
+    zip_data = _zip_bytes({"clip.png": member})
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    staging_dir = srv.staging_sessions[staging_id]["staging_dir"]
+    on_disk_at_each_read = []
+
+    class RecordingZipFile(zipfile.ZipFile):
+        def open(self, *args, **kwargs):
+            handle = super().open(*args, **kwargs)
+            read = handle.read
+
+            def recording_read(*read_args):
+                on_disk_at_each_read.append(
+                    sum(entry.stat().st_size for entry in os.scandir(staging_dir))
+                )
+                return read(*read_args)
+
+            handle.read = recording_read
+            return handle
+
+    monkeypatch.setattr(import_routes.zipfile, "ZipFile", RecordingZipFile)
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("bundle.zip", zip_data))],
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["staged"] == 1, r.json()
+    # The last read finds the stream drained: every byte is already on disk.
+    assert on_disk_at_each_read[-1] == len(member)
+    (staged,) = srv.staging_sessions[staging_id]["staged_files"]
+    with open(staged["file_path"], "rb") as fh:
+        assert fh.read() == member
+
+
+def test_staging_zip_member_over_the_budget_leaves_nothing(owner_server, monkeypatch):
+    """A member refused part way through is not left half-written."""
+    srv, client = owner_server
+    monkeypatch.setattr(import_routes, "_STAGING_MAX_FILE_BYTES", 2 * 1024**2)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("clip.png", bytes(3 * 1024**2))
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("bundle.zip", buf.getvalue()))],
+    )
+    assert r.status_code == 413, r.text
+    assert "decompresses past" in r.json()["detail"]
+    assert os.listdir(srv.staging_sessions[staging_id]["staging_dir"]) == []
+
+
 def test_staging_txt_sidecar_sets_tags(owner_server):
     srv, client = owner_server
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
