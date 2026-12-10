@@ -249,7 +249,10 @@ class DescriptionTask(BaseTask):
                 exc,
                 traceback.format_exc(),
             )
-            batch_results = None
+            # The exception says nothing about these pictures (a captioner
+            # that did not load, a driver error), so nothing is written:
+            # blanking them would exclude them from captioning for good.
+            raise
         finally:
             if cpu_spillover_engine is not None:
                 with self._cpu_spillover_lock:

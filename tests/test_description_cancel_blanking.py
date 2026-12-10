@@ -21,6 +21,7 @@ no environment (CLAUDE.md, "Tests: reuse the environment, don't rebuild it") and
 costs milliseconds rather than the ~1.35 s a ``Server`` does.
 """
 
+import contextlib
 import threading
 import types
 
@@ -29,6 +30,9 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Picture, make_description_sentinel
 from pixlstash.inference.workflows.description import DescriptionWorkflow
+from pixlstash.tagger_plugins import registry
+from pixlstash.tagger_plugins.florence2 import Florence2Service
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -194,6 +198,123 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
     assert failed not in _selectable(db)
 
 
+def test_a_captioner_that_cannot_load_leaves_the_pictures_waiting(
+    tmp_path, monkeypatch
+):
+    """``Florence2Service`` logs a failed load and carries on unloaded, and an
+    unloaded service answers every batch with no captions, as it does for files
+    it cannot read. The load failure says nothing about the pictures, so they
+    keep their description and stay selectable, and the task fails so the
+    finder hears of it."""
+    db = _StubDB()
+    ids = _seed(db, 2)
+    pics = []
+    for pid in ids:
+        path = tmp_path / f"waiting-{pid}.png"
+        path.write_bytes(b"fake-picture-bytes")  # a folder that is there
+        pics.append(
+            types.SimpleNamespace(id=pid, description=None, file_path=str(path))
+        )
+
+    service = Florence2Service(device="cpu")
+
+    def offline(device, dtype):
+        raise OSError("fake: no cached Florence-2 weights and no network")
+
+    monkeypatch.setattr(service, "_load_model", offline)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=service.ensure_ready,
+        florence_service=service,
+    )
+    task = DescriptionTask(db, DescriptionWorkflow(engine, image_root=None), pics)
+
+    with contextlib.suppress(RuntimeError):
+        task.run()
+
+    assert _descriptions(db, ids) == [None, None], (
+        "a captioner that failed to load blanked the batch; an empty "
+        "description is never selected again, so these pictures are never "
+        "captioned once the model is back"
+    )
+    assert set(ids) <= _selectable(db)
+    assert task.status == TaskStatus.FAILED
+
+
+def test_a_requested_captioner_that_cannot_load_keeps_the_request(monkeypatch):
+    """A caption asked of a named plugin does not fall back to Florence-2, so
+    when that plugin cannot load, the request waits for a later try."""
+    db = _StubDB()
+    (pid,) = _seed(db, 1)
+    sentinel = make_description_sentinel("offline_captioner")
+
+    def set_sentinel(session):
+        session.get(Picture, pid).description = sentinel
+        session.commit()
+
+    db.run_task(set_sentinel)
+
+    def offline(params):
+        raise OSError("fake: no cached weights and no network")
+
+    plugin = types.SimpleNamespace(
+        supports_descriptions=True, default_params=dict, init=offline
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(get_plugin=lambda name: plugin),
+    )
+    engine = types.SimpleNamespace(
+        device="cpu",
+        tagger_settings={"active_description_plugin": "florence2", "plugins": {}},
+    )
+    pics = [types.SimpleNamespace(id=pid, description=sentinel, file_path=None)]
+    task = DescriptionTask(
+        db,
+        DescriptionWorkflow(engine, image_root=None),
+        pics,
+        engine_override="offline_captioner",
+    )
+
+    with contextlib.suppress(OSError):
+        task.run()
+
+    assert _descriptions(db, [pid]) == [sentinel], (
+        "a requested captioner that failed to load blanked the picture and "
+        "dropped the request"
+    )
+
+
+def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
+    """Without a pause a captioner that cannot load is tried again on every
+    planner sweep. A cancel (ComfyUI taking the GPU) or a full GPU says nothing
+    about the captioner, so those endings leave the finder running."""
+    db = _StubDB()
+    _seed(db, 1)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+
+    task = finder.find_task()
+    for ending in (
+        TaskCancelledError("fake: preempted for ComfyUI"),
+        RuntimeError("fake: CUDA_ERROR_OUT_OF_MEMORY"),
+    ):
+        finder.on_task_complete(task, ending)
+        task = finder.find_task()
+        assert task is not None, f"the finder paused after {ending!r}"
+
+    finder.on_task_complete(task, RuntimeError("fake: Florence-2 did not load"))
+
+    assert finder.find_task() is None, (
+        "the finder handed out the batch again straight after a failed task"
+    )
+
+
 @pytest.mark.parametrize(
     ("persons_value", "model_gives_it"),
     [
@@ -256,6 +377,7 @@ def test_a_cancel_stops_the_florence_video_loop_before_the_next_video():
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             generate_caption=generate_caption,
             description_batch_size=lambda: 8,
             generate_captions_batch=lambda paths, stop_event=None: {},

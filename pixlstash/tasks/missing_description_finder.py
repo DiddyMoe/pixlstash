@@ -1,3 +1,4 @@
+import time
 from typing import Callable
 
 from sqlmodel import Session, select
@@ -10,12 +11,21 @@ from pixlstash.db_models import (
     parse_engine_from_description_sentinel,
     is_description_sentinel,
 )
+from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.vram_utils import is_vram_oom
 
 from .description_task import DescriptionTask
 from .task_type import TaskType
 from .base_task_finder import BaseTaskFinder
+
+logger = get_logger(__name__)
+
+# How long a failed task (most likely a captioner that cannot load) pauses the
+# finder, so the load is not tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingDescriptionFinder(BaseTaskFinder):
@@ -29,6 +39,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        self._paused_until = 0.0
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -38,7 +49,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return None
 
         # Only queue description work when an active description plugin is configured.
@@ -92,6 +103,22 @@ class MissingDescriptionFinder(BaseTaskFinder):
             engine_override=first_engine,
             interactive=bool(requested),
         )
+
+    def on_task_complete(self, task, error) -> None:
+        # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
+        # about the captioner, so the next sweep may try again at once.
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Captioning failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        super().on_task_complete(task, error)
 
     @staticmethod
     def _fetch_missing_descriptions(
