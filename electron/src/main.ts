@@ -2358,16 +2358,30 @@ function registerIpc(): void {
     // installOverlay wipes the target directory first, and a backend running on
     // this overlay holds its DLLs open - on Windows that wipe fails outright.
     // Await teardown for the same reason changeBackendsLocation does.
-    if ((await manager.getActiveAccel()) === accel) {
+    const stopped = (await manager.getActiveAccel()) === accel;
+    if (stopped) {
       await serverProcess?.stop();
       serverProcess = null;
     }
-    await manager.installOverlay(
-      accel,
-      runtime,
-      (p) => mainWindow?.webContents.send('install:progress', p),
-      app.getVersion(),
-    );
+    try {
+      await manager.installOverlay(
+        accel,
+        runtime,
+        (p) => mainWindow?.webContents.send('install:progress', p),
+        app.getVersion(),
+      );
+    } catch (installError) {
+      // The stop above left no server: start one on what is still usable, the
+      // old overlay or, once the wipe has run, the bundled env.
+      if (stopped) {
+        try {
+          await startWithOverlayFallback(await activeOverlayAccel());
+        } catch {
+          // The install's error is the one to report.
+        }
+      }
+      throw installError;
+    }
     // If the freshly-installed overlay fails to start, fall back to CPU - the
     // just-downloaded dir is kept (only the active state is cleared), and the
     // state returned below is computed AFTER, so it reflects the real outcome.
