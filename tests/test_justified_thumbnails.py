@@ -8,12 +8,13 @@ the per-switch regeneration machinery.
 """
 
 import os
+import struct
 from io import BytesIO
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import (
@@ -176,6 +177,49 @@ def test_render_does_not_turn_a_tiff_twice(orientation):
         got = np.asarray(im.convert("RGB")).astype(int)
     assert got.shape == want.shape
     assert np.abs(got - want).mean() < 3
+
+
+def _display_p3_icc() -> bytes:
+    """lcms's sRGB profile given Display P3's colorants; P3 keeps sRGB's curve."""
+    profile = bytearray(
+        ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    )
+    colorants = {
+        b"rXYZ": (0.5151, 0.2412, -0.0011),
+        b"gXYZ": (0.2920, 0.6922, 0.0419),
+        b"bXYZ": (0.1571, 0.0666, 0.7841),
+    }
+    (count,) = struct.unpack_from(">I", profile, 128)
+    for i in range(count):
+        sig, offset, _size = struct.unpack_from(">4sII", profile, 132 + 12 * i)
+        if sig in colorants:
+            xyz = (round(v * 65536) for v in colorants[sig])
+            struct.pack_into(">3i", profile, offset + 8, *xyz)
+    return bytes(profile)
+
+
+def _jpeg_with_profile(mode, profile):
+    buf = BytesIO()
+    Image.new(mode, (64, 48)).save(buf, "JPEG", icc_profile=profile)
+    return buf.getvalue()
+
+
+def test_render_keeps_a_wide_gamut_profile():
+    # Untagged, a browser reads the thumbnail as sRGB and its colours dull.
+    profile = _display_p3_icc()
+    with Image.open(BytesIO(_jpeg_with_profile("RGB", profile))) as img:
+        thumbnail_bytes = ImageUtils.render_thumbnail(img)[0]
+    with Image.open(BytesIO(thumbnail_bytes)) as im:
+        assert im.info.get("icc_profile") == profile
+
+
+def test_render_drops_a_cmyk_profile_from_the_rgb_thumbnail():
+    profile = _display_p3_icc()
+    cmyk_profile = profile[:16] + b"CMYK" + profile[20:]
+    with Image.open(BytesIO(_jpeg_with_profile("CMYK", cmyk_profile))) as img:
+        thumbnail_bytes = ImageUtils.render_thumbnail(img)[0]
+    with Image.open(BytesIO(thumbnail_bytes)) as im:
+        assert im.info.get("icc_profile") is None
 
 
 # ── square_crop_rect (pure geometry, bitmap space) ──────────────────────────
