@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select, func
 
 from pixlstash.server import Server
@@ -1361,6 +1362,61 @@ def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
             assert grouped(only_deleted="true") == sorted((ids["gone"], ids["gone_b"]))
             assert grouped(only_deleted="1") == sorted((ids["gone"], ids["gone_b"]))
             assert grouped() == sorted((ids["live"], ids["live_b"]))
+
+
+def test_likeness_groups_read_each_pair_as_two_ids():
+    """The groups need only the two picture ids of each pair above the
+    threshold, so the read builds no ``PictureLikeness`` objects: one a pair
+    costs about 1.5 kB and 20 microseconds, and the table can hold millions.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with open(server_config_path, "w") as f:
+            json.dump({"port": 8000, "disable_background_workers": True}, f)
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+
+            def seed(session):
+                pics = [
+                    Picture(file_path=f"{i}.png", width=64, height=64) for i in range(4)
+                ]
+                session.add_all(pics)
+                session.flush()
+                ids = [pic.id for pic in pics]
+                for a, b, likeness in ((0, 1, 0.95), (1, 2, 0.92), (2, 3, 0.5)):
+                    session.add(
+                        PictureLikeness(
+                            picture_id_a=ids[a],
+                            picture_id_b=ids[b],
+                            likeness=likeness,
+                            metric="test",
+                        )
+                    )
+                session.commit()
+                return ids
+
+            ids = server.vault.db.run_task(seed)
+            loaded = []
+
+            def on_load(target, context):
+                loaded.append(target)
+
+            event.listen(PictureLikeness, "load", on_load)
+            try:
+                resp = client.get(
+                    f"{API_PREFIX}/pictures/likeness-groups",
+                    params={"threshold": 0.9},
+                )
+            finally:
+                event.remove(PictureLikeness, "load", on_load)
+
+            assert resp.status_code == 200, resp.text
+            assert loaded == []
+            assert sorted(row["id"] for row in resp.json()) == ids[:3]
 
 
 def _on_event_loop() -> bool:

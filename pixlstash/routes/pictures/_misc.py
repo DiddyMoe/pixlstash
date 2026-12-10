@@ -745,7 +745,9 @@ def register_routes(router, server):
 
         def fetch_likeness(session):
             rows = session.exec(
-                select(PictureLikeness).where(PictureLikeness.likeness >= threshold)
+                select(
+                    PictureLikeness.picture_id_a, PictureLikeness.picture_id_b
+                ).where(PictureLikeness.likeness >= threshold)
             ).all()
             logger.debug(
                 "Fetched %d picture likeness rows above threshold=%s",
@@ -757,15 +759,12 @@ def register_routes(router, server):
         rows = server.vault.db.run_immediate_read_task(fetch_likeness)
 
         neighbors = defaultdict(set)
-        for row in rows:
+        for id_a, id_b in rows:
             if candidate_ids is not None:
-                if (
-                    row.picture_id_a not in candidate_ids
-                    or row.picture_id_b not in candidate_ids
-                ):
+                if id_a not in candidate_ids or id_b not in candidate_ids:
                     continue
-            neighbors[row.picture_id_a].add(row.picture_id_b)
-            neighbors[row.picture_id_b].add(row.picture_id_a)
+            neighbors[id_a].add(id_b)
+            neighbors[id_b].add(id_a)
 
         visited = set()
         groups = []
