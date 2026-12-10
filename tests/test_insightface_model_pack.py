@@ -6,6 +6,7 @@ These tests never hit the network or load real models: ``FaceAnalysis`` and
 
 import errno
 import os
+import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -525,6 +526,45 @@ def test_auraface_pack_appears_whole_or_not_at_all(tmp_path, monkeypatch):
         with mock.patch.object(model_utils.os, "replace", _replace_then_look):
             model_utils.ensure_model_pack_available("auraface")
     assert seen == [pack]
+
+
+def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
+    # Face extraction's GPU and CPU workers can both ask for the pack on the
+    # first run. The second must wait for the first one's download rather than
+    # copy into the same staging folder.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    errors = []
+
+    def _ask_for_the_pack():
+        try:
+            model_utils.ensure_model_pack_available("auraface")
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    other_worker = threading.Thread(target=_ask_for_the_pack)
+    downloads = []
+
+    def _download(*_args, **_kwargs):
+        downloads.append(threading.current_thread())
+        if len(downloads) == 1:
+            # The other worker asks while this download is still running.
+            other_worker.start()
+            other_worker.join(timeout=0.5)
+        return str(snapshot_dir)
+
+    hub = types.SimpleNamespace(snapshot_download=_download)
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        _ask_for_the_pack()
+        other_worker.join()
+    assert errors == []
+    assert len(downloads) == 1
+    assert sorted(os.listdir(dest)) == pack
 
 
 # --------------------------------------------------------------------------- #

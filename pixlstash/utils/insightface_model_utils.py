@@ -81,6 +81,10 @@ INSIGHTFACE_ROOT_POINTER = "insightface.location"
 _DOWNLOAD_BACKOFF_SECONDS = 300.0
 _download_failures: dict[str, float] = {}
 _download_failures_lock = threading.Lock()
+# Held from the presence check to the pack's rename into place: face
+# extraction's GPU and CPU workers can both find the pack missing on the first
+# run, and they would copy into the same staging folder.
+_provision_lock = threading.Lock()
 
 
 def _pointer_path() -> str:
@@ -282,6 +286,12 @@ def ensure_model_pack_available(model_pack: str) -> None:
         )
         return
 
+    with _provision_lock:
+        _provision_pack(model_pack)
+
+
+def _provision_pack(model_pack: str) -> None:
+    """Download *model_pack* unless it is present; called with ``_provision_lock`` held."""
     if _pack_is_present(model_pack):
         logger.debug(
             "InsightFace pack %r already present at %s; skipping download.",
