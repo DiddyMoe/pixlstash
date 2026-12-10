@@ -3,6 +3,7 @@ and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -2165,6 +2166,50 @@ def test_a_populated_library_upgrades_through_the_picture_table_rebuild():
             assert enabled == 1
         finally:
             db.close()
+
+
+def test_an_upgrade_needs_room_for_the_database_and_half_again(monkeypatch):
+    """A migration rewrites the only copy of the library, so it is refused
+    before any step runs unless the database's volume holds its size and half
+    again. A database at the newest revision is not checked."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    asked = []
+    free = {"bytes": 0}
+
+    def disk_usage(path):
+        asked.append(path)
+        return shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"])
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+
+        def revision():
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                return conn.execute(
+                    "SELECT version_num FROM alembic_version"
+                ).fetchone()
+
+        before = revision()
+        free["bytes"] = needed - 1
+        with pytest.raises(StartupCheckError) as refused:
+            VaultDatabase(db_path)
+        assert f"requires >= {math.ceil(needed / 2**20)} MB" in str(refused.value)
+        assert asked == [tmp]
+        assert revision() == before
+
+        free["bytes"] = needed
+        VaultDatabase(db_path).close()
+
+        free["bytes"] = 0
+        asked.clear()
+        VaultDatabase(db_path).close()
+        assert asked == []
 
 
 def test_a_library_carrying_dangling_rows_still_opens():
