@@ -25,11 +25,7 @@ from pixlstash.hub.workflow_card_reads import (
     variant_workflows,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.scoring import (
-    fetch_smart_score_data,
-    get_smart_score_penalised_tags_from_request,
-    prepare_smart_score_inputs,
-)
+from pixlstash.scoring import get_smart_score_penalised_tags_from_request
 from pixlstash.services.comfyui_recipe_service import read_lora_chain_untyped
 from pixlstash.services.edit_copies import create_session, edit_copies_root
 from pixlstash.utils import open_with
@@ -38,7 +34,6 @@ from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
@@ -998,50 +993,11 @@ def register_routes(router, server):
         ordered_pics = [pics_by_id.get(pid) for pid in ordered_ids]
         ordered_pics = [pic for pic in ordered_pics if pic is not None]
 
-        smart_score_by_id = {}
-        if ordered_pics:
-            try:
-                penalised_tags = get_smart_score_penalised_tags_from_request(
-                    server, request
-                )
-                good_anchors, bad_anchors, candidates, tag_precisions = (
-                    fetch_smart_score_data(
-                        server,
-                        None,
-                        candidate_ids=ordered_ids,
-                        penalised_tags=penalised_tags,
-                    )
-                )
-                if candidates:
-                    good_list, bad_list, cand_list, cand_ids = (
-                        prepare_smart_score_inputs(
-                            good_anchors, bad_anchors, candidates
-                        )
-                    )
-                    if cand_list:
-                        scores = SmartScoreUtils.calculate_smart_score_batch_numpy(
-                            cand_list,
-                            good_list,
-                            bad_list,
-                            config={"tag_precisions": tag_precisions},
-                        )
-                        smart_score_by_id = {
-                            int(pid): float(score)
-                            for pid, score in zip(cand_ids, scores)
-                            if score is not None
-                        }
-            except Exception as exc:
-                logger.warning(
-                    "[stacks] Failed to compute smart scores: %s",
-                    exc,
-                )
-
         stacks_by_index = defaultdict(list)
         for pic in ordered_pics:
             pic_dict = safe_model_dict(pic)
             pic_dict["stack_index"] = stack_index_map.get(pic.id)
-            if pic.id in smart_score_by_id:
-                pic_dict["smartScore"] = smart_score_by_id[pic.id]
+            pic_dict["smartScore"] = pic.smart_score
             stacks_by_index[pic_dict["stack_index"]].append(pic_dict)
 
         response = []
