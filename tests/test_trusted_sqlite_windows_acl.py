@@ -517,13 +517,61 @@ class TestGuardOnSimulatedWindows:
         monkeypatch.setattr(
             trusted_sqlite,
             "_notices_logged",
-            {(None, str(library), first[0].getMessage())},
+            {(None, str(library), first[0].getMessage()): "directory writers"},
         )
         TrustedSQLiteLocation.open(path).close()
         after = [r for r in caplog.records if str(library) in r.getMessage()]
 
         assert len(first) == 1
         assert len(after) == 2
+
+    def test_a_finding_that_returns_after_a_fix_is_logged_again(
+        self, library, monkeypatch, caplog
+    ):
+        (library / "images").mkdir()
+        hub = library / "hub.db"
+        vault = library / "images" / "vault.db"
+        hub.touch()
+        vault.touch()
+        reason = "GetNamedSecurityInfoW failed with Windows error 5 (Access is denied.)"
+        loose = {
+            # Add-only for Everyone: a finding for the hub's folder, but none for
+            # the same folder as the vault's ancestor.
+            library: security(
+                dacl=profile_default_dacl() + (allow(EVERYONE, GENERIC_WRITE),)
+            ),
+            hub: security(
+                owner=SOMEONE_ELSE,
+                dacl=profile_default_dacl() + (allow(USERS, READ_AND_EXECUTE),),
+            ),
+            library.parent: trusted_sqlite._UnverifiableWindowsAcl(
+                reason, volume_serial=7
+            ),
+        }
+        install_fake_windows_security(monkeypatch)
+        for is_loose in (True, True, False, True):
+            logged = trusted_sqlite._notices_logged
+            install_fake_windows_security(monkeypatch, loose if is_loose else {})
+            monkeypatch.setattr(trusted_sqlite, "_notices_logged", logged)
+            TrustedSQLiteLocation.open(
+                str(hub), private=True, trusted_root=str(library)
+            ).close()
+            TrustedSQLiteLocation.open(str(vault)).close()
+
+        findings = (
+            f"{library} can also be changed by Everyone",
+            f"{hub} is owned by {SOMEONE_ELSE}",
+            f"Credential file {hub} can be read by",
+            f"Could not read the Windows permissions of {library.parent} (",
+        )
+        counts = {
+            text: sum(
+                r.levelname == "WARNING" and text in r.getMessage()
+                for r in caplog.records
+            )
+            for text in findings
+        }
+        assert counts == dict.fromkeys(findings, 2)
 
     def test_the_unverifiable_decision_is_one_switch(self, library, monkeypatch):
         """Flipping ``_accept_unverifiable_windows_acl`` to raise refuses the open."""
@@ -966,7 +1014,7 @@ def fake_win32(monkeypatch):
         types.SimpleNamespace(open_osfhandle=lambda handle, flags: handle),
     )
     monkeypatch.setattr(trusted_sqlite, "_windows_user_sid", lambda: ME)
-    monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+    monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
 
     def install(*args, **kwargs):
         fake = _FakeWin32(*args, **kwargs)
@@ -1267,6 +1315,23 @@ class TestSidecarLockDownOverAFakeApi:
 
         assert _warned(caplog, f"Did not restrict SQLite sidecar {path}")
         assert _warned(caplog, "SetSecurityInfo failed with Windows error 5")
+
+    def test_a_lock_down_that_fails_again_after_a_success_is_logged_again(
+        self, sidecar, caplog
+    ):
+        path, fake = sidecar
+        for code in (5, 5, 0, 5):
+            fake.set_code = code
+            # SQLite makes the sidecar anew, with the folder's inherited DACL.
+            fake.protected = False
+            trusted_sqlite._validate_file(path, private=False, sidecar=True)
+
+        skipped = [
+            r
+            for r in caplog.records
+            if f"Did not restrict SQLite sidecar {path}" in r.getMessage()
+        ]
+        assert len(skipped) == 2
 
 
 def _plant(planted: str, target: str) -> bool:

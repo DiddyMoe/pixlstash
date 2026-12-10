@@ -310,7 +310,7 @@ def _require_owned_directory(path: str, *, immediate: bool) -> os.stat_result:
     # Only a tight directory clears the finding. A sticky ancestor is let off,
     # not tight: it can also hold a database, where the finding stands.
     if not exposed:
-        _forget_notice(path, info.st_dev, notice)
+        _forget_notice(path, notice)
     elif immediate or not (info.st_mode & stat.S_ISVTX):
         _log_notice_once(path, info.st_dev, notice)
     return info
@@ -636,10 +636,13 @@ class _WindowsSecurity:
     dacl_protected: bool = False
 
 
-_notices_logged: set[tuple[int | None, str, str]] = set()
+# (volume, path, text) -> the problem that text reports.
+_notices_logged: dict[tuple[int | None, str, str], str] = {}
 
 
-def _log_notice_once(path: str, volume_key: int | None, text: str) -> None:
+def _log_notice_once(
+    path: str, volume_key: int | None, text: str, problem: str | None = None
+) -> None:
     """Log one permission finding, once per volume, path and finding.
 
     Every guarded open walks the same directories, and the registry's folder
@@ -648,19 +651,29 @@ def _log_notice_once(path: str, volume_key: int | None, text: str) -> None:
     the volume (the Windows volume serial, POSIX ``st_dev``) as well as the
     path, so a different drive mounted at the same place is reported again,
     and on the text, so a changed finding is reported again too. A check that
-    finds the condition gone calls ``_forget_notice``, so a finding that
-    returns is reported again.
+    finds the condition gone calls ``_forget_notice`` with the same *problem*
+    (the text when none is given), so a finding that returns is reported
+    again. The Windows findings name a *problem*, because their text names
+    the accounts involved and a clean check cannot rebuild it.
     """
     key = (volume_key, path, text)
     if key in _notices_logged:
         return
-    _notices_logged.add(key)
+    _notices_logged[key] = text if problem is None else problem
     logger.warning(text)
 
 
-def _forget_notice(path: str, volume_key: int | None, text: str) -> None:
-    """Forget a finding a check no longer makes, so it is logged if it returns."""
-    _notices_logged.discard((volume_key, path, text))
+def _forget_notice(path: str, problem: str) -> None:
+    """Forget *problem* at *path* on every volume, so it is logged if it returns.
+
+    The volume is not matched because a read that failed may not know it.
+    """
+    for key in [
+        key
+        for key, logged in _notices_logged.items()
+        if key[1] == path and logged == problem
+    ]:
+        del _notices_logged[key]
 
 
 def _accept_unverifiable_windows_acl(
@@ -682,6 +695,7 @@ def _accept_unverifiable_windows_acl(
         f"Could not read the Windows permissions of {path} ({reason}), so "
         "PixlStash cannot tell whether other accounts can change it. Opening "
         "it as usual.",
+        problem="unreadable",
     )
 
 
@@ -731,6 +745,7 @@ def _lock_down_sidecar_by_handle(
             volume_serial,
             f"Did not restrict SQLite sidecar {path} to this account ({reason}); "
             "it keeps the permissions it was created with.",
+            problem="sidecar",
         )
         return False
 
@@ -819,6 +834,7 @@ def _lock_down_sidecar_by_handle(
                 )
     except _UnverifiableWindowsAcl as exc:
         return skip(exc.reason)
+    _forget_notice(path, "sidecar")
     logger.info("Restricted SQLite sidecar %s to this account.", path)
     return True
 
@@ -874,6 +890,7 @@ def _check_windows_acl(
             ) from exc
         _accept_unverifiable_windows_acl(path, exc.reason, exc.volume_serial)
         return
+    _forget_notice(path, "unreadable")
     verdict = classify_windows_acl(
         security.owner_sid,
         user_sid,
@@ -903,7 +920,10 @@ def _check_windows_acl(
             f"{_describe_sid(_normalise_sid(security.owner_sid))}, not this "
             f"account ({user_sid}), SYSTEM or Administrators; that is usual for a "
             "drive or folder made on another computer. Opening it as usual." + fix,
+            problem="owner",
         )
+    else:
+        _forget_notice(path, "owner")
     if verdict.writers:
         if verdict.null_dacl:
             what = "has no permission list, so every account can change it"
@@ -931,7 +951,12 @@ def _check_windows_acl(
             serial,
             f"{path} {what}, who could then replace the database or add a "
             "WAL/journal file it would read. Opening it as usual." + fix,
+            # Per kind: an ancestor is checked for fewer rights than the same
+            # folder holding a database, so its clean check clears only its own.
+            problem=f"{kind} writers",
         )
+    else:
+        _forget_notice(path, f"{kind} writers")
     if private and kind == "file" and verdict.readers:
         readers = " ".join(f"*{sid}" for sid in verdict.readers if sid.startswith("S-"))
         _log_notice_once(
@@ -941,7 +966,10 @@ def _check_windows_acl(
             f"{', '.join(_describe_sid(sid) for sid in verdict.readers)}. To "
             f"keep it to your account: icacls {quoted} /inheritance:d and then "
             f"icacls {quoted} /remove:g {readers}",
+            problem="readers",
         )
+    elif not verdict.readers:
+        _forget_notice(path, "readers")
     if sidecar:
         _lock_down_sidecar(path, security, user_sid, expected)
 
@@ -1800,9 +1828,9 @@ def _validate_file(
     elif mode & 0o022:
         _log_notice_once(path, info.st_dev, writable)
     if not mode & 0o077:
-        _forget_notice(path, info.st_dev, credential)
+        _forget_notice(path, credential)
     if not mode & 0o022:
-        _forget_notice(path, info.st_dev, writable)
+        _forget_notice(path, writable)
     return info
 
 
