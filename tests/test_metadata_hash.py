@@ -15,6 +15,7 @@ import json
 import tempfile
 
 import pytest
+from sqlalchemy import update
 from sqlmodel import select
 
 from pixlstash.db_models import (
@@ -29,6 +30,9 @@ from pixlstash.db_models import (
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.tasks.metadata_hash_backfill_task import MetadataHashBackfillTask
+from pixlstash.tasks.task_type import TaskType
+from pixlstash.work_planner import WorkPlanner
 from tests.utils import wipe_tables
 
 
@@ -268,3 +272,29 @@ def test_face_character_assignment_changes_hash(server):
         "Re-assigning a face's character_id must change the picture's "
         f"metadata_hash; got identical before={before!r} after={after!r}."
     )
+
+
+def test_a_reset_hash_is_stored_again_batch_after_batch(server, monkeypatch):
+    """A migration that changes what the hash covers resets it to NULL, and a
+    snapshot hashes such rows without storing them. The planner's backfill
+    stores the digest the hook writes, and follows a full batch with the next
+    one at once."""
+    monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
+    pics = [_add_picture(server, f"reset-{index}.jpg") for index in range(3)]
+    expected = {pic.id: _hash_of(server, pic.id) for pic in pics}
+
+    def _reset(session):
+        session.execute(update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_reset)
+    finder = WorkPlanner.work_finders(
+        database=server.vault.db,
+        engine_getter=lambda: None,
+        library_picture_path=server.vault.library_picture_path,
+    )[TaskType.METADATA_HASH_BACKFILL]
+    while (task := finder.find_task()) is not None:
+        task.run()
+        finder.on_task_complete(task, None)
+
+    assert {pic.id: _hash_of(server, pic.id) for pic in pics} == expected
