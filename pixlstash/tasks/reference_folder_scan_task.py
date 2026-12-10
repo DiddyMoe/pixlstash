@@ -531,8 +531,11 @@ class ReferenceFolderScanTask(BaseTask):
         is_explicit_import = pending_reimport
         if is_explicit_import:
             new_paths = set(candidate_new)
+            # A settling file is indexed by a later, routine scan, which still
+            # honours the ledger, so its entry is cleared now as well.
             override_path_shas = {
-                DeletedFileLog.hash_path(self._stored(p)) for p in candidate_new
+                DeletedFileLog.hash_path(self._stored(p))
+                for p in candidate_new | settling
             } & deleted_path_shas
         else:
             new_paths = {

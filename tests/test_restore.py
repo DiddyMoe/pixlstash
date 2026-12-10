@@ -3419,6 +3419,27 @@ def test_reference_folder_explicit_reimport_overrides_ledger(server):
         )
 
 
+def test_reference_folder_explicit_reimport_covers_a_file_still_settling(server):
+    """A file still being written when the explicit re-import scans is left for
+    a later, routine scan. Wrong if that scan still finds the file's ledger
+    entry and skips it, losing the re-import the owner asked for."""
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        abs_path = _make_ref_image(ref_dir, "settling.png")
+        os.utime(abs_path)
+        pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
+        _add_deleted_log(server, abs_path, pixel_sha=pixel_sha, file_removed=False)
+
+        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        assert _run_ref_scan(server, folder_id, ref_dir)["new_count"] == 0
+
+        old = os.stat(abs_path).st_mtime - 600
+        os.utime(abs_path, (old, old))
+        result = _run_ref_scan(server, folder_id, ref_dir)
+        assert (result["new_count"], _ref_ledger_flags(server, abs_path)) == (1, [])
+
+
 def test_reference_folder_reimport_flag_is_one_shot(server):
     """Once a scan consumes pending_reimport, a subsequent scan is a routine scan
     and does NOT override the ledger - the override cannot recur without a fresh
