@@ -327,6 +327,17 @@ def test_task_returns_none_for_missing_source(tmp_path):
     assert task._resolve_columns(pic) is None
 
 
+def test_task_keeps_the_source_colour_profile(tmp_path):
+    # The task remakes a thumbnail after a rotate, from a decoded array.
+    profile = _display_p3_icc()
+    (tmp_path / "p3.jpg").write_bytes(_jpeg_with_profile("RGB", profile))
+    pic = SimpleNamespace(id=4, file_path="p3.jpg", width=64, height=48, faces=[])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
+    assert task._resolve_columns(pic) is not None
+    with Image.open(ImageUtils.get_thumbnail_path(str(tmp_path), "p3.jpg")) as im:
+        assert im.info.get("icc_profile") == profile
+
+
 # ── endpoint bbox mapping (source → AR-bitmap space) ────────────────────────
 
 

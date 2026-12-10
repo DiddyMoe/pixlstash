@@ -320,6 +320,7 @@ def register_routes(router, server):
 
                 if not isinstance(img, Image.Image):
                     img = Image.fromarray(img)
+                img.info["icc_profile"] = ImageUtils.read_icc_profile(resolved)
 
                 thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
                 if not thumbnail_bytes:
