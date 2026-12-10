@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   OVERLAY_FALLBACK_MESSAGE,
@@ -152,5 +154,24 @@ describe('launchWithOverlayFallback — IPC handler-shaped flows (accel:use / ac
 
     assert.ok(overlayDirsOnDisk.has('cu128'), 'the installed overlay dir survives the failed start');
     assert.equal(activeAccel, null, 'only the active state was cleared');
+  });
+});
+
+/**
+ * Source text: `main.ts` boots Electron when imported, so its hooks cannot be
+ * called here (the same reason accelIpcValidation.test.ts reads it).
+ */
+describe('startWithOverlayFallback in main.ts', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+
+  it('keeps the overlay when the server was only slow to start', () => {
+    const start = main.indexOf('shouldFallback: (error) =>');
+    assert.ok(start >= 0, 'shouldFallback not found');
+    const predicate = main.slice(start, main.indexOf(',\n', start));
+    assert.match(
+      predicate,
+      /!isStartupTimeout\(error\)/,
+      'a start that timed out with the server still running must not switch the overlay off',
+    );
   });
 });
