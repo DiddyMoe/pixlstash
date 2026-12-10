@@ -734,7 +734,11 @@ class ImageEmbeddingTask(BaseTask):
             if not np.isfinite(final_emb).all():
                 # Stored, it would score NaN, which SQLite keeps as NULL: "not
                 # scored yet", so the picture is selected again every sweep.
+                # It gets a failed picture's row, but the file decoded, so its
+                # perceptual hash is kept.
                 self._non_finite_pids.add(pid)
+                (failure,) = self._build_failure_updates({pid})
+                updates.append((*failure[:3], data.get("phash")))
                 continue
             norm = np.linalg.norm(final_emb)
             if norm > 0:
@@ -745,7 +749,7 @@ class ImageEmbeddingTask(BaseTask):
             updates.append((pid, emb_bytes, final_score, data.get("phash")))
 
         processed_pids = set(pid_updates.keys()) - self._non_finite_pids
-        failed_pids = batch_pids - processed_pids
+        failed_pids = batch_pids - set(pid_updates.keys())
         if failed_pids:
             updates.extend(self._build_failure_updates(failed_pids))
 

@@ -590,7 +590,8 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
 ):
     """Wrong if CLIP's NaN vector is stored: the scorer turns it into a NaN
     score, SQLite stores NaN as NULL, and a NULL score is work again, so the
-    picture would be embedded on every planner sweep."""
+    picture would be embedded on every planner sweep. The picture decoded, so
+    its perceptual hash is still stored."""
     PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", torch.nn.Linear(4, 1))
@@ -628,10 +629,14 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
         task.run()
         finder.on_task_complete(task, None)
 
-        embedding = vault.db.run_task(
-            lambda session: session.get(Picture, pid).image_embedding
+        embedding, perceptual_hash = vault.db.run_task(
+            lambda session: (
+                session.get(Picture, pid).image_embedding,
+                session.get(Picture, pid).perceptual_hash,
+            )
         )
         again = finder.find_task()
 
     assert embedding is None, "a NaN vector was stored as the embedding"
+    assert perceptual_hash is not None, "the hash of a picture that decoded was dropped"
     assert again is None, "the picture was handed out again on the next sweep"
