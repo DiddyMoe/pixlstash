@@ -442,3 +442,39 @@ def test_a_weight_change_mid_batch_leaves_the_batch_unstored(monkeypatch):
             _forget_smart_score(server, pic_id)
             stored, owed = score(heavy)
             assert stored is not None and owed == []
+
+
+def test_a_tagger_offset_change_mid_batch_leaves_the_batch_unstored(monkeypatch):
+    """A batch scored with the old tagger threshold offset stores nothing."""
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            login_resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert login_resp.status_code == 200
+            quiesce_background_work(server)
+            pic_id = _seed_watermarked_picture(server)
+            raised = {
+                "tagger_settings": {
+                    "plugins": {
+                        "pixlstash_tagger": {"params": {"threshold_offset": 0.15}}
+                    }
+                }
+            }
+
+            def score(change=None):
+                return _score_with_save_mid_batch(
+                    server, client, monkeypatch, pic_id, change
+                )
+
+            assert score(raised) == (None, [pic_id])
+            stored, owed = score()
+            assert stored is not None and owed == []
+
+            # Saving the same offset again clears nothing.
+            _forget_smart_score(server, pic_id)
+            stored, owed = score(raised)
+            assert stored is not None and owed == []

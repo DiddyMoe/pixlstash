@@ -422,7 +422,9 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
     old threshold can cross it and must be re-evaluated.
 
     Issued as one bulk UPDATE per tag chunk with an ``IN (subquery)``, so no picture ids are
-    round-tripped into Python. Does **not** commit - the caller owns the transaction.
+    round-tripped into Python. Does **not** commit - the caller owns the transaction. The
+    commit raises :func:`score_reset_count`: the UPDATE cannot reach a picture still NULL
+    in a batch scoring with the old offset.
 
     Args:
         session: Active DB session.
@@ -439,6 +441,9 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
             context,
         )
         return 0
+    event.listen(
+        session, "after_commit", functools.partial(_count_score_reset), once=True
+    )
     cleared = 0
     for chunk in chunked(tags):
         predicted = select(TagPrediction.picture_id).where(
@@ -530,12 +535,12 @@ _score_resets = 0
 def score_reset_count() -> int:
     """How many score resets this process has committed.
 
-    A reset is an anchor change or a penalised-tag weight change. A Smart
-    score batch reads this before it resolves its settings and reads the
-    anchors, and again in its write transaction. A different value means a
-    reset landed in between, and the reset's ``UPDATE`` could not reach the
-    batch's still-NULL pictures, so the batch must not store what it computed
-    from the old inputs.
+    A reset is an anchor change, a penalised-tag weight change or a tagger
+    threshold offset change. A Smart score batch reads this before it resolves
+    its settings and reads the anchors, and again in its write transaction. A
+    different value means a reset landed in between, and the reset's ``UPDATE``
+    could not reach the batch's still-NULL pictures, so the batch must not
+    store what it computed from the old inputs.
     """
     return _score_resets
 

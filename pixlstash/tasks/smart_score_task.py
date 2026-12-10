@@ -256,10 +256,11 @@ class SmartScoreTask(BaseTask):
         """``{picture_id: (score resets, anomaly signature, main face megapixels)}``.
 
         The scorer inputs another writer can move mid-batch: a rating that moves the
-        anchors or a penalised-tag weight change (their clears cannot reach pictures
-        that are still NULL), a tag edit, and face extraction or a face edit (the
-        face sets the resolution term). *resets* is :func:`score_reset_count` as read
-        before the batch resolved its settings; left out, it is read now.
+        anchors, a penalised-tag weight change or a tagger offset change (their clears
+        cannot reach pictures that are still NULL), a tag edit, and face extraction or
+        a face edit (the face sets the resolution term). *resets* is
+        :func:`score_reset_count` as read before the batch resolved its settings; left
+        out, it is read now.
         """
         if resets is None:
             resets = score_reset_count()
