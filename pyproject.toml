@@ -84,7 +84,9 @@ dependencies = [
     # Before 5.6.0 a model loaded from a local folder could run Python code
     # from that folder with trust_remote_code off (GHSA-jhr6-gm9c-rqjv).
     "sentence_transformers~=5.6",
-    "pillow-heif>=1.3.0",
+    # Releases before 1.4.0 bundle libheif 1.21.2, whose decoder has a heap
+    # overflow (CVE-2026-32741); 1.9.0 also fixes later crashes on open.
+    "pillow-heif>=1.9.0",
     "sqlmodel>=0.0.45",  # UTCDateTime: every datetime column reads and writes aware UTC
     "alembic>=1.18.4",
     "cryptography>=50.0.0",
