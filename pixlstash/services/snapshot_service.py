@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
@@ -180,6 +181,7 @@ class SnapshotService:
             vault: The owning Vault instance.
         """
         self._vault = vault
+        self._create_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Public API
@@ -227,60 +229,64 @@ class SnapshotService:
         rel_hashes = os.path.join(rel_dir, f"{snapshot_uuid}.hashes.json")
         abs_hashes = os.path.join(vault_root, rel_hashes)
 
-        # --- VACUUM + manifest + Snapshot row (one atomic writer task) --------
-        # The VACUUM INTO, the manifest read (resource counts), and the Snapshot
-        # INSERT all run in a single writer-thread task so they describe one
-        # consistent point-in-time: no other write can interleave between the
-        # snapshot file and the manifest it is paired with.  ``_vacuum_into``
-        # uses its own dedicated connection (see its docstring) but still runs
-        # inside this writer task, so the serialisation guarantee holds.
+        # --- Copy + manifest on the writer, archive here, then the row --------
+        # The VACUUM INTO, the manifest read (resource counts) and the
+        # skin-detail map copy run in a single writer-thread task so they
+        # describe one consistent point-in-time: no other write can interleave
+        # between the snapshot file and the manifest and maps it is paired
+        # with.  ``_vacuum_into`` uses its own dedicated connection (see its
+        # docstring) but still runs inside that task.  Stripping, scrubbing and
+        # compressing touch only the private scratch copy, so they run on this
+        # thread while other writes carry on, and a second writer task records
+        # the Snapshot row.
         logger.info(
             "SnapshotService: creating %s snapshot → %s",
             kind,
             rel_snapshot,
         )
 
-        def _write_and_insert(session):
-            # VACUUM the live DB into a scratch .sqlite, drop the live
-            # pipeline-state tables, then compress the archive to .sqlite.zst.
-            # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
-            # InsightFace face features) are deliberately KEPT now - zstd makes
-            # carrying them affordable (~3x smaller) so a restore no longer
-            # triggers a full re-embedding / re-detection pass. Only the .zst
-            # is retained; the scratch file is always removed.
-            tmp_dir = tempfile.mkdtemp(
-                prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
-            )
-            tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
-            try:
-                self._vacuum_into(tmp_sqlite)
-                self._prepare_snapshot_for_archive(tmp_sqlite)
-                sanitize_vault_file(tmp_sqlite)
-                byte_size = compress_snapshot(tmp_sqlite, abs_snapshot)
-                if os.name != "nt":
-                    os.chmod(abs_snapshot, 0o600)
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+        # VACUUM the live DB into a scratch .sqlite, drop the live
+        # pipeline-state tables, then compress the archive to .sqlite.zst.
+        # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
+        # InsightFace face features) are deliberately KEPT now - zstd makes
+        # carrying them affordable (~3x smaller) so a restore no longer
+        # triggers a full re-embedding / re-detection pass. Only the .zst
+        # is retained; the scratch file is always removed.
+        tmp_dir = tempfile.mkdtemp(
+            prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
+        )
+        tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
 
+        def _copy_and_read(session):
+            self._vacuum_into(tmp_sqlite)
             manifest, picture_hashes = self._build_manifest(session)
-            manifest["snapshot_uuid"] = snapshot_uuid
-            manifest["kind"] = kind
-            manifest["created_at"] = now.isoformat()
-
-            with open(abs_manifest, "w", encoding="utf-8") as _fh:
-                json.dump(manifest, _fh, indent=2)
-
-            # Hash-map sidecar (separate so the list endpoint's manifest reads
-            # stay lean). compact JSON - no indent - to keep it small.
-            with open(abs_hashes, "w", encoding="utf-8") as _fh:
-                json.dump(picture_hashes, _fh, separators=(",", ":"))
-
             # The skin-detail freckle maps are files, not rows, so the snapshot
             # carries its own copy of them beside the database archive.
             _copy_skin_detail_maps(
                 vault_root, self._skin_detail_relative_path(rel_manifest)
             )
+            return manifest, picture_hashes
 
+        def _discard_files():
+            # No Snapshot row was committed, so nothing would ever remove the
+            # files this attempt wrote: a disk that filled up while the
+            # archive was compressed would keep the partial archive for good.
+            for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                if not os.path.lexists(orphan):
+                    continue
+                try:
+                    os.remove(orphan)
+                except OSError as exc:
+                    logger.warning(
+                        "SnapshotService: could not remove %s of a failed snapshot: %s",
+                        orphan,
+                        exc,
+                    )
+            _remove_snapshot_maps(
+                vault_root, self._skin_detail_relative_path(rel_manifest)
+            )
+
+        def _insert(session):
             cp = Snapshot(
                 kind=kind,
                 created_at=now,
@@ -290,7 +296,7 @@ class SnapshotService:
                 picture_count=manifest.get("picture_count", 0),
                 schema_version=manifest.get("schema_version", ""),
                 label=label,
-                # Stamped because ``sanitize_vault_file`` above already scrubbed
+                # Stamped because ``sanitize_vault_file`` has already scrubbed
                 # the scratch database this archive was compressed from. Marking
                 # it here is what makes NULL mean exactly one thing: a legacy
                 # archive written before the hub, which the background scrub
@@ -303,30 +309,46 @@ class SnapshotService:
 
         def _create_and_record(session):
             try:
-                cp = _write_and_insert(session)
+                cp = _insert(session)
             except Exception:
-                # No Snapshot row was committed, so nothing would ever remove the
-                # files this attempt wrote: a disk that filled up while the
-                # archive was compressed would keep the partial archive for good.
-                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
-                    if not os.path.lexists(orphan):
-                        continue
-                    try:
-                        os.remove(orphan)
-                    except OSError as exc:
-                        logger.warning(
-                            "SnapshotService: could not remove %s of a failed snapshot: %s",
-                            orphan,
-                            exc,
-                        )
-                _remove_snapshot_maps(
-                    vault_root, self._skin_detail_relative_path(rel_manifest)
-                )
+                _discard_files()
                 raise
             session.refresh(cp)
             return cp
 
-        snapshot = db.run_task(_create_and_record, priority=DBPriority.IMMEDIATE)
+        # Held from the copy to the row: a full restore lists the Snapshot rows
+        # right after its own safety snapshot and carries only those across
+        # the database swap, so a snapshot still being archived must have its
+        # row by then.
+        with self._create_lock:
+            try:
+                try:
+                    manifest, picture_hashes = db.run_task(
+                        _copy_and_read, priority=DBPriority.IMMEDIATE
+                    )
+                    self._prepare_snapshot_for_archive(tmp_sqlite)
+                    sanitize_vault_file(tmp_sqlite)
+                    byte_size = compress_snapshot(tmp_sqlite, abs_snapshot)
+                    if os.name != "nt":
+                        os.chmod(abs_snapshot, 0o600)
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+                manifest["snapshot_uuid"] = snapshot_uuid
+                manifest["kind"] = kind
+                manifest["created_at"] = now.isoformat()
+
+                with open(abs_manifest, "w", encoding="utf-8") as _fh:
+                    json.dump(manifest, _fh, indent=2)
+
+                # Hash-map sidecar (separate so the list endpoint's manifest reads
+                # stay lean). compact JSON - no indent - to keep it small.
+                with open(abs_hashes, "w", encoding="utf-8") as _fh:
+                    json.dump(picture_hashes, _fh, separators=(",", ":"))
+            except Exception:
+                _discard_files()
+                raise
+            snapshot = db.run_task(_create_and_record, priority=DBPriority.IMMEDIATE)
 
         # --- GFS retention ------------------------------------------------
         self._apply_gfs_retention(now)
