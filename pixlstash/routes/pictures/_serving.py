@@ -303,16 +303,9 @@ def register_routes(router, server):
             # Persist the derived render to disk so future requests are free.
             # Its validity rule is mtime against the source, so the next rotate
             # (which rewrites the original) invalidates it by itself.
+            # Through a temp file: a response may be streaming the old render.
             if wm_cache_path is not None:
-                try:
-                    with open(wm_cache_path, "wb") as _f:
-                        _f.write(encoded_bytes)
-                except OSError as exc:
-                    logger.warning(
-                        "Could not write derived-render cache for id=%s: %s",
-                        pic.id,
-                        exc,
-                    )
+                ImageUtils._write_atomic(wm_cache_path, encoded_bytes)
 
             response = Response(
                 content=encoded_bytes,
