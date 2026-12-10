@@ -1044,7 +1044,15 @@ async function offerServerRestart(code: number | null): Promise<void> {
       app.quit();
       return;
     }
-    await mainWindow?.loadFile(join(__dirname, 'renderer', 'index.html'));
+    // Nothing answers at the old URL, so a window opened later boots instead of
+    // loading it. macOS keeps the app running with its window closed; then
+    // showWindow opens one and boots from its splash.
+    currentUrl = null;
+    if (!mainWindow) {
+      showWindow();
+      return;
+    }
+    await mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'));
     await boot();
     return;
   }
