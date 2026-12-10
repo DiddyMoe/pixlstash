@@ -66,7 +66,8 @@ dependencies = [
     # urlencoded bodies).
     "python-multipart>=0.0.31",
     "onnxruntime>=1.24.3",
-    "requests>=2.32.5",
+    # 2.33.0 is the first release outside GHSA-gc5v-m9x4-r6x2.
+    "requests>=2.33.0",
     # requests accepts urllib3 releases older than 2.8.0. Body reads
     # (`iter_content`) go through urllib3's chunked reader, and 2.8.0 is the
     # first release outside GHSA-vxq7-64xx-v4gw (an unbounded chunk-size line)
