@@ -32,6 +32,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.snapshot_service import _NULL_HASH_BATCH
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -640,9 +641,21 @@ class PreviewMixin:
         ).all()
         snap_ids = {r[0] for r in snap_rows}
 
-        live_rows = self._vault.db.run_immediate_read_task(
-            lambda s: s.exec(select(Picture.id, Picture.metadata_hash)).all()
-        )
+        # A NULL live hash is computed here, in batches, the way the snapshot
+        # manifest computes it, so an unchanged picture is not a revert.
+        def _live_hashes(s: Session) -> list[tuple[int, "str | None"]]:
+            rows = s.exec(select(Picture.id, Picture.metadata_hash)).all()
+            null_ids = [pid for pid, h in rows if h is None]
+            computed: dict[int, str] = {}
+            for start in range(0, len(null_ids), _NULL_HASH_BATCH):
+                computed.update(
+                    _compute_picture_metadata_hashes(
+                        s, null_ids[start : start + _NULL_HASH_BATCH]
+                    )
+                )
+            return [(pid, computed.get(pid) if h is None else h) for pid, h in rows]
+
+        live_rows = self._vault.db.run_immediate_read_task(_live_hashes)
         live_ids = {r[0] for r in live_rows}
         live_hash = {pid: h for pid, h in live_rows}
 

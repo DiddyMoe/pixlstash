@@ -2944,6 +2944,29 @@ def test_preview_full_detects_set_membership_change(server):
     assert pic.id in {r.id for r in preview.resources}
 
 
+def test_preview_full_counts_unchanged_picture_with_null_live_hash(server):
+    """A live picture whose ``metadata_hash`` is NULL and that has not changed
+    since the snapshot counts as unchanged, not as a revert."""
+    from sqlalchemy import update as sa_update
+
+    _create_file(server, "nullhash.jpg")
+    pic = _add_picture(server, filename="nullhash.jpg", description="same")
+
+    def _null_live(session):
+        session.execute(
+            sa_update(Picture).where(Picture.id == pic.id).values(metadata_hash=None)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.resources == []
+
+
 # ---------------------------------------------------------------------------
 # Permanent-deletion ledger (deleted_file_log) cross-check
 # ---------------------------------------------------------------------------
