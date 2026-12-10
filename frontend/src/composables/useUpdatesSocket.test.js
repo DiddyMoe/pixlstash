@@ -476,7 +476,9 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
     expect(reads.tasks).toHaveBeenCalledOnce();
-    expect(reads.modelShelf).toHaveBeenCalledOnce();
+    // A models_arrived frame missed in the gap: the re-read's diff against
+    // the rows the shelf holds gives the arrivals their `New` badge.
+    expect(reads.modelShelf).toHaveBeenCalledExactlyOnceWith({ markNew: true });
     expect(reads.templates).toHaveBeenCalledOnce();
     expect(reads.modelFolders).toHaveBeenCalledWith({ quiet: true });
     expect(useWsStore().wsResync.key).toBe(1);

@@ -828,7 +828,9 @@ export function useUpdatesSocket({
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });
-    if (modelShelfStore.loaded) modelShelfStore.fetchRows();
+    // Diffed against the rows the shelf holds, so a model that arrived in the
+    // gap wears the `New` badge its models_arrived frame would have given it.
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows({ markNew: true });
     useWorkflowTemplatesStore().onModelsArrived();
     const modelFolders = useModelFoldersStore();
     if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
