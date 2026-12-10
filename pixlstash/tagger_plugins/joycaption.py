@@ -376,6 +376,13 @@ class JoyCaptionService:
                 torch_dtype = torch.float16
                 device_map = "auto"
 
+            # Fetched outside MODEL_CONSTRUCTION_LOCK, which the loads below
+            # hold: a first download is ~17 GB, and every other model load in
+            # the process waits on that lock.
+            downloader = JoyCaptionPlugin()
+            if downloader.needs_download():
+                downloader.download()
+
             t_proc = time.perf_counter()
             self._processor = from_pretrained_local_first(
                 AutoProcessor,
