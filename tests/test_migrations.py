@@ -2495,6 +2495,9 @@ _COLUMNS_ADDED_AFTER_0156 = {
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
 }
+# Indexes migrations after 0156 add to the tables it rebuilt, left out the
+# same way.
+_INDEXES_ADDED_AFTER_0156 = {"ix_picture_comfyui_models_missing"}
 
 
 def _schema_and_rows(conn, known=None):
@@ -2604,6 +2607,13 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             }
             assert added == _COLUMNS_ADDED_AFTER_0156
             after = _schema_and_rows(conn, known=before)
+            new_dependents = {row[1] for row in after["dependents"]} - {
+                row[1] for row in before["dependents"]
+            }
+            assert new_dependents == _INDEXES_ADDED_AFTER_0156
+            after["dependents"] = [
+                row for row in after["dependents"] if row[1] not in new_dependents
+            ]
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
             sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))
