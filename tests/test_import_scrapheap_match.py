@@ -707,8 +707,8 @@ def test_one_shot_same_size_sampled_collision_imports_both(owner_server, monkeyp
     assert len(first) == len(second)
     monkeypatch.setattr(
         ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
+        "calculate_hash_from_file_path",
+        staticmethod(lambda _path: "forced-sampled-collision"),
     )
 
     status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
@@ -727,8 +727,8 @@ def test_one_shot_different_size_sampled_collision_imports_both(
     assert len(first) != len(second)
     monkeypatch.setattr(
         ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
+        "calculate_hash_from_file_path",
+        staticmethod(lambda _path: "forced-sampled-collision"),
     )
 
     status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
@@ -747,8 +747,8 @@ def test_full_hash_mismatch_does_not_restore_from_the_scrapheap(
     assert len(old) == len(different)
     monkeypatch.setattr(
         ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
+        "calculate_hash_from_file_path",
+        staticmethod(lambda _path: "forced-sampled-collision"),
     )
 
     assert _one_shot_import(client, [("old.bmp", old)])["imported_count"] == 1
