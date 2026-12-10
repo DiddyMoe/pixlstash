@@ -342,6 +342,29 @@ def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step
         layer.unlink()
 
 
+def test_a_snapshot_whose_library_closes_while_it_compresses_leaves_no_files(
+    monkeypatch,
+):
+    compress = snapshot_service.compress_snapshot
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = f"{tmp}/server-config.json"
+        with open(config_path, "w") as fh:
+            json.dump({"disable_background_workers": True}, fh)
+        with Server(config_path) as closing_server:
+
+            def _compress_then_close(src_sqlite_path, dst_zst_path):
+                byte_size = compress(src_sqlite_path, dst_zst_path)
+                closing_server.vault.db.close()
+                return byte_size
+
+            monkeypatch.setattr(
+                snapshot_service, "compress_snapshot", _compress_then_close
+            )
+            with pytest.raises(RuntimeError, match="closed"):
+                closing_server.vault.snapshot_service.create_snapshot("MANUAL")
+            assert _snapshot_files(closing_server) == set()
+
+
 def test_a_write_lands_while_a_snapshot_compresses_and_stays_out_of_it(
     server, monkeypatch
 ):

@@ -286,7 +286,10 @@ class SnapshotService:
                 vault_root, self._skin_detail_relative_path(rel_manifest)
             )
 
+        recorded = False
+
         def _insert(session):
+            nonlocal recorded
             cp = Snapshot(
                 kind=kind,
                 created_at=now,
@@ -305,14 +308,7 @@ class SnapshotService:
             )
             session.add(cp)
             session.commit()
-            return cp
-
-        def _create_and_record(session):
-            try:
-                cp = _insert(session)
-            except Exception:
-                _discard_files()
-                raise
+            recorded = True
             session.refresh(cp)
             return cp
 
@@ -345,10 +341,13 @@ class SnapshotService:
                 # stay lean). compact JSON - no indent - to keep it small.
                 with open(abs_hashes, "w", encoding="utf-8") as _fh:
                     json.dump(picture_hashes, _fh, separators=(",", ":"))
+
+                # Raises without running ``_insert`` once the database closes.
+                snapshot = db.run_task(_insert, priority=DBPriority.IMMEDIATE)
             except Exception:
-                _discard_files()
+                if not recorded:
+                    _discard_files()
                 raise
-            snapshot = db.run_task(_create_and_record, priority=DBPriority.IMMEDIATE)
 
         # --- GFS retention ------------------------------------------------
         self._apply_gfs_retention(now)
