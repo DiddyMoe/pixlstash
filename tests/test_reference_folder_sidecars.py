@@ -1815,12 +1815,13 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
     assert folder.folder == str(old_root)
 
 
-def _moves_across_drives(monkeypatch, root, fail_flush_of=None):
+def _moves_across_drives(monkeypatch, root, files, fail_flush_of=None):
     """Make every rename under ``root`` fail as it does between two drives, so
     ``shutil.move`` copies and then removes. Returns the events in order:
-    ``("flushed", (st_dev, st_ino))`` for each flush and ``("removed", path)``
-    for each file or folder removed by its path. Flushing the file at
-    ``fail_flush_of`` raises."""
+    ``("flushed", path)`` for each flush of one of ``files``, matched while it
+    happens because a removed file's inode number can come back on a new file,
+    and ``("removed", path)`` for each file or folder removed by its path.
+    Flushing the file at ``fail_flush_of`` raises."""
     events = []
     rename, fsync, unlink, rmtree = os.rename, os.fsync, os.unlink, shutil.rmtree
 
@@ -1831,10 +1832,11 @@ def _moves_across_drives(monkeypatch, root, fail_flush_of=None):
 
     def note_fsync(fd):
         info = os.fstat(fd)
-        events.append(("flushed", (info.st_dev, info.st_ino)))
-        if fail_flush_of and os.path.exists(fail_flush_of):
-            if os.path.samestat(info, os.stat(fail_flush_of)):
-                raise OSError(errno.EIO, "the disk refused the flush")
+        for path in files:
+            if os.path.exists(path) and os.path.samestat(info, os.stat(path)):
+                events.append(("flushed", path))
+                if path == fail_flush_of:
+                    raise OSError(errno.EIO, "the disk refused the flush")
         fsync(fd)
 
     def note_unlink(path, *, dir_fd=None):
@@ -1854,9 +1856,7 @@ def _moves_across_drives(monkeypatch, root, fail_flush_of=None):
 
 
 def _flushed_before_removed(events, copy, removed):
-    info = os.stat(copy)
-    flushed = ("flushed", (info.st_dev, info.st_ino))
-    return flushed in events[: events.index(("removed", removed))]
+    return ("flushed", copy) in events[: events.index(("removed", removed))]
 
 
 @pytest.mark.parametrize("flush_fails", [False, True])
@@ -1886,7 +1886,10 @@ def test_a_move_between_drives_removes_a_file_only_once_its_copy_is_on_disk(
         second: os.path.join(dest_dir, "second.png"),
     }
     events = _moves_across_drives(
-        monkeypatch, tmp_path, fail_flush_of=moves[second] if flush_fails else None
+        monkeypatch,
+        tmp_path,
+        [*moves, *moves.values()],
+        fail_flush_of=moves[second] if flush_fails else None,
     )
 
     resp = client.post(
@@ -1921,7 +1924,7 @@ def test_a_relocation_between_drives_removes_a_folder_only_once_its_copy_is_on_d
     _index_picture(server, folder_id, img)
     copy = str(new_root / "sub" / "bird.png")
     events = _moves_across_drives(
-        monkeypatch, tmp_path, fail_flush_of=copy if flush_fails else None
+        monkeypatch, tmp_path, [img, copy], fail_flush_of=copy if flush_fails else None
     )
 
     resp = client.post(
