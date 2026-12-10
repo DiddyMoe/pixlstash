@@ -31,6 +31,7 @@ from typing import Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import without_namespace_prefix
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocationError,
@@ -1563,6 +1564,7 @@ class LibraryRegistry:
 
 def _is_within(inner: str, outer: str) -> bool:
     """True when *inner* is *outer* itself or a path below it."""
+    inner, outer = without_namespace_prefix(inner), without_namespace_prefix(outer)
     try:
         return os.path.commonpath([inner, outer]) == outer
     except ValueError:

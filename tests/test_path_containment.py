@@ -20,6 +20,7 @@ so a false refusal is limited to a file that really lies outside them.
 """
 
 import json
+import logging
 import ntpath
 import os
 import shutil
@@ -61,10 +62,11 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import path_utils, reference_folder_validator
 from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
+    validate_reference_folder_accessible,
     validate_reference_folder_path,
     validate_reference_root,
     whole_disk_refusal,
@@ -296,6 +298,38 @@ def test_blocklist_still_accepts_an_ordinary_folder_and_a_benign_symlink(tmp_pat
     assert validate_reference_folder_path("pictures") is not None
 
 
+def test_a_folder_the_server_cannot_list_is_not_accessible(
+    tmp_path, monkeypatch, caplog
+):
+    """The folder is opened, not asked about: ``os.access`` passes a folder
+    whose listing a Windows access list or a macOS privacy denial refuses.
+    The log keeps the refusal."""
+    refused = tmp_path / "refused"
+    refused.mkdir()
+    ordinary = tmp_path / "ordinary"
+    ordinary.mkdir()
+    refused_path = os.path.realpath(refused)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if path == refused_path:
+            raise PermissionError(f"listing refused: {path}")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", refuse_listing)
+    assert os.access(refused_path, os.R_OK | os.X_OK)
+
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.utils.reference_folder_validator"
+    ):
+        assert (
+            validate_reference_folder_accessible(str(refused))
+            == f"Path is not readable: {refused_path}"
+        )
+    assert any("listing refused" in r.getMessage() for r in caplog.records)
+    assert validate_reference_folder_accessible(str(ordinary)) is None
+
+
 class _CaseFoldingOsPath:
     """``os.path`` with ``normcase`` folding, as it does on Windows and macOS."""
 
@@ -378,7 +412,7 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
 
 
 class _WindowsOs:
-    r"""``os`` with Windows' path rules, for the validator module alone.
+    r"""``os`` with Windows' path rules, for one module.
 
     Swapped in for the module's own ``os`` name, for the reason
     :class:`_CaseFoldingOs` gives. ``ntpath.realpath`` resolves nothing on
@@ -432,6 +466,20 @@ def test_canonical_path_reads_a_namespace_prefix_as_the_folder_it_names(
     assert canonical_path("\\\\?\\UNC\\nas\\photos") == canonical_path(
         "\\\\nas\\photos"
     )
+
+
+def test_path_is_within_reads_a_namespace_prefix_as_the_folder_it_names(
+    monkeypatch,
+):
+    r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside ``C:\Photos``: the
+    overlap checks built on this then find no overlap, and a folder is added
+    inside another one that imports, moves or deletes its files."""
+    monkeypatch.setattr(path_utils, "os", _WindowsOs())
+    assert path_is_within("\\\\?\\C:\\Photos\\Lib", "C:\\Photos")
+    assert not path_is_within("\\\\?\\C:\\Elsewhere", "C:\\Photos")
+    # Through a junction, where only the resolved spellings share a folder.
+    monkeypatch.setattr(ntpath, "realpath", lambda p: p.replace("Link", "Photos"))
+    assert path_is_within("\\\\?\\C:\\Link\\Lib", "C:\\Photos")
 
 
 # ---------------------------------------------------------------------------

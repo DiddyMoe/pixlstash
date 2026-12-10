@@ -10,9 +10,13 @@ from typing import TYPE_CHECKING
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import without_namespace_prefix
 
 if TYPE_CHECKING:
     from sqlmodel import Session
+
+logger = get_logger(__name__)
 
 # Paths that must never be used as reference folder roots.
 # Applied on both Linux and macOS; extended lists handle platform differences.
@@ -97,21 +101,6 @@ def _get_blocklist() -> frozenset[str]:
     return _LINUX_BLOCKLIST
 
 
-def _without_namespace_prefix(norm: str) -> str:
-    r"""*norm*, a case-folded path, without a Windows ``\\?\`` or ``\\.\`` prefix.
-
-    ``realpath`` keeps a ``\\?\`` prefix the caller wrote, so a string
-    comparison would read ``\\?\C:\Windows`` as a folder other than
-    ``C:\Windows``. A share's ``\\?\UNC\`` becomes the ``\\`` it stands for. A
-    resolved POSIX path starts with ``/`` and is returned as it is.
-    """
-    if norm.startswith("\\\\?\\unc\\"):
-        return "\\\\" + norm[len("\\\\?\\unc\\") :]
-    if norm.startswith(("\\\\?\\", "\\\\.\\")):
-        return norm[len("\\\\?\\") :]
-    return norm
-
-
 def validate_reference_folder_path(path: str) -> str | None:
     """Validate a proposed reference folder path.
 
@@ -137,7 +126,7 @@ def validate_reference_folder_path(path: str) -> str | None:
     # of them came to be missing it. `realpath` never raises: an unmounted or
     # not-yet-created path resolves as far as it exists, which keeps the Docker
     # pending-mount callers working.
-    norm = _without_namespace_prefix(
+    norm = without_namespace_prefix(
         os.path.normcase(os.path.realpath(os.path.normpath(path)))
     )
 
@@ -214,7 +203,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    norm = _without_namespace_prefix(norm)
+    norm = without_namespace_prefix(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -295,7 +284,7 @@ def canonical_path(path: str) -> str:
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return _without_namespace_prefix(
+    return without_namespace_prefix(
         os.path.normcase(os.path.realpath(os.path.normpath(path)))
     )
 
@@ -393,6 +382,24 @@ def validate_reference_folder_conflicts(
     return None
 
 
+def folder_unreadable(path: str) -> bool:
+    """Whether the server may not list or enter the folder at *path*.
+
+    The folder is opened for listing rather than asked about with
+    ``os.access``: on Windows that reads only the read-only flag, not the
+    folder's access list, and on macOS it does not see a privacy (TCC) denial.
+    ``os.X_OK`` still applies: a folder that lists but cannot be entered
+    (POSIX ``r`` without ``x``) opens none of its files.
+    """
+    try:
+        with os.scandir(path):
+            pass
+    except OSError as exc:
+        logger.debug("Folder %s cannot be listed: %s", path, exc)
+        return True
+    return not os.access(path, os.X_OK)
+
+
 def validate_reference_folder_accessible(path: str) -> str | None:
     """Check that a reference folder path is readable at scan time.
 
@@ -415,6 +422,6 @@ def validate_reference_folder_accessible(path: str) -> str | None:
 
     if not os.path.isdir(secured_path):
         return f"Path is not a directory or does not exist: {secured_path}"
-    if not os.access(secured_path, os.R_OK | os.X_OK):
+    if folder_unreadable(secured_path):
         return f"Path is not readable: {secured_path}"
     return None

@@ -25,6 +25,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase, default_hub_path
 from pixlstash.hub.engine import HubEngine
 from pixlstash.utils.media_files import has_media_files
+from pixlstash.utils.path_utils import without_namespace_prefix
 from pixlstash.hub.registry import (
     Library,
     LibraryError,
@@ -846,7 +847,7 @@ def _same_folder_key(path: str) -> str:
     missing ``Photos/Lib`` and a typed ``photos/lib`` must still read as one
     folder on Windows and macOS.
     """
-    path = os.path.normcase(os.path.normpath(path))
+    path = without_namespace_prefix(os.path.normcase(os.path.normpath(path)))
     return path.casefold() if sys.platform == "darwin" else path
 
 
