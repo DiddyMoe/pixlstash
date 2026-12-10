@@ -2406,11 +2406,23 @@ function registerIpc(): void {
       await serverProcess?.stop();
       serverProcess = null;
     }
-    await manager.remove(accel);
-    // Relaunch on whatever remains active (another overlay or null). A remaining
-    // overlay that fails to start falls back to CPU; a null start failure
-    // rethrows to the IPC caller unchanged, as before.
-    await startWithOverlayFallback(await activeOverlayAccel());
+    let removeError: unknown;
+    try {
+      await manager.remove(accel);
+    } catch (e) {
+      removeError = e;
+    }
+    // Relaunch on whatever remains active (another overlay or null), after a
+    // failed delete too, since the stop above may have left no server. A
+    // remaining overlay that fails to start falls back to CPU; a null start
+    // failure rethrows to the IPC caller, except after a failed delete, whose
+    // error is the one reported.
+    try {
+      await startWithOverlayFallback(await activeOverlayAccel());
+    } catch (relaunchErr) {
+      if (!removeError) throw relaunchErr;
+    }
+    if (removeError) throw removeError;
     return acceleratorState();
   });
 }

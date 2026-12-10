@@ -94,16 +94,24 @@ describe('the accel:* IPC handlers validate before they use the value', () => {
  */
 describe('accel:remove deletes an overlay only after the backend has left it', () => {
   const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf(`ipcMain.handle('accel:remove'`);
+  // The handler's own closing line: it is the last in registerIpc, so the next
+  // ipcMain.handle( would not bound it.
+  const body = main.slice(start, main.indexOf('\n  });\n', start));
 
   it('stops the backend before it removes the overlay', () => {
-    const start = main.indexOf(`ipcMain.handle('accel:remove'`);
-    // The handler's own closing line: it is the last in registerIpc, so the next
-    // ipcMain.handle( would not bound it.
-    const body = main.slice(start, main.indexOf('\n  });\n', start));
     const stop = body.indexOf('serverProcess?.stop()');
     assert.ok(
       stop >= 0 && stop < body.indexOf('manager.remove('),
       'accel:remove must stop a backend running on the overlay before deleting its files',
+    );
+  });
+
+  it('starts the backend again when the delete fails', () => {
+    assert.match(
+      body,
+      /try \{\s*await manager\.remove\(accel\);\s*\} catch/,
+      'a delete that throws must not skip the relaunch, or the app is left with no server',
     );
   });
 });
