@@ -14,7 +14,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.task_runner import TaskCancelledError
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
 from .description_task import DescriptionTask
@@ -172,10 +172,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
         )
         # A held picture (an unplugged drive) cannot be captioned until it is
         # back, so it must not fill the window ahead of ones that can.
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             # Sentinels (a reset) ahead of NULLs (never captioned), then by id,
             # so a request never waits behind the backlog.
