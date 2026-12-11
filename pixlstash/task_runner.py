@@ -373,7 +373,7 @@ class TaskRunner:
 
         Returns:
             ``(run_now, lease)``. ``run_now`` False means the task was put
-            aside and must not run on this pass.
+            aside, or cancelled, and must not run on this pass.
         """
         try:
             need_mb = max(0, int(task.estimated_vram_mb()))
@@ -457,16 +457,21 @@ class TaskRunner:
         timer = threading.Timer(delay, self._requeue, args=(task.id, work_queue))
         timer.daemon = True
         with self._active_task_lock:
-            self._requeued[task.id] = (timer, task)
+            refusal = self._refusal_locked(task, None)
+            if refusal is None:
+                self._requeued[task.id] = (timer, task)
+        if refusal is not None:
+            self._cancel_queued_task(task, refusal)
+            return False, None
         timer.start()
         return False, None
 
     def _refusal_locked(self, task: BaseTask, lease: Optional[Lease]) -> Optional[str]:
-        """Why *task*, about to start, must be cancelled; None if it may run.
+        """Why *task* must be cancelled rather than started or put aside; None if not.
 
         Call under ``_active_task_lock``, which the cancels bump their
-        generation under: either they find the task registered or it finds
-        the bumped generation here. A preempt counts for the tasks it would
+        generation under: either they find the task registered or put aside,
+        or it finds the bumped generation here. A preempt counts for the tasks it would
         stop running (``_on_gpu``): GPU-queue ones and ones leased GPU memory.
         """
         if self._stop.is_set():

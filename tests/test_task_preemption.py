@@ -875,3 +875,32 @@ def test_a_cpu_queue_task_leased_gpu_memory_across_a_preempt_never_runs():
     finally:
         arbiter.let_through.set()
         runner.stop()
+
+
+def test_a_task_refused_gpu_memory_after_a_preempt_ends_without_its_backoff():
+    """It can never run, and its finder keeps its pictures until it ends."""
+
+    class _HeldThenRefusing(_HeldAdmission):
+        def try_light(self, *args, **kwargs):
+            self.admitting.set()
+            assert self.let_through.wait(10)
+            return None
+
+    arbiter = _HeldThenRefusing(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="stale-refusal", resource_arbiter=arbiter)
+    runner.VRAM_REQUEUE_BASE_S = 30
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    task = _QuickGpuTask()
+    try:
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        arbiter.let_through.set()
+        assert _until(lambda: endings or task.id in runner._requeued)
+        assert task.id not in runner._requeued, "it waits out its backoff"
+        assert len(endings) == 1 and type(endings[0]) is TaskCancelledError
+    finally:
+        arbiter.let_through.set()
+        runner.stop()
