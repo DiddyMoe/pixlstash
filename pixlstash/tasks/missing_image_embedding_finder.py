@@ -1,3 +1,4 @@
+import time
 from typing import Callable
 
 from .base_task_finder import BaseTaskFinder
@@ -8,8 +9,13 @@ from pixlstash.worker_config import (
 )
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.task_runner import TaskCancelledError
 
 logger = get_logger(__name__)
+
+# How long a failed task (most likely CLIP not loading) pauses the pass, so the
+# load is not tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingImageEmbeddingFinder(BaseTaskFinder):
@@ -17,6 +23,7 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
 
     def __init__(self, database, engine_getter: Callable):
         super().__init__()
+        self._paused_until = 0.0
         self._db = database
         self._engine_getter = engine_getter
 
@@ -28,7 +35,7 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return None
 
         batch_size = ImageEmbeddingTask.BATCH_SIZE
@@ -67,3 +74,14 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
             clip_workflow=engine.clip_embedding_workflow,
             batch=[(row.id, row.file_path) for row in selected],
         )
+
+    def on_task_complete(self, task, error) -> None:
+        # A stop to make room on the GPU says nothing about the model.
+        if error is not None and not isinstance(error, TaskCancelledError):
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Image embedding failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        super().on_task_complete(task, error)
