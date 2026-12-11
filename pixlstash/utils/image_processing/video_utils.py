@@ -80,13 +80,12 @@ def _boxes(data):
         pos += size
 
 
-def _mp4_tags(handle, file_size: int) -> dict:
-    """The text tags of an MP4 or MOV file, read off its ``moov`` box.
+def _read_moov(handle, file_size: int):
+    """The payload of an MP4 or MOV file's top-level ``moov`` box, or ``b""``.
 
     Top-level boxes are stepped over by their size, so the media data is never
     read whichever side of it ``moov`` is on.
     """
-    moov = b""
     pos = 0
     while pos + 8 <= file_size:
         handle.seek(pos)
@@ -103,10 +102,26 @@ def _mp4_tags(handle, file_size: int) -> dict:
             if size > _MAX_TAG_BYTES:
                 raise ValueError(f"its moov box is {size} bytes")
             handle.seek(pos + skip)
-            moov = memoryview(handle.read(size - skip))
-            break
+            return memoryview(handle.read(size - skip))
         pos += size
+    return b""
 
+
+def _movie_created_at(moov) -> Optional[datetime]:
+    """The recording time in a ``moov`` payload's movie header, if it has one."""
+    header = dict(_boxes(moov)).get(b"mvhd")
+    if header is None or header[0] not in (0, 1):
+        return None
+    # [version:1][flags:3][creation_time:4, or 8 in version 1]
+    seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
+    if seconds == 0:
+        return None  # Not recorded.
+    return _MP4_EPOCH + timedelta(seconds=seconds)
+
+
+def _mp4_tags(handle, file_size: int) -> dict:
+    """The text tags of an MP4 or MOV file, read off its ``moov`` box."""
+    moov = _read_moov(handle, file_size)
     tags: dict = {}
     top = dict(_boxes(moov))
     user = dict(_boxes(top.get(b"udta", b"")))
@@ -303,15 +318,7 @@ class VideoUtils:
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        moov = dict(_boxes(memoryview(data))).get(b"moov", b"")
-        header = dict(_boxes(moov)).get(b"mvhd")
-        if header is None or header[0] not in (0, 1):
-            return None
-        # [version:1][flags:3][creation_time:4, or 8 in version 1]
-        seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
-        if seconds == 0:
-            return None  # Not recorded.
-        return _MP4_EPOCH + timedelta(seconds=seconds)
+        return _movie_created_at(dict(_boxes(memoryview(data))).get(b"moov", b""))
 
     @staticmethod
     def describe(file_path: str) -> Optional[dict]:
