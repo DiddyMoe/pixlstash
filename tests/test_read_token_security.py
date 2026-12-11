@@ -4585,6 +4585,47 @@ class TestResourceScopedReadTokenIsolation:
             f"Owner did not see full tag vocab: {owner_tags}"
         )
 
+    def test_list_all_tags_counts_only_the_scope_s_pictures_outside_the_scrapheap(
+        self, env
+    ):
+        """A binned picture inside the token's set is not counted, and one
+        outside it does not lower the set's counts."""
+        r = env.owner_client.post(
+            f"{API}/pictures/{env.pic_a}/tags", json={"tag": "kept"}
+        )
+        assert r.status_code == 200, r.text
+
+        def _add_binned(session: Session) -> list[int]:
+            inside = Picture(file_path="/home/me/pictures/binned-a.png", deleted=True)
+            outside = Picture(file_path="/home/me/pictures/binned-b.png", deleted=True)
+            session.add_all([inside, outside])
+            session.flush()
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=inside.id))
+            session.add_all(
+                Tag(picture_id=pic.id, tag="kept") for pic in (inside, outside)
+            )
+            session.commit()
+            return [inside.id, outside.id]
+
+        def _remove_binned(session: Session, ids: list[int]):
+            session.exec(delete(Tag).where(Tag.picture_id.in_(ids)))
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id.in_(ids))
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(ids)))
+            session.commit()
+
+        binned = env.server.vault.db.run_task(_add_binned)
+        try:
+            r = TestClient(env.server.api).get(
+                f"{API}/tags",
+                headers={"Authorization": f"Bearer {env.token_a}"},
+            )
+        finally:
+            env.server.vault.db.run_task(_remove_binned, binned)
+        assert r.status_code == 200, r.text
+        assert {row["tag"]: row["count"] for row in r.json()} == {"kept": 1}
+
     def test_filter_menus_of_a_scope_past_the_sqlite_variable_limit(self, env):
         """A set link holding more pictures than SQLite binds in one statement
         lists its own checkpoints, LoRAs and tags, and still not set B's."""

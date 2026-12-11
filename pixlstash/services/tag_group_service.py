@@ -121,7 +121,7 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
     ).all()
     ungrouped = int(
         session.exec(
-            select(func.count()).select_from(_picture_counts(unfiled_only=True))
+            select(func.count()).select_from(tag_picture_counts(unfiled_only=True))
         ).one()
     )
     return {
@@ -145,12 +145,14 @@ def list_tag_groups(db) -> dict[str, Any]:
     return db.run_immediate_read_task(read_map_in_session)
 
 
-def _picture_counts(*, within=None, unfiled_only: bool = False):
+def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None):
     """A subquery of (tag, pictures) for library tags, optionally narrowed.
 
-    *within* limits it to the tags of a select; *unfiled_only* to tags no
-    member row names. Pending-retag sentinels and pictures in the Scrapheap
-    never count, and a tag only binned pictures carry is left out.
+    The one count of pictures per tag: ``GET /tags`` and the Tags board both
+    read it. *within* limits it to the tags of a select; *unfiled_only* to tags
+    no member row names; *pictures* to the pictures a select of ids names.
+    Pending-retag sentinels and pictures in the Scrapheap never count, and a tag
+    only binned pictures carry is left out.
     """
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
         ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
@@ -159,6 +161,8 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
+    if pictures is not None:
+        stmt = stmt.where(Tag.picture_id.in_(pictures))
     # The rows on pictures in the Scrapheap are subtracted from the tag index's
     # counts, so only the binned pictures are looked up. They are read
     # unnarrowed: a tag outside the narrowed set has no positive count and the
@@ -169,12 +173,15 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
         .join(Picture, Picture.id == Tag.picture_id)
         .where(Picture.deleted.is_(True))
     )
+    if pictures is not None:
+        # A binned picture outside *pictures* has no row in the counts above.
+        binned = binned.where(Tag.picture_id.in_(pictures))
     counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
-    pictures = func.sum(counted.c.pictures)
+    total = func.sum(counted.c.pictures)
     return (
-        select(counted.c.tag, pictures.label("pictures"))
+        select(counted.c.tag, total.label("pictures"))
         .group_by(counted.c.tag)
-        .having(pictures > 0)
+        .having(total > 0)
         .subquery()
     )
 
@@ -219,9 +226,9 @@ def list_tags_in_session(
     branches = []
     if group != "none":
         if group_id is None:
-            counts = _picture_counts()
+            counts = tag_picture_counts()
         else:
-            counts = _picture_counts(
+            counts = tag_picture_counts(
                 within=select(TagGroupMember.tag).where(
                     TagGroupMember.group_id == group_id
                 )
@@ -239,7 +246,7 @@ def list_tags_in_session(
             filed = filed.where(TagGroupMember.group_id == group_id)
         branches.append(filed)
     if group in ("all", "none"):
-        unfiled = _picture_counts(unfiled_only=True)
+        unfiled = tag_picture_counts(unfiled_only=True)
         branches.append(
             select(
                 unfiled.c.tag.label("tag"),
