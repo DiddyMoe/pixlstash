@@ -172,6 +172,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -200,6 +201,9 @@ class ReferenceFolderScanTask(BaseTask):
         # ``Vault.revoke_share_links``, called the moment pictures are deleted:
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
+        # Files the watcher saw change since the folder's last scan; see
+        # _rehash_changed_files().
+        self._changed_paths = changed_paths
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -481,6 +485,7 @@ class ReferenceFolderScanTask(BaseTask):
                 if not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
+        self._rehash_changed_files(existing_by_path, disk_paths)
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -1261,6 +1266,62 @@ class ReferenceFolderScanTask(BaseTask):
         """
         return ImageUtils.carry_thumbnail(
             self._db.image_root, old_path, new_path, is_picture
+        )
+
+    def _rehash_changed_files(
+        self, existing_by_path: dict[str, Picture], disk_paths: set[str]
+    ) -> None:
+        """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
+        files the watcher reported as changed.
+
+        A rename is paired with its row by those two columns
+        (:meth:`_match_moved_paths`), so a file saved over after it was indexed
+        would match nothing at its next rename, and its row would be deleted.
+        Each reported file is hashed again, size changed or not: the hash
+        reads at most 128 KiB of a file. An edit made while nothing was
+        watching is not reported, and is not seen here.
+        """
+        updates: list[tuple[int, str, str, int]] = []
+        for path in sorted(self._changed_paths & disk_paths):
+            picture = existing_by_path.get(path)
+            if picture is None:
+                continue
+            try:
+                size_bytes = os.path.getsize(path)
+                pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
+            except OSError as exc:
+                logger.warning(
+                    "Reference folder %s: could not hash changed file %s: %s",
+                    self._folder_path,
+                    path,
+                    exc,
+                )
+                continue
+            if (pixel_sha, size_bytes) == (picture.pixel_sha, picture.size_bytes):
+                continue
+            picture.pixel_sha = pixel_sha
+            picture.size_bytes = size_bytes
+            updates.append((picture.id, picture.file_path, pixel_sha, size_bytes))
+        if not updates:
+            return
+
+        def store(session: Session, rows: list[tuple[int, str, str, int]]) -> None:
+            for pic_id, stored_path, pixel_sha, size_bytes in rows:
+                pic = session.get(Picture, pic_id)
+                # Repointed by another writer since the read: the hash is of
+                # the file at the old path, not of this row's file.
+                if pic is None or pic.file_path != stored_path:
+                    continue
+                pic.pixel_sha = pixel_sha
+                pic.size_bytes = size_bytes
+                session.add(pic)
+            session.commit()
+
+        self._db.run_task(store, updates, priority=DBPriority.LOW)
+        logger.info(
+            "Reference folder %s: stored a new hash for %d changed file(s).",
+            self._folder_path,
+            len(updates),
         )
 
     def _match_moved_paths(

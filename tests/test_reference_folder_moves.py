@@ -336,6 +336,40 @@ def test_moved_file_keeps_its_picture(server, tmp_path):
     )
 
 
+def test_a_file_saved_over_after_indexing_keeps_its_picture_when_moved(
+    server, monkeypatch, tmp_path
+):
+    """A move is paired by the stored hash and size, so the scan after the
+    watcher reports an edited file stores that file's new hash, and the
+    file's next move is still followed."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+    _mark(server, indexed.id, "keepme")
+
+    _make_image(original, (200, 40, 90), size=64)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {original})
+    task = finder.find_task()
+    assert isinstance(task, ReferenceFolderScanTask), task
+    assert task.params["folder_id"] == folder_id
+    task._run_task()
+
+    moved_to = os.path.join(folder_dir, "final", "edited.png")
+    os.makedirs(os.path.dirname(moved_to))
+    os.rename(original, moved_to)
+    _run_scan(server, folder_id, folder_dir)
+
+    [after] = _pictures(server, folder_dir)
+    assert after.description == "keepme", "the edited file's row was deleted"
+    assert after.file_path == moved_to
+
+
 def test_deleted_file_is_still_removed(server, tmp_path):
     """The rescue must not turn a genuine deletion into a kept row.
 
