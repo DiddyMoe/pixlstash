@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import io
 import os
 import posixpath
 import shutil
@@ -24,7 +25,7 @@ from sqlalchemy import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
-from typing import Literal, Optional
+from typing import BinaryIO, Literal, Optional
 
 from pixlstash.database import DBPriority
 
@@ -111,10 +112,15 @@ class _ZipReadBudget:
         self._remaining = total_bytes
         self._per_member_bytes = per_member_bytes
 
-    def read_member(self, zip_file: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
-        """Return the member's bytes, refusing with 413 once they exceed the budget."""
+    def copy_member(
+        self, zip_file: zipfile.ZipFile, info: zipfile.ZipInfo, out: BinaryIO
+    ) -> int:
+        """Write the member to ``out`` as it decompresses and return its size.
+
+        Refuses with 413 once the bytes exceed the budget, and what was already
+        written stays in ``out`` for the caller to discard.
+        """
         limit = min(self._remaining, self._per_member_bytes)
-        chunks: list[bytes] = []
         size = 0
         with zip_file.open(info) as handle:
             while True:
@@ -131,9 +137,15 @@ class _ZipReadBudget:
                             f"past the {limit // 1024**2} MB this import allows."
                         ),
                     )
-                chunks.append(chunk)
+                out.write(chunk)
         self._remaining -= size
-        return b"".join(chunks)
+        return size
+
+    def read_member(self, zip_file: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+        """Return the member's bytes, refusing with 413 once they exceed the budget."""
+        buffer = io.BytesIO()
+        self.copy_member(zip_file, info, buffer)
+        return buffer.getvalue()
 
 
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
@@ -1492,10 +1504,13 @@ def register_routes(router, server):
         folders += [""] * (len(file) - len(folders))
         current_folder = ""
 
-        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
-            """Write already-read media bytes into the staging dir (zip entries)."""
-            if not data:
-                return False
+        def _stage_zip_member(
+            zip_file: zipfile.ZipFile,
+            info: zipfile.ZipInfo,
+            budget: _ZipReadBudget,
+            ext: str,
+        ) -> bool:
+            """Write a zip's media member into the staging dir as it decompresses."""
             if len(staged_files) >= _STAGING_MAX_FILES:
                 raise HTTPException(
                     status_code=413,
@@ -1505,23 +1520,38 @@ def register_routes(router, server):
                     ),
                 )
             dest_path = os.path.join(staging_dir, f"{uuid.uuid4()}{ext}")
+            size = 0
             try:
                 with open(dest_path, "wb") as out:
-                    out.write(data)
+                    size = budget.copy_member(zip_file, info, out)
             except OSError as exc:
                 logger.error(
                     "Staging %s: failed to write extracted file %s: %s",
                     staging_id,
-                    original_name,
+                    info.filename,
                     exc,
                 )
+                return False
+            finally:
+                # A member refused, failed or empty leaves nothing behind.
+                if not size and os.path.isfile(dest_path):
+                    try:
+                        os.remove(dest_path)
+                    except OSError as cleanup_exc:
+                        logger.warning(
+                            "Staging %s: failed to remove %s: %s",
+                            staging_id,
+                            dest_path,
+                            cleanup_exc,
+                        )
+            if not size:
                 return False
             staged_files.append(
                 {
                     "file_path": dest_path,
-                    "original_file_name": os.path.basename(original_name),
+                    "original_file_name": os.path.basename(info.filename),
                     "client_key": current_key,
-                    "sidecar_folder": _zip_member_folder(current_folder, original_name),
+                    "sidecar_folder": _zip_member_folder(current_folder, info.filename),
                 }
             )
             return True
@@ -1605,8 +1635,7 @@ def register_routes(router, server):
                         continue
                     if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
-                    data = budget.read_member(zip_file, info)
-                    if _stage_media_bytes(data, inner_ext, info.filename):
+                    if _stage_zip_member(zip_file, info, budget, inner_ext):
                         added += 1
             if not added:
                 logger.warning(
