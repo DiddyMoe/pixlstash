@@ -114,6 +114,23 @@ def test_remove_thumbnail_clears_a_render_marked_after_its_folder_was_read(tmp_p
     assert not os.path.exists(render)
 
 
+def test_remove_thumbnail_clears_a_render_in_a_folder_renamed_into_a_read_ones_place(
+    tmp_path,
+):
+    """A folder that takes the name of one already read is read too."""
+    root = str(tmp_path)
+    _touch(os.path.join(root, "Mira", "h.png"))
+    assert ImageUtils.remove_thumbnail(root, "Mira/h.png") == 0
+    os.rename(os.path.join(root, "Mira"), os.path.join(root, "Mira-old"))
+    render = f"h{WATERMARK_CACHE_SUFFIX}-89abcdef.png"
+    _touch(os.path.join(root, "Noor", "h.png"))
+    _touch(os.path.join(root, "Noor", render))
+    os.rename(os.path.join(root, "Noor"), os.path.join(root, "Mira"))
+
+    assert ImageUtils.remove_thumbnail(root, "Mira/h.png") == 1
+    assert not os.path.exists(os.path.join(root, "Mira", render))
+
+
 def test_remove_thumbnail_leaves_files_beside_a_reference_picture(tmp_path):
     """Nothing is cached beside a reference picture, so a file there is the owner's."""
     picture = _touch(str(tmp_path / "refs" / "f.png"))

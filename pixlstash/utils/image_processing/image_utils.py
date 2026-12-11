@@ -126,7 +126,7 @@ RENDER_CACHE_SUFFIXES = (
 # per process, not once per picture: new pictures all go in the library's
 # root, so a delete or move of many would list that whole folder for each.
 _watermark_digests: set[str] = set()
-_searched_folders: set[str] = set()
+_searched_folders: set[tuple[str, int, int]] = set()
 _watermark_digests_lock = threading.Lock()
 
 
@@ -142,9 +142,13 @@ def _watermark_digests_in(folder: str) -> list[str]:
     """Every digest a watermarked render in *folder* may carry."""
     with _watermark_digests_lock:
         # A folder that is gone holds no renders.
-        if folder not in _searched_folders and os.path.isdir(folder):
+        if os.path.isdir(folder):
             try:
-                names = os.listdir(folder)
+                # Known by its identity as well as its path, so a folder
+                # renamed into the place of one already listed is listed too.
+                info = os.stat(folder)
+                searched = (folder, info.st_dev, info.st_ino)
+                names = () if searched in _searched_folders else os.listdir(folder)
             except OSError as exc:
                 logger.warning(
                     "Could not look for cached renders in %s: %s", folder, exc
@@ -154,7 +158,7 @@ def _watermark_digests_in(folder: str) -> list[str]:
                     match = WATERMARK_RENDER_STEM.search(os.path.splitext(name)[0])
                     if match:
                         _watermark_digests.add(match.group(1))
-                _searched_folders.add(folder)
+                _searched_folders.add(searched)
         return sorted(_watermark_digests)
 
 
