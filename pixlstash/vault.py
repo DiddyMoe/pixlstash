@@ -94,10 +94,14 @@ from pixlstash.services.model_shelf_service import (
 )
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
-from pixlstash.hub.registry import VAULT_FILENAME
+from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.library_roots import library_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
-from pixlstash.utils.reference_folder_validator import validate_reference_root
+from pixlstash.utils.reference_folder_validator import (
+    reference_link_refusal,
+    validate_reference_root,
+)
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
@@ -472,6 +476,8 @@ class Vault:
             reference_folder_mount_points=self.reference_folder_mount_points,
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
+            # The reference scan refuses a link into any of these.
+            data_folders=self.data_folders,
         )
         from pixlstash.tasks import (
             TaskType,
@@ -1007,6 +1013,32 @@ class Vault:
         """
         return (self.image_root, *self.reference_folder_roots())
 
+    def data_folders(self) -> list[str]:
+        """Every registered library's folder, this one's first.
+
+        A vault opened without a hub (the CLI, most tests) knows only its own.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        if self._hub is None:
+            return [self.image_root]
+        return library_folders(LibraryRegistry(self._hub), self)
+
+    def picture_link_refusal(self, path: str) -> Optional[str]:
+        """Why the picture at *path* may not be read, or ``None``.
+
+        A reference picture is refused when it is a link into a library's folder
+        or a system folder (:func:`reference_link_refusal`). A picture under
+        ``image_root`` is the library's own file and is not checked.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        if lexically_within(path, (self.image_root,)):
+            return None
+        return reference_link_refusal(path, self.data_folders())
+
     def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
@@ -1014,11 +1046,11 @@ class Vault:
         a derivative from it. A relative path is joined to ``image_root``; the
         result, with ``..`` collapsed, must lie under
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
-        Symlinks in the path are not followed: one the owner made inside a root
-        is served, by design (§13, "Stored path containment"). Anything else
-        answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        A link in a reference folder is served unless it leads into a library's
+        folder or a system folder (:meth:`picture_link_refusal`; §13, "Stored
+        path containment"). Anything else answers ``None``, which every caller
+        already reads as a missing source. So does a list that cannot be read:
+        for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1035,6 +1067,7 @@ class Vault:
         resolved = os.path.normpath(joined)
         try:
             roots = self.library_picture_roots()
+            refusal = self.picture_link_refusal(resolved)
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
@@ -1042,11 +1075,12 @@ class Vault:
                 exc,
             )
             return None
-        if lexically_within(resolved, roots):
+        if lexically_within(resolved, roots) and refusal is None:
             return resolved
         logger.error(
-            "Refusing picture %s: it resolves outside the library and its reference folders",
+            "Refusing picture %s: %s",
             stored_path,
+            refusal or "it resolves outside the library and its reference folders",
         )
         return None
 

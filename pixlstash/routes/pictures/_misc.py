@@ -200,11 +200,7 @@ def _embedded_loras(server, pic_id: int) -> list[dict] | None:
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
-    path = (
-        ImageUtils.resolve_picture_path(server.vault.image_root, pics[0].file_path)
-        if pics
-        else None
-    )
+    path = server.vault.library_picture_path(pics[0].file_path) if pics else None
     if not path:
         return None
     try:

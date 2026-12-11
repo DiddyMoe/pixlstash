@@ -2594,17 +2594,28 @@ never on the read path:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, not where a link points.** The
+- **Containment judges the stored path, and a reference picture's link by
+  where it points.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link. The serve
+  made, inside or outside the library, is served through the link, with one
+  exception: a reference picture (a stored path outside `image_root`) whose link
+  leads into a library's folder (`library_roots.library_folders`, every
+  registered library) or under the reference-folder blocklist
+  (`validate_reference_folder_path`) is refused with the same 404
+  (`Vault.picture_link_refusal`, through
+  `reference_folder_validator.reference_link_refusal`). Anyone who can write to
+  a reference folder could otherwise expose such a file, to a share link scoped
+  to that picture among others. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  and root scans index such links as they did before this change. What keeps the
+  scan opens each new file through `open_reference_picture`, which refuses the
+  same links and reads the target it checked, so such a link is never indexed
+  or thumbnailed; the root scan indexes links as they are. What keeps the
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and

@@ -45,6 +45,7 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
@@ -1280,6 +1281,103 @@ def test_an_owner_symlink_in_a_reference_folder_is_served_through_the_link(
 
     assert served.status_code == 200
     assert served.content == target.read_bytes()
+
+
+def test_a_reference_link_into_the_library_or_a_system_folder_is_not_served(
+    server, tmp_path
+):
+    """A link in a reference folder that leads into the library's folder or a
+    system folder is refused to a share token scoped to that picture, and by
+    every derived reader (`library_picture_path`). Positive controls: an
+    ordinary file and a link to an ordinary location are still served."""
+    secret = Path(server.vault.image_root) / "link-target" / "private.png"
+    secret.parent.mkdir()
+    Image.new("RGB", (8, 8), (90, 10, 200)).save(secret, format="PNG")
+    secret_bytes = secret.read_bytes()
+    elsewhere = tmp_path / "elsewhere" / "target.png"
+    _write_distinct_png(elsewhere)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write_png(str(folder / "ok.png"))
+    os.symlink(elsewhere, folder / "link.png")
+    os.symlink(secret, folder / "into-data.png")
+    os.symlink("/etc/hosts", folder / "into-system.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    names = ("ok.png", "link.png", "into-data.png", "into-system.png")
+    ids = {name: _add_picture(server, str(folder / name), rf_id) for name in names}
+
+    owner = _log_in(server)
+    try:
+        served = {}
+        for name, pic_id in ids.items():
+            token = mint_read_token(
+                owner,
+                name,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=False,
+                strip_metadata=False,
+            )
+            client = bearer_client(server, token)
+            served[name] = client.get(f"/pictures/{pic_id}.png")
+            client.close()
+        readable = {
+            name: server.vault.library_picture_path(str(folder / name))
+            for name in names
+        }
+    finally:
+        owner.close()
+        shutil.rmtree(secret.parent)
+
+    for name in ("into-data.png", "into-system.png"):
+        assert served[name].status_code == 404, name
+        assert readable[name] is None, name
+    assert secret_bytes not in served["into-data.png"].content
+    assert served["ok.png"].status_code == 200
+    assert served["ok.png"].content == (folder / "ok.png").read_bytes()
+    assert served["link.png"].status_code == 200
+    assert served["link.png"].content == elsewhere.read_bytes()
+    assert readable["ok.png"] and readable["link.png"]
+
+
+def test_the_reference_scan_does_not_index_a_link_into_a_library_folder(
+    server, tmp_path
+):
+    """The scan refuses a reference folder's link into any registered
+    library's folder, so no row or thumbnail is made from the file it leads to.
+    Positive controls: an ordinary file and a link to an ordinary location are
+    indexed."""
+    other = server.library_registry.create(str(tmp_path / "other"), "Other")
+    secret = Path(other.path) / "private.png"
+    Image.new("RGB", (8, 8), (90, 10, 200)).save(secret, format="PNG")
+    elsewhere = tmp_path / "elsewhere" / "target.png"
+    _write_distinct_png(elsewhere)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write_png(str(folder / "ok.png"))
+    os.symlink(elsewhere, folder / "link.png")
+    os.symlink(secret, folder / "into-data.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    try:
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=rf_id,
+            folder_path=str(folder),
+            resolved_path=str(folder),
+            data_folders=server.vault.data_folders,
+        )._run_task()
+    finally:
+        server.library_registry.forget(other.id)
+
+    indexed = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Picture.file_path).where(Picture.reference_folder_id == rf_id)
+        ).all()
+    )
+    assert sorted(os.path.basename(path) for path in indexed) == [
+        "link.png",
+        "ok.png",
+    ]
 
 
 def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_path):
