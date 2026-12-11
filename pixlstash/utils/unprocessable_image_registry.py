@@ -78,7 +78,8 @@ class UnprocessableImageRegistry:
     the signature and lifts suppression, so the picture flows back into the normal
     finder queue and is retried.
 
-    All state is in memory and bounded to *max_entries*. Both the marking side
+    All state is in memory. Undecodable marks are bounded to *max_entries*,
+    unreachable holds by the number of pictures. Both the marking side
     (background task threads, on a decode failure) and the suppression side
     (finder threads, on every planning sweep) touch this map, so every method is
     guarded by a single lock. ``os.stat`` is performed under the lock: it is a
@@ -88,7 +89,8 @@ class UnprocessableImageRegistry:
 
     # Corrupt images are pathological; this cap only bounds a runaway (e.g. a
     # whole reference tree of unreadable files) while staying far above any
-    # realistic count.
+    # realistic count. Only `mark_unprocessable` checks it: a picture on an
+    # unplugged drive that is skipped but not held is picked again every sweep.
     MAX_ENTRIES = 100_000
 
     # How long an `active_suppressed_ids()` answer is reused before every entry
@@ -283,16 +285,6 @@ class UnprocessableImageRegistry:
         with self._lock:
             existing = self._entries.get(pid)
             if existing is not None and existing[1] is _UNREACHABLE:
-                return True
-            if existing is None and len(self._entries) >= self._max_entries:
-                logger.warning(
-                    "UnprocessableImageRegistry: cap (%d) reached; NOT holding "
-                    "picture id=%s path=%s as unreachable - it will keep being "
-                    "retried until an existing entry is released.",
-                    self._max_entries,
-                    pid,
-                    file_path,
-                )
                 return True
             # No signature: an unreachable file cannot be stat'd, and the
             # sentinel is what `_entry_is_live` reads to pick its predicate.

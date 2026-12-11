@@ -428,6 +428,17 @@ def test_a_picture_marked_undecodable_is_held_once_its_drive_is_unplugged(tmp_pa
     assert registry.is_suppressed(1)
 
 
+def test_a_full_registry_still_holds_a_picture_on_an_unplugged_drive(tmp_path):
+    """The cap bounds undecodable marks. A picture skipped but not held would
+    be picked again on every sweep."""
+    registry = UnprocessableImageRegistry(max_entries=1)
+    corrupt = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+    assert registry.mark_unprocessable(1, corrupt, reason="test fixture")
+
+    assert registry.hold_if_unreachable(2, str(tmp_path / "drive" / "a.jpg"))
+    assert registry.active_suppressed_ids() == {1, 2}
+
+
 @pytest.fixture(scope="module")
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
@@ -1124,8 +1135,8 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
                 picture_id, str(tmp_path / "unmounted" / f"{picture_id}.jpg")
             )
         suppressed = registry.active_suppressed_ids()
-        # The cap warning is silenced above, so a cap that refused marks would
-        # pass unseen with a held set under the limit.
+        # Warnings are silenced above, so a hold that was refused would pass
+        # unseen with a held set under the limit.
         assert len(suppressed) == 1000
 
         def _lower_limit(dbapi_conn, _record):
