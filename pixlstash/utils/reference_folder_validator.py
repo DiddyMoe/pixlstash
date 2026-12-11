@@ -3,6 +3,7 @@
 import ipaddress
 import ntpath
 import os
+import re
 import socket
 import sys
 from typing import TYPE_CHECKING
@@ -75,10 +76,12 @@ _RESOLVED_ALIASES: frozenset[str] = frozenset(
     ]
 )
 
-# udisks2 mounts removable drives under `/run/media/<user>` on Fedora, Arch and
-# openSUSE. Debian and Ubuntu mount them under `/media/<user>`, which no entry
-# blocks. The rest of `/run` is runtime state and stays blocked.
-_REMOVABLE_MEDIA = "/run/media"
+# The user mounts under `/run`: udisks2's removable drives in
+# `/run/media/<user>` on Fedora, Arch and openSUSE (Debian and Ubuntu use
+# `/media/<user>`, which no entry blocks), and GVFS network shares and Flatpak's
+# document portal in `/run/user/<uid>/gvfs` and `/run/user/<uid>/doc`. The rest
+# of `/run` is runtime state and stays blocked.
+_USER_MOUNTS_UNDER_RUN = re.compile(r"/run/(media|user/\d+/(gvfs|doc))(/|\Z)")
 
 _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
     [
@@ -127,7 +130,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # pending-mount callers working.
     norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
 
-    for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
+    if _USER_MOUNTS_UNDER_RUN.match(norm):
+        return None
+    for allowed in _RESOLVED_ALIASES:
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
         if norm == allowed_norm or norm.startswith(allowed_norm + os.sep):
             return None

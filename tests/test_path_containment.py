@@ -251,6 +251,20 @@ def test_blocklist_allows_a_removable_drive_under_run_media():
     assert validate_reference_folder_path("/run/mediax") is not None
 
 
+def test_blocklist_allows_gvfs_shares_and_the_document_portal_under_run_user():
+    """GVFS mounts network shares in `/run/user/<uid>/gvfs` and Flatpak's
+    document portal serves files from `/run/user/<uid>/doc`, so a folder on
+    either is accepted. The rest of `/run/user/<uid>` holds sockets and runtime
+    state, such as GVFS's own `gvfsd`, and still refuses.
+    """
+    share = "/run/user/1000/gvfs/smb-share:server=nas,share=photos"
+    assert validate_reference_folder_path(share) is None
+    assert validate_reference_folder_path("/run/user/1000/doc/1a2b3c4d") is None
+
+    assert validate_reference_folder_path("/run/user/1000/gvfsd") is not None
+    assert validate_reference_folder_path("/run/user/1000/systemd") is not None
+
+
 def test_macos_private_prefix_blocks_system_paths_but_not_the_temp_aliases(
     monkeypatch,
 ):
