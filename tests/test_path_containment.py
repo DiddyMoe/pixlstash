@@ -1100,6 +1100,42 @@ def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
     assert sorted(os.listdir(folder)) == ["turned.png"]
 
 
+def test_a_cached_render_being_sent_keeps_its_bytes_while_it_is_rendered_again(
+    server,
+):
+    """A response streams the cached file it found, so a later request that
+    renders the picture again must not write into that file: the reader would
+    get the new render cut short or spliced onto the old one."""
+    rel = os.path.join("render-cache", "resent", "turned.png")
+    path = os.path.join(server.vault.image_root, rel)
+    _write_png(path)
+    pic_id = _add_picture(server, rel)
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    cached = os.path.splitext(path)[0] + ORIENTED_CACHE_SUFFIX + ".png"
+    owner = _log_in(server)
+    try:
+        first = owner.get(f"/pictures/{pic_id}.png")
+        assert first.status_code == 200, first.text
+        with open(cached, "rb") as sending:
+            Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG")
+            future = time.time() + 60
+            os.utime(path, (future, future))
+            second = owner.get(f"/pictures/{pic_id}.png")
+            assert sending.read() == first.content
+    finally:
+        owner.close()
+
+    assert second.status_code == 200, second.text
+    assert second.content != first.content
+
+
 # ---------------------------------------------------------------------------
 # A stored root row is checked before anything trusts it (restored archives)
 # ---------------------------------------------------------------------------
