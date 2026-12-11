@@ -81,6 +81,8 @@ def _seed(db, count):
 class _CancelledMidBatchWorkflow:
     """Captions the first picture, then takes the cancel the runner would send."""
 
+    tagger_settings = {"active_description_plugin": "florence2"}
+
     def __init__(self):
         self.task = None
         self.stop_event = None
@@ -181,6 +183,8 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
     (failed,) = _seed(db, 1)
 
     class _FailingWorkflow:
+        tagger_settings = {"active_description_plugin": "florence2"}
+
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             # Florence answers None for each file it cannot open.
             return {pic.id: None for pic in pictures} if per_picture else {}
@@ -496,9 +500,9 @@ def test_a_failed_batch_holds_back_only_the_captioner_that_ran_it():
     )
 
 
-def test_a_batch_counts_for_the_captioner_it_was_handed_out_to(monkeypatch):
+def test_a_batch_does_not_count_for_the_captioner_active_when_it_ends(monkeypatch):
     """The active captioner can change while a batch runs; the batch's result
-    counts for the captioner it was handed out to."""
+    counts for the captioner it ran with."""
     clock = [1000.0]
     monkeypatch.setattr(
         missing_description_finder,
@@ -528,6 +532,36 @@ def test_a_batch_counts_for_the_captioner_it_was_handed_out_to(monkeypatch):
 
     assert finder.find_task() is None, (
         "a batch Florence-2 ran was counted for the captioner active when it ended"
+    )
+
+
+def test_a_batch_counts_for_the_captioner_it_runs_with():
+    """The workflow runs the captioner active when the batch starts, which can
+    differ from the one active when the batch was handed out."""
+    db = _StubDB()
+    _seed(db, 1)
+    settings = {"active_description_plugin": "florence2"}
+
+    def not_loaded(pictures, engine_override=None, stop_event=None):
+        raise RuntimeError("fake: JoyCaption did not load")
+
+    engine = types.SimpleNamespace(
+        tagger_settings=settings,
+        description_batch_size=lambda: 8,
+        description_workflow=types.SimpleNamespace(
+            tagger_settings=settings, generate_batch=not_loaded
+        ),
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    task = finder.find_task()
+    settings["active_description_plugin"] = "joycaption"
+    with pytest.raises(RuntimeError) as failed:
+        task._run_task()
+    finder.on_task_complete(task, failed.value)
+
+    assert finder.find_task() is None, (
+        "a batch JoyCaption ran was counted for the captioner active when it "
+        "was handed out"
     )
 
 
@@ -585,6 +619,8 @@ def test_a_description_a_person_writes_while_the_batch_runs_is_kept(
     ]
 
     class _EditedMidBatchWorkflow:
+        tagger_settings = {"active_description_plugin": "florence2"}
+
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             def write(session):
                 pic = session.get(Picture, edited)

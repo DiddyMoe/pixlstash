@@ -48,8 +48,6 @@ class MissingDescriptionFinder(BaseTaskFinder):
         # waits (for ever once it reaches MAX_FAILED_TRIES).
         self._failed_tries: dict[str | None, int] = {}
         self._waits_until: dict[str | None, float] = {}
-        # The captioner each handed-out task is for, by task id.
-        self._captioner_of: dict[str, str | None] = {}
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -121,20 +119,17 @@ class MissingDescriptionFinder(BaseTaskFinder):
                 self._claimed_picture_ids.difference_update(p.id for p in selected)
                 return None
 
-        task = DescriptionTask(
+        return DescriptionTask(
             database=self._db,
             workflow=engine.description_workflow,
             pictures=selected,
             engine_override=first_engine,
             interactive=bool(requested),
+            captioner=captioner,
         )
-        # The active captioner can change before the task ends, so the task
-        # counts for the captioner it is handed out to.
-        self._captioner_of[task.id] = captioner
-        return task
 
     def on_task_complete(self, task, error) -> None:
-        captioner = self._captioner_of.pop(task.id, None)
+        captioner = task.captioner
         if error is None:
             self._failed_tries.pop(captioner, None)
         # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
