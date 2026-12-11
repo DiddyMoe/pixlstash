@@ -397,6 +397,43 @@ def test_changed_files_a_scan_did_not_read_go_to_the_next_scan(
     retried._run_task()
 
 
+def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
+    server, monkeypatch, tmp_path
+):
+    """A reported file the scan fails to read (held open by another program,
+    say) goes back to the finder, so the folder's next scan stores its hash."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    edited = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    _make_image(edited, (200, 40, 90), size=64)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {edited})
+    task = finder.find_task()
+
+    def unreadable(path):
+        raise PermissionError(13, "in use by another process", path)
+
+    with monkeypatch.context() as m:
+        m.setattr(ImageUtils, "calculate_hash_from_file_path", unreadable)
+        task._run_task()
+    finder.on_task_complete(task, None)
+
+    # A later event makes the folder due again; it reports no file itself.
+    server.vault._on_reference_folder_fs_changed(folder_id, ())
+    retried = finder.find_task()
+    assert retried.params["folder_id"] == folder_id
+    retried._run_task()
+
+    [after] = _pictures(server, folder_dir)
+    assert after.pixel_sha == ImageUtils.calculate_hash_from_file_path(edited), (
+        "the file that could not be read was never hashed again"
+    )
+
+
 def test_a_file_saved_over_a_binned_picture_is_kept_by_delete_forever(server, tmp_path):
     """Delete forever removes a reference-folder file only while it matches
     the hash its row stores, so a binned picture keeps the hash it was binned

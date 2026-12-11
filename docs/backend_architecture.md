@@ -6661,7 +6661,8 @@ and updates `file_path` on the existing row instead.
   new `pixel_sha` and `size_bytes` before matching. Only reported files are
   read, so an edit made while the server was off is not seen. A scan that stops
   before reading them (skipped at its start, folder unreachable, failed or never
-  run) hands them back through `on_task_complete` for the folder's next scan.
+  run) hands them back through `on_task_complete` for the folder's next scan,
+  and so does a scan for each file it could not read.
   A row in the scrapheap is left alone, checked at the write: Delete forever
   removes a reference-folder file only while it matches the row's `pixel_sha`,
   so a file saved over a binned one is kept.

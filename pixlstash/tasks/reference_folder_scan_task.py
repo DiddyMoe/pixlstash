@@ -202,8 +202,9 @@ class ReferenceFolderScanTask(BaseTask):
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
         # Files the watcher saw change since the folder's last scan; see
-        # _rehash_changed_files(). Emptied once read: the finder keeps what a
-        # scan that stopped earlier hands back for the folder's next scan.
+        # _rehash_changed_files(). Left holding only the files it could not
+        # read: the finder keeps what a scan hands back for the folder's next
+        # scan.
         self.changed_paths = changed_paths
 
     def _run_task(self):
@@ -486,8 +487,7 @@ class ReferenceFolderScanTask(BaseTask):
                 if not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
-        self._rehash_changed_files(existing_by_path, disk_paths)
-        self.changed_paths = frozenset()
+        self.changed_paths = self._rehash_changed_files(existing_by_path, disk_paths)
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -1272,9 +1272,10 @@ class ReferenceFolderScanTask(BaseTask):
 
     def _rehash_changed_files(
         self, existing_by_path: dict[str, Picture], disk_paths: set[str]
-    ) -> None:
+    ) -> frozenset[str]:
         """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
-        files the watcher reported as changed.
+        files the watcher reported as changed, and return the ones that could
+        not be read, for the folder's next scan.
 
         A rename is paired with its row by those two columns
         (:meth:`_match_moved_paths`), so a file saved over after it was indexed
@@ -1288,6 +1289,7 @@ class ReferenceFolderScanTask(BaseTask):
         matches that hash, so a file saved over a binned one is kept.
         """
         found: list[tuple[Picture, str, int]] = []
+        unread: set[str] = set()
         for path in sorted(self.changed_paths & disk_paths):
             picture = existing_by_path.get(path)
             if picture is None:
@@ -1302,11 +1304,12 @@ class ReferenceFolderScanTask(BaseTask):
                     path,
                     exc,
                 )
+                unread.add(path)
                 continue
             if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
                 found.append((picture, pixel_sha, size_bytes))
         if not found:
-            return
+            return frozenset(unread)
 
         def store(session: Session, rows: list[tuple[int, str, str, int]]) -> set[int]:
             stored: set[int] = set()
@@ -1338,6 +1341,7 @@ class ReferenceFolderScanTask(BaseTask):
                 self._folder_path,
                 len(stored),
             )
+        return frozenset(unread)
 
     def _match_moved_paths(
         self,

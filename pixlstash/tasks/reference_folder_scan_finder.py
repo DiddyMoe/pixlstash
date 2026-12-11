@@ -104,7 +104,8 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
 
     def on_task_complete(self, task, error) -> None:
         """Keep the changed files a scan did not read (it was skipped, found
-        the folder unreachable, failed or never ran) for the folder's next scan."""
+        the folder unreachable, failed, never ran or could not read the file)
+        for the folder's next scan."""
         if task.changed_paths:
             self.note_changed_files(task.params["folder_id"], task.changed_paths)
         super().on_task_complete(task, error)
