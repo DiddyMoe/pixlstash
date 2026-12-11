@@ -908,6 +908,75 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         gc.collect()
 
 
+def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypatch):
+    """The search tests its candidates twice, and binds none of them inline.
+
+    SQLite builds differ in how many variables one statement may bind (32766
+    on most, 999 on old ones); this test pins the limit to 999, so a set of
+    600 bound twice would raise "too many SQL variables".
+    """
+    import sqlite3
+
+    from sqlalchemy import event as sa_event
+    from sqlalchemy import insert as sa_insert
+
+    from pixlstash.db_models import PictureSetMember
+
+    temp_dir, client, server = _setup()
+    try:
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        lighthouse = _upload_picture(client, "Bad1.png")
+        # No sweep may pick up the seeded rows, whose files do not exist.
+        quiesce_background_work(server)
+        for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+            resp = client.post(f"/pictures/{lighthouse}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        others = range(lighthouse + 1, lighthouse + 601)
+
+        def seed(session):
+            session.execute(
+                sa_insert(Picture),
+                [
+                    {"id": i, "deleted": False, "file_path": f"/x/{i}.png"}
+                    for i in others
+                ],
+            )
+            session.execute(
+                sa_insert(PictureSetMember),
+                [{"set_id": set_id, "picture_id": i} for i in [lighthouse, *others]],
+            )
+            session.commit()
+
+        server.vault.db.run_task(seed)
+
+        engine = server.vault.db._engine
+
+        def _set_limit(dbapi_conn, _record):
+            dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+        sa_event.listen(engine, "connect", _set_limit)
+        engine.dispose()
+        try:
+            resp = client.get(
+                "/pictures/search", params={"query": "lighthouse", "set_id": set_id}
+            )
+        finally:
+            sa_event.remove(engine, "connect", _set_limit)
+            engine.dispose()
+        assert resp.status_code == 200, resp.text
+        assert [row["id"] for row in resp.json()] == [lighthouse]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
     temp_dir, client, server = _setup()
     try:
