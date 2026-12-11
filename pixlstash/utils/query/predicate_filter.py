@@ -390,13 +390,6 @@ GROUP_TERM_PREFIX = "__group:"
 GROUP_TERM_NONE = "__group:none"
 
 
-def _within_sqlite_int(value: int) -> int:
-    """``value`` held to SQLite's 64-bit INTEGER range, so binding it cannot
-    overflow the driver. No stored score lies outside it, so a score bound past
-    the range filters like the nearest one inside."""
-    return max(-_SQLITE_MAX_INT - 1, min(value, _SQLITE_MAX_INT))
-
-
 def _group_term_id(term: str) -> Optional[int]:
     """The group id a ``__group:<digits>`` term names, else ``None``."""
     if not term.startswith(GROUP_TERM_PREFIX):
@@ -714,9 +707,9 @@ class PredicateFilter(BaseModel):
 
         score_range: list[ColumnElement] = []
         if self.min_score is not None:
-            score_range.append(Picture.score >= _within_sqlite_int(self.min_score))
+            score_range.append(Picture.score >= self.min_score)
         if self.max_score is not None:
-            score_range.append(Picture.score <= _within_sqlite_int(self.max_score))
+            score_range.append(Picture.score <= self.max_score)
         if self.unscored:
             # With a range, unscored is added to it ("3-4 plus the unrated"),
             # alone it is the unrated only.
@@ -949,7 +942,7 @@ class PredicateFilter(BaseModel):
             if raw is None:
                 return None
             try:
-                return int(raw)
+                value = int(raw)
             except (TypeError, ValueError) as exc:
                 # A malformed numeric query param is a client error, not a
                 # server fault. Raise 422 with a clear message instead of
@@ -958,6 +951,12 @@ class PredicateFilter(BaseModel):
                     status_code=422,
                     detail=f"Invalid {name}: must be an integer",
                 ) from exc
+            if abs(value) > _SQLITE_MAX_INT:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid {name}: must be a 64-bit integer",
+                )
+            return value
 
         colour_filter = qp.getlist("colour") or None
         for entry in colour_filter or []:
