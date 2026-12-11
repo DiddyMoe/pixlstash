@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { after, describe, it } from 'node:test';
-import { pollHealth } from '../src/backend/ServerProcess';
+import { pollHealth, StartupTimeoutError } from '../src/backend/ServerProcess';
 
 /**
  * The window's session cookie and preload bridge go to whatever passes
@@ -30,14 +30,28 @@ describe('pollHealth trusts only the backend it started', () => {
   it('resolves when /version echoes this launch nonce', async () => {
     const { url, server } = await serve({ version: '1', desktop_nonce: 'test-nonce' });
     servers.push(server);
-    await pollHealth(url, 2_000, 'test-nonce');
+    await pollHealth(url, 2_000, 'test-nonce', 'server.log');
   });
 
   it('refuses a 200 without the nonce, or with the wrong one', async () => {
     for (const body of [{ version: '1' }, { version: '1', desktop_nonce: 'other' }, 'not json']) {
       const { url, server } = await serve(body);
       servers.push(server);
-      await assert.rejects(pollHealth(url, 600, 'test-nonce'), /did not become healthy/);
+      await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log'), /still starting/);
     }
+  });
+
+  it('says at the deadline that the server was still starting, and where its log is', async () => {
+    // A slow start (a long library upgrade) must not read as a broken GPU
+    // overlay: the overlay fallback keys on this type, and the splash shows the
+    // message.
+    const { url, server } = await serve({ version: '1' });
+    servers.push(server);
+    await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log'), (e: Error) => {
+      assert.ok(e instanceof StartupTimeoutError, `a plain ${e.name} for a timeout`);
+      assert.match(e.message, /was still starting after 0\.6 seconds/);
+      assert.match(e.message, /Full log: server\.log$/);
+      return true;
+    });
   });
 });

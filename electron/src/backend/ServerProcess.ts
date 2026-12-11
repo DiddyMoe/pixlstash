@@ -175,6 +175,27 @@ async function stableLoopbackPort(): Promise<number> {
 }
 
 /**
+ * The backend was still running but had not answered /version when the start
+ * window closed; the caller stops it. A slow start, such as a long library
+ * upgrade, and not a broken GPU overlay.
+ */
+export class StartupTimeoutError extends Error {
+  constructor(timeoutMs: number, logPath: string) {
+    super(
+      `PixlStash was still starting after ${timeoutMs / 1000} seconds, so it was stopped. ` +
+        'The first start after an update can take longer while the library is upgraded. ' +
+        'Quit and open PixlStash again to try once more; the log shows the step it was on.' +
+        `\n\nFull log: ${logPath}`,
+    );
+    this.name = 'StartupTimeoutError';
+  }
+}
+
+export function isStartupTimeout(error: unknown): error is StartupTimeoutError {
+  return error instanceof StartupTimeoutError;
+}
+
+/**
  * Wait until the backend WE started answers /version.
  *
  * A 200 alone is not enough: the port is predictable and released between the
@@ -182,8 +203,16 @@ async function stableLoopbackPort(): Promise<number> {
  * first. Whatever passes this check receives the session cookie and the
  * window with its preload bridge, so it must echo the per-launch nonce that
  * only our child was given in its environment.
+ *
+ * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
+ * has passed.
  */
-export function pollHealth(url: string, timeoutMs: number, nonce: string): Promise<void> {
+export function pollHealth(
+  url: string,
+  timeoutMs: number,
+  nonce: string,
+  logPath: string,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
@@ -220,7 +249,7 @@ export function pollHealth(url: string, timeoutMs: number, nonce: string): Promi
     };
     const retry = () => {
       if (Date.now() > deadline) {
-        reject(new Error(`Server did not become healthy within ${timeoutMs}ms`));
+        reject(new StartupTimeoutError(timeoutMs, logPath));
         return;
       }
       setTimeout(attempt, 500);
@@ -567,7 +596,10 @@ export class ServerProcess {
       // window. /version is auth-excluded so it answers as soon as uvicorn
       // binds. Race it against an early exit so a crashing backend reports at
       // once rather than after the full timeout.
-      await Promise.race([pollHealth(`${url}/version`, 120_000, healthNonce), startupCrash]);
+      await Promise.race([
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath()),
+        startupCrash,
+      ]);
     } catch (e) {
       failStartup = null; // the kill below must not re-reject settled startup
       void this.stop(); // best-effort cleanup; don't delay surfacing the error
