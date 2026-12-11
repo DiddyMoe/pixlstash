@@ -200,4 +200,19 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(answers);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+
+  it("asks a search view's export for no more matches than the grid shows", async () => {
+    await mountGrid();
+    wrapper.vm.$.setupState.searchStore.searchQuery = "lighthouse";
+    exportStatus.mockResolvedValue(kind.completed(1));
+
+    await kind.start(wrapper.vm);
+
+    const [started] = [...apiGet.mock.calls, ...apiPost.mock.calls]
+      .map(([url]) => String(url))
+      .filter((url) => /^\/pictures\/export(\/folder)?\?/.test(url));
+    const params = new URLSearchParams(started.split("?")[1]);
+    expect(params.get("query")).toBe("lighthouse");
+    expect(params.get("limit")).toBe("10000");
+  });
 });
