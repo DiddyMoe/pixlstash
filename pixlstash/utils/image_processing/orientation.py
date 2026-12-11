@@ -225,10 +225,11 @@ def read_orientation(file_path: str) -> int:
 EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
 
 #: What Pillow's ``Exif.tobytes()`` raises for a block that parses but holds a
-#: value its tag's type cannot write, such as text in a ``SHORT`` tag.
-#: ``ImageOps.exif_transpose`` writes the turned block back, so it raises them
-#: too.
-EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError)
+#: value its tag's type cannot write, such as text in a ``SHORT`` tag, or an
+#: Exif or GPS IFD pointer a seek cannot follow (``OverflowError`` past the
+#: largest offset, ``ValueError`` below zero). ``ImageOps.exif_transpose``
+#: writes the turned block back, so it raises them too.
+EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError, OverflowError, ValueError)
 
 
 def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
