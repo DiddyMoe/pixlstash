@@ -57,6 +57,7 @@ from pixlstash.utils.query.predicate_filter import (
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
     numeric_id,
@@ -810,8 +811,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []
@@ -839,10 +840,21 @@ def select_pictures_for_listing(
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
+    # The routes' typed int accepts text such as "1.0", which int() refuses.
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    try:
+        min_score = int(min_score_raw) if min_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be an integer"
+        ) from exc
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    try:
+        max_score = int(max_score_raw) if max_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be an integer"
+        ) from exc
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.
