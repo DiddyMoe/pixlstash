@@ -121,16 +121,22 @@ def _make_folder(server, folder_dir, layout=None):
     return server.vault.db.run_task(_insert)
 
 
-def _make_image(path, color, size=8):
+def _make_image(path, color, size=8, *, settled=True):
     """A flat image at ``path``. ``size`` is the square edge in pixels.
 
     A large flat BMP is how a sampled-hash collision is produced on purpose: the
     format is uncompressed, so the file is far past the 128 KiB sampling
     threshold and every sampled window is the same repeated pixel.
+
+    Backdated past the scan's settle window unless ``settled=False``: a fresh
+    file is left to whoever is writing it.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fmt = "BMP" if path.lower().endswith(".bmp") else "PNG"
     Image.new("RGB", (size, size), color=color).save(path, format=fmt)
+    if settled:
+        old = time.time() - 600
+        os.utime(path, (old, old))
     return path
 
 
@@ -289,6 +295,27 @@ class _WriteBetween:
             self.fired = True
             self._before()
         return self._db.run_task(func, *args, **kwargs)
+
+
+def test_a_new_file_is_indexed_once_it_has_settled(server, tmp_path):
+    """A file written moments ago may still be being copied in, and a row made
+    from it keeps a hash and size that match nothing once the copy completes,
+    so its next rename finds no pair and costs its tags. Wrong if a scan indexes
+    a file younger than the settle window, or if the first scan after that
+    window does not."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "arriving.png"), (10, 20, 30), settled=False
+    )
+
+    _run_scan(server, folder_id, folder_dir)
+    assert _pictures(server, folder_dir) == []
+
+    old = time.time() - 600
+    os.utime(path, (old, old))
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
 
 
 def test_moved_file_keeps_its_picture(server, tmp_path):
@@ -495,6 +522,9 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
 
     with named_pipe(os.path.join(folder_dir, "pipe.png")) as freed:
+        # Settled, so the scan reaches the pipe rather than holding it back.
+        old = time.time() - 600
+        os.utime(os.path.join(folder_dir, "pipe.png"), (old, old))
         _run_scan(server, folder_id, folder_dir)
 
     assert freed == [], "the scan opened the named pipe"
