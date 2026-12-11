@@ -3,6 +3,7 @@
 import os
 import pathlib
 import shutil
+import stat
 import sys
 from typing import Optional
 
@@ -20,6 +21,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.portable_identity import _fsync_file_and_parent
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -101,6 +103,18 @@ def _validate_sidecar_suffix(suffix: str) -> None:
         )
 
 
+def _copy_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``'s copy between drives, after which it deletes the source,
+    so the copy is flushed to disk first. ``copy2``, not ``copyfile``: on
+    Windows it also copies the file's alternate data streams. The flush opens
+    the copy for writing, so a read-only copy is made writable for it."""
+    shutil.copy2(source, destination)
+    mode = os.stat(destination).st_mode
+    os.chmod(destination, mode | stat.S_IWRITE)
+    _fsync_file_and_parent(destination)
+    os.chmod(destination, mode)
+
+
 def _rollback_relocation(
     rollback_moves: list[tuple[str, str]],
     destination_existed: bool,
@@ -123,7 +137,7 @@ def _rollback_relocation(
     for destination, source in reversed(rollback_moves):
         if os.path.exists(destination):
             try:
-                shutil.move(destination, source)
+                shutil.move(destination, source, copy_function=_copy_and_flush)
             except Exception as exc:
                 logger.warning(
                     "Failed to roll back relocation move %s: %s",
@@ -1157,7 +1171,7 @@ def create_router(server) -> APIRouter:
                         status_code=409,
                         detail=f"Destination already contains: {name}",
                     )
-                shutil.move(source, destination)
+                shutil.move(source, destination, copy_function=_copy_and_flush)
                 rollback_moves.append((destination, source))
                 moved_entry_count += 1
 
@@ -1363,7 +1377,9 @@ def create_router(server) -> APIRouter:
                     source_path, destination_dir, sidecar_suffixes
                 )
                 os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-                shutil.move(source_path, destination_path)
+                shutil.move(
+                    source_path, destination_path, copy_function=_copy_and_flush
+                )
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
@@ -1377,7 +1393,9 @@ def create_router(server) -> APIRouter:
                             os.path.dirname(destination_path),
                             [],
                         )
-                    shutil.move(sidecar, destination_sidecar)
+                    shutil.move(
+                        sidecar, destination_sidecar, copy_function=_copy_and_flush
+                    )
                     rollback_moves.append((destination_sidecar, sidecar))
                     moved_sidecars[key] = destination_sidecar
 
@@ -1458,7 +1476,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        shutil.move(destination, source, copy_function=_copy_and_flush)
                     except Exception as exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",
@@ -1470,7 +1488,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        shutil.move(destination, source, copy_function=_copy_and_flush)
                     except Exception as rollback_exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",

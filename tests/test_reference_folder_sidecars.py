@@ -9,6 +9,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import errno
 import logging
 import math
 import os
@@ -1565,6 +1566,7 @@ def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_
         tags_file=tags_path,
         description_file=desc_path,
     )
+    before = os.stat(img)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
@@ -1575,6 +1577,8 @@ def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_
 
     moved_img = os.path.join(dest_dir, "cat.png")
     assert os.path.isfile(moved_img)
+    # On one drive the move is a rename: the same file, not a copy.
+    assert os.path.samestat(os.stat(moved_img), before)
     assert os.path.isfile(os.path.join(dest_dir, "cat_tags.txt"))
     assert os.path.isfile(os.path.join(dest_dir, "cat_description.txt"))
     assert not os.path.exists(img)
@@ -1720,6 +1724,7 @@ def test_relocate_reference_folder_moves_contents_and_updates_rows(
     (old_root / "notes.md").write_text("keep me", encoding="utf-8")
     pic_id = _index_picture(server, folder_id, img, tags=["bird", "blue"])
     _set_picture_sidecars(server, pic_id, tags_file=str(tags_path))
+    before = os.stat(img)
 
     resp = client.post(
         f"/reference-folders/{folder_id}/relocate",
@@ -1734,6 +1739,8 @@ def test_relocate_reference_folder_moves_contents_and_updates_rows(
 
     assert not os.path.exists(img)
     assert (new_root / "sub" / "bird.png").is_file()
+    # On one drive the move is a rename: the same file, not a copy.
+    assert os.path.samestat(os.stat(new_root / "sub" / "bird.png"), before)
     assert (new_root / "sub" / "bird_tags.txt").is_file()
     assert (new_root / "notes.md").read_text(encoding="utf-8") == "keep me"
 
@@ -1806,6 +1813,132 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
     # The folder row is untouched (never committed to the new path).
     folder = server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
     assert folder.folder == str(old_root)
+
+
+def _moves_across_drives(monkeypatch, root, files, fail_flush_of=None):
+    """Make every rename under ``root`` fail as it does between two drives, so
+    ``shutil.move`` copies and then removes. Returns the events in order:
+    ``("flushed", path)`` for each flush of one of ``files``, matched while it
+    happens because a removed file's inode number can come back on a new file,
+    and ``("removed", path)`` for each file or folder removed by its path.
+    Flushing the file at ``fail_flush_of`` raises."""
+    events = []
+    rename, fsync, unlink, rmtree = os.rename, os.fsync, os.unlink, shutil.rmtree
+
+    def cross_drive_rename(src, dst, *args, **kwargs):
+        if os.fspath(src).startswith(str(root)):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src)
+        return rename(src, dst, *args, **kwargs)
+
+    def note_fsync(fd):
+        info = os.fstat(fd)
+        for path in files:
+            if os.path.exists(path) and os.path.samestat(info, os.stat(path)):
+                events.append(("flushed", path))
+                if path == fail_flush_of:
+                    raise OSError(errno.EIO, "the disk refused the flush")
+        fsync(fd)
+
+    def note_unlink(path, *, dir_fd=None):
+        if dir_fd is None:
+            events.append(("removed", os.fspath(path)))
+        unlink(path, dir_fd=dir_fd)
+
+    def note_rmtree(path, *args, **kwargs):
+        events.append(("removed", os.fspath(path)))
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", cross_drive_rename)
+    monkeypatch.setattr(os, "fsync", note_fsync)
+    monkeypatch.setattr(os, "unlink", note_unlink)
+    monkeypatch.setattr(shutil, "rmtree", note_rmtree)
+    return events
+
+
+def _flushed_before_removed(events, copy, removed):
+    return ("flushed", copy) in events[: events.index(("removed", removed))]
+
+
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_a_move_between_drives_removes_a_file_only_once_its_copy_is_on_disk(
+    server, tmp_path, monkeypatch, flush_fails
+):
+    """Between two drives a move copies each file and removes the source. A
+    copy still only in memory is lost to a power cut, and the source with it.
+    Wrong if a source is removed before its copy is flushed, if a failed flush
+    removes it, or if rolling back the files moved before it removes their
+    copies before the copies back are flushed. A read-only file still moves."""
+    client = _login_client(server)
+    source_dir = str(tmp_path / "source")
+    dest_dir = str(tmp_path / "dest")
+    source_folder_id = _make_folder(server, source_dir)
+    dest_folder_id = _make_folder(server, dest_dir)
+    first = _make_image(source_dir, "first.png")
+    tags = os.path.join(source_dir, "first_tags.txt")
+    _write(tags, "cat")
+    second = _make_image(source_dir, "second.png")
+    first_id = _index_picture(server, source_folder_id, first)
+    second_id = _index_picture(server, source_folder_id, second)
+    os.chmod(second, 0o444)
+    _set_picture_sidecars(server, first_id, tags_file=tags)
+    moves = {
+        first: os.path.join(dest_dir, "first.png"),
+        tags: os.path.join(dest_dir, "first_tags.txt"),
+        second: os.path.join(dest_dir, "second.png"),
+    }
+    events = _moves_across_drives(
+        monkeypatch,
+        tmp_path,
+        [*moves, *moves.values()],
+        fail_flush_of=moves[second] if flush_fails else None,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [first_id, second_id]},
+    )
+
+    if flush_fails:
+        assert resp.status_code == 500
+        assert os.path.isfile(second)
+        assert _flushed_before_removed(events, first, moves[first])
+        assert _flushed_before_removed(events, tags, moves[tags])
+    else:
+        assert resp.status_code == 200, resp.text
+        for source, destination in moves.items():
+            assert _flushed_before_removed(events, destination, source)
+
+
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_a_relocation_between_drives_removes_a_folder_only_once_its_copy_is_on_disk(
+    server, tmp_path, monkeypatch, flush_fails
+):
+    """Between two drives a relocation copies each subfolder and removes it.
+    Wrong if the subfolder is removed before the copies in it are flushed, or
+    if a failed flush removes it."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    (old_root / "sub").mkdir(parents=True)
+    folder_id = _make_folder(server, str(old_root))
+    img = _make_image(str(old_root / "sub"), "bird.png")
+    _index_picture(server, folder_id, img)
+    copy = str(new_root / "sub" / "bird.png")
+    events = _moves_across_drives(
+        monkeypatch, tmp_path, [img, copy], fail_flush_of=copy if flush_fails else None
+    )
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": str(new_root)},
+    )
+
+    if flush_fails:
+        assert resp.status_code == 500
+        assert os.path.isfile(img)
+    else:
+        assert _flushed_before_removed(events, copy, str(old_root / "sub"))
 
 
 def test_reference_folder_file_operations_reject_read_tokens(server, tmp_path):
