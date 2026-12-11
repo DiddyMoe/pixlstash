@@ -374,7 +374,8 @@ def test_a_failed_request_for_a_named_captioner_holds_up_only_that_request(
 def test_a_captioner_that_keeps_failing_is_not_tried_again(monkeypatch):
     """The wait after a failed task spaces out the tries of a captioner that
     cannot load, and the count of failures in a row bounds them. A task that
-    succeeds starts the count again, so failures far apart do not add up."""
+    succeeds starts the count again, so failures far apart do not add up, and
+    a captioner chosen after the one given up on starts at once."""
     clock = [1000.0]
     monkeypatch.setattr(
         missing_description_finder,
@@ -408,6 +409,58 @@ def test_a_captioner_that_keeps_failing_is_not_tried_again(monkeypatch):
     assert finder.find_task() is None, (
         f"a captioner that failed {tries} times in a row was tried again"
     )
+
+    engine.tagger_settings["active_description_plugin"] = "joycaption"
+    assert finder.find_task() is not None, (
+        "giving up on a captioner held back the one chosen after it"
+    )
+
+
+def test_a_captioner_given_up_on_holds_back_only_its_own_work(monkeypatch):
+    """Once a named captioner reaches the bound, no batch that names it is
+    handed out, and a picture asked of another captioner is captioned."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        missing_description_finder,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock[0]),
+    )
+    db = _StubDB()
+    first, second = _seed(db, 2)
+
+    def request(pid, name):
+        def set_sentinel(session):
+            session.get(Picture, pid).description = make_description_sentinel(name)
+            session.commit()
+
+        db.run_task(set_sentinel)
+
+    request(first, "offline_captioner")
+    request(second, "offline_captioner")
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 1,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    failed = OSError("fake: offline_captioner did not load")
+
+    finder.on_task_complete(finder.find_task(), failed)
+    finder.on_task_complete(finder.find_task(), failed)
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    finder.on_task_complete(finder.find_task(), failed)
+    assert finder.find_task() is None, (
+        "a captioner given up on was handed another batch that names it"
+    )
+
+    request(first, "other_captioner")
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [first], (
+        "a picture asked of another captioner stayed held after the one it "
+        "first named was given up on"
+    )
+    assert task.engine_override == "other_captioner"
 
 
 @pytest.mark.parametrize(

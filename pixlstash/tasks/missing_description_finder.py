@@ -1,14 +1,14 @@
-import math
 import time
 from typing import Callable
 
 from sqlmodel import Session, select
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
 from pixlstash.db_models import (
     Picture,
     DESCRIPTION_SENTINEL_LIKE_PATTERN,
     DESCRIPTION_SENTINEL_ESCAPE_CHAR,
+    make_description_sentinel,
     parse_engine_from_description_sentinel,
     is_description_sentinel,
 )
@@ -46,9 +46,10 @@ class MissingDescriptionFinder(BaseTaskFinder):
         self._paused_until = 0.0
         # Pictures of a failed request that named a captioner, until when.
         self._held_until: dict[int, float] = {}
-        # Failed tasks in a row per captioner: the one a request named, or
-        # None for the active one.
+        # Failed tasks in a row per captioner name.
         self._failed_tries: dict[str | None, int] = {}
+        # Captioners that failed MAX_FAILED_TRIES times in a row.
+        self._given_up: set[str | None] = set()
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -64,6 +65,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
         # Only queue description work when an active description plugin is configured.
         tagger_settings = getattr(engine, "tagger_settings", None)
+        active_plugin = None
         if tagger_settings is not None:
             active_plugin = tagger_settings.get("active_description_plugin")
             if not active_plugin:
@@ -83,10 +85,11 @@ class MissingDescriptionFinder(BaseTaskFinder):
                 pid: until for pid, until in self._held_until.items() if until > now
             }
             held = set(self._held_until)
+            given_up = frozenset(self._given_up)
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids() | held
         pictures = self._db.run_immediate_read_task(
             lambda session: self._fetch_missing_descriptions(
-                session, batch_limit * 3, suppressed_ids
+                session, batch_limit * 3, suppressed_ids, given_up, active_plugin
             )
         )
         if not pictures:
@@ -122,47 +125,47 @@ class MissingDescriptionFinder(BaseTaskFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
+        settings = getattr(self._engine_getter(), "tagger_settings", None) or {}
+        captioner = task.engine_override or settings.get("active_description_plugin")
         if error is None:
-            self._failed_tries.pop(task.engine_override, None)
+            self._failed_tries.pop(captioner, None)
         # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
         # about the captioner, so the next sweep may try again at once.
         elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
-            tries = self._failed_tries.get(task.engine_override, 0) + 1
-            self._failed_tries[task.engine_override] = tries
+            until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            tries = self._failed_tries.get(captioner, 0) + 1
+            self._failed_tries[captioner] = tries
             if tries < MAX_FAILED_TRIES:
-                until = time.monotonic() + RETRY_AFTER_FAILURE_S
                 then = f"tried again in {RETRY_AFTER_FAILURE_S:.0f} s"
             else:
-                until = math.inf
                 then = "not tried again until PixlStash restarts"
-            if task.engine_override is not None:
-                # A captioner a request named failed: only that request
-                # waits, so the active captioner keeps on with the rest.
-                with self._claim_lock:
+            with self._claim_lock:
+                if tries >= MAX_FAILED_TRIES:
+                    self._given_up.add(captioner)
+                if task.engine_override is not None:
+                    # A captioner a request named failed: only that request
+                    # waits, so the active captioner keeps on with the rest.
                     for pid in task.params["picture_ids"]:
                         self._held_until[pid] = until
-                logger.warning(
-                    "Captioning with %s failed (%s), try %d of %d; its request is %s.",
-                    task.engine_override,
-                    error,
-                    tries,
-                    MAX_FAILED_TRIES,
-                    then,
-                )
-            else:
-                self._paused_until = until
-                logger.warning(
-                    "Captioning failed (%s), try %d of %d; it is %s.",
-                    error,
-                    tries,
-                    MAX_FAILED_TRIES,
-                    then,
-                )
+                else:
+                    self._paused_until = until
+            logger.warning(
+                "Captioning with %s failed (%s), try %d of %d; it is %s.",
+                captioner,
+                error,
+                tries,
+                MAX_FAILED_TRIES,
+                then,
+            )
         super().on_task_complete(task, error)
 
     @staticmethod
     def _fetch_missing_descriptions(
-        session: Session, limit: int, suppressed_ids: set[int] | None = None
+        session: Session,
+        limit: int,
+        suppressed_ids: set[int] | None = None,
+        given_up: frozenset[str | None] = frozenset(),
+        active_plugin: str | None = None,
     ):
         # A picture frozen by a locked set has a read-only description (rule 3):
         # never re-queue it for machine (re)description. Parity with the tagger's
@@ -176,16 +179,23 @@ class MissingDescriptionFinder(BaseTaskFinder):
         # full captioning inference, had its write skipped, kept its NULL
         # description, and was selected again next sweep - an unbounded loop.
         not_locked = ~Picture.id.in_(locked_picture_id_subquery())
-        stmt = select(Picture).where(
-            or_(
-                Picture.description.is_(None),
-                Picture.description.like(
-                    DESCRIPTION_SENTINEL_LIKE_PATTERN,
-                    escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
-                ),
-            ),
-            not_locked,
+        requested = Picture.description.like(
+            DESCRIPTION_SENTINEL_LIKE_PATTERN,
+            escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
         )
+        # Work for a captioner given up on waits for a restart: the requests
+        # that name it and, while it is the active one, the pictures never
+        # captioned and the requests that name none. Asked of another
+        # captioner, the same pictures are selected again.
+        skipped = [make_description_sentinel(name) for name in given_up if name]
+        if active_plugin in given_up:
+            skipped.append(make_description_sentinel(None))
+        if skipped:
+            requested = and_(requested, Picture.description.not_in(skipped))
+        pending = [requested]
+        if active_plugin not in given_up:
+            pending.append(Picture.description.is_(None))
+        stmt = select(Picture).where(or_(*pending), not_locked)
         # A held picture (an unplugged drive) cannot be captioned until it is
         # back, so it must not fill the window ahead of ones that can.
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
