@@ -6659,10 +6659,12 @@ and updates `file_path` on the existing row instead.
   `ReferenceFolderScanFinder.note_changed_files`; the folder's next scan
   (`_rehash_changed_files`) hashes each reported indexed file and stores its
   new `pixel_sha` and `size_bytes` before matching. Only reported files are
-  read, so an edit made while the server was off is not seen. A row in the
-  scrapheap is left alone, checked at the write: Delete forever removes a
-  reference-folder file only while it matches the row's `pixel_sha`, so a file
-  saved over a binned one is kept.
+  read, so an edit made while the server was off is not seen. A scan that stops
+  before reading them (skipped at its start, folder unreachable, failed or never
+  run) hands them back through `on_task_complete` for the folder's next scan.
+  A row in the scrapheap is left alone, checked at the write: Delete forever
+  removes a reference-folder file only while it matches the row's `pixel_sha`,
+  so a file saved over a binned one is kept.
 - **Every thumbnail lives in `image_root/.pixlstash-thumbnails/` (#1164).**
   `ImageUtils.get_thumbnail_path` names it `<stem>_<sha256(stored file_path)[:16]>_thumb.webp`
   for managed and reference pictures alike; the hash is of the STORED path

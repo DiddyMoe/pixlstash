@@ -35,6 +35,7 @@ from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
 from pixlstash.services import move_reconciliation_service
 from pixlstash.services.scrapheap_service import remove_picture_files
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
@@ -369,6 +370,31 @@ def test_a_file_saved_over_after_indexing_keeps_its_picture_when_moved(
     [after] = _pictures(server, folder_dir)
     assert after.description == "keepme", "the edited file's row was deleted"
     assert after.file_path == moved_to
+
+
+def test_changed_files_a_scan_did_not_read_go_to_the_next_scan(
+    server, monkeypatch, tmp_path
+):
+    """A scan that stops before it reads the reported files (here, one dropped
+    before submission) hands them back, so the folder's next scan hashes them."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    edited = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {edited})
+    dropped = finder.find_task()
+    assert dropped.params["folder_id"] == folder_id
+    finder.on_task_complete(dropped, TaskCancelledError("dropped before submission"))
+
+    retried = finder.find_task()
+    assert retried.params["folder_id"] == folder_id
+    assert retried.changed_paths == {edited}, "the reported file was forgotten"
+    # Run it, so the module's later tests do not find this folder due.
+    retried._run_task()
 
 
 def test_a_file_saved_over_a_binned_picture_is_kept_by_delete_forever(server, tmp_path):

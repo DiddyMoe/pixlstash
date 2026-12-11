@@ -202,8 +202,9 @@ class ReferenceFolderScanTask(BaseTask):
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
         # Files the watcher saw change since the folder's last scan; see
-        # _rehash_changed_files().
-        self._changed_paths = changed_paths
+        # _rehash_changed_files(). Emptied once read: the finder keeps what a
+        # scan that stopped earlier hands back for the folder's next scan.
+        self.changed_paths = changed_paths
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -486,6 +487,7 @@ class ReferenceFolderScanTask(BaseTask):
                     continue
             existing_by_path[key] = p
         self._rehash_changed_files(existing_by_path, disk_paths)
+        self.changed_paths = frozenset()
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -1286,7 +1288,7 @@ class ReferenceFolderScanTask(BaseTask):
         matches that hash, so a file saved over a binned one is kept.
         """
         found: list[tuple[Picture, str, int]] = []
-        for path in sorted(self._changed_paths & disk_paths):
+        for path in sorted(self.changed_paths & disk_paths):
             picture = existing_by_path.get(path)
             if picture is None:
                 continue
