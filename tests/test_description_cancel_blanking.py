@@ -361,6 +361,54 @@ def test_a_failed_request_for_a_named_captioner_holds_up_only_that_request(
         "the failed request was not tried again after the wait"
     )
 
+    for _ in range(missing_description_finder.MAX_FAILED_TRIES - 1):
+        finder.on_task_complete(task, OSError("fake: offline_captioner did not load"))
+        clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+        task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [waiting], (
+        "a request whose captioner failed every try was tried again, or its "
+        "failures stopped the active captioner"
+    )
+
+
+def test_a_captioner_that_keeps_failing_is_not_tried_again(monkeypatch):
+    """The wait after a failed task spaces out the tries of a captioner that
+    cannot load, and the count of failures in a row bounds them. A task that
+    succeeds starts the count again, so failures far apart do not add up."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        missing_description_finder,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock[0]),
+    )
+    db = _StubDB()
+    _seed(db, 1)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    tries = missing_description_finder.MAX_FAILED_TRIES
+
+    def fail_once():
+        task = finder.find_task()
+        assert task is not None, (
+            "the captioner was not tried again after the wait, or failures "
+            "before and after a success were added up"
+        )
+        finder.on_task_complete(task, RuntimeError("fake: Florence-2 did not load"))
+        clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+
+    for _ in range(tries - 1):
+        fail_once()
+    finder.on_task_complete(finder.find_task(), None)
+    for _ in range(tries):
+        fail_once()
+    assert finder.find_task() is None, (
+        f"a captioner that failed {tries} times in a row was tried again"
+    )
+
 
 @pytest.mark.parametrize(
     ("persons_value", "model_gives_it"),

@@ -1,3 +1,4 @@
+import math
 import time
 from typing import Callable
 
@@ -26,6 +27,9 @@ logger = get_logger(__name__)
 # How long a failed task (most likely a captioner that cannot load) waits
 # before it is tried again, so the load is not tried on every planner sweep.
 RETRY_AFTER_FAILURE_S = 600.0
+# Failed tasks in a row after which a captioner is not tried again until
+# PixlStash restarts, so one that never loads is not retried for ever.
+MAX_FAILED_TRIES = 3
 
 
 class MissingDescriptionFinder(BaseTaskFinder):
@@ -42,6 +46,9 @@ class MissingDescriptionFinder(BaseTaskFinder):
         self._paused_until = 0.0
         # Pictures of a failed request that named a captioner, until when.
         self._held_until: dict[int, float] = {}
+        # Failed tasks in a row per captioner: the one a request named, or
+        # None for the active one.
+        self._failed_tries: dict[str | None, int] = {}
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -115,14 +122,19 @@ class MissingDescriptionFinder(BaseTaskFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
+        if error is None:
+            self._failed_tries.pop(task.engine_override, None)
         # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
         # about the captioner, so the next sweep may try again at once.
-        if (
-            error is not None
-            and not isinstance(error, TaskCancelledError)
-            and not is_vram_oom(error)
-        ):
-            until = time.monotonic() + RETRY_AFTER_FAILURE_S
+        elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
+            tries = self._failed_tries.get(task.engine_override, 0) + 1
+            self._failed_tries[task.engine_override] = tries
+            if tries < MAX_FAILED_TRIES:
+                until = time.monotonic() + RETRY_AFTER_FAILURE_S
+                then = f"tried again in {RETRY_AFTER_FAILURE_S:.0f} s"
+            else:
+                until = math.inf
+                then = "not tried again until PixlStash restarts"
             if task.engine_override is not None:
                 # A captioner a request named failed: only that request
                 # waits, so the active captioner keeps on with the rest.
@@ -130,17 +142,21 @@ class MissingDescriptionFinder(BaseTaskFinder):
                     for pid in task.params["picture_ids"]:
                         self._held_until[pid] = until
                 logger.warning(
-                    "Captioning with %s failed (%s); its request waits %d s.",
+                    "Captioning with %s failed (%s), try %d of %d; its request is %s.",
                     task.engine_override,
                     error,
-                    RETRY_AFTER_FAILURE_S,
+                    tries,
+                    MAX_FAILED_TRIES,
+                    then,
                 )
             else:
                 self._paused_until = until
                 logger.warning(
-                    "Captioning failed (%s); pausing it for %d s.",
+                    "Captioning failed (%s), try %d of %d; it is %s.",
                     error,
-                    RETRY_AFTER_FAILURE_S,
+                    tries,
+                    MAX_FAILED_TRIES,
+                    then,
                 )
         super().on_task_complete(task, error)
 
