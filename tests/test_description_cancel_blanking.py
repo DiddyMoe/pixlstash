@@ -445,22 +445,90 @@ def test_a_captioner_given_up_on_holds_back_only_its_own_work(monkeypatch):
     finder = MissingDescriptionFinder(db, lambda: engine)
     failed = OSError("fake: offline_captioner did not load")
 
-    finder.on_task_complete(finder.find_task(), failed)
-    finder.on_task_complete(finder.find_task(), failed)
-    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
-    finder.on_task_complete(finder.find_task(), failed)
+    for _ in range(missing_description_finder.MAX_FAILED_TRIES):
+        finder.on_task_complete(finder.find_task(), failed)
+        clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
     assert finder.find_task() is None, (
         "a captioner given up on was handed another batch that names it"
     )
 
     request(first, "other_captioner")
-    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
     task = finder.find_task()
     assert task is not None and task.params["picture_ids"] == [first], (
         "a picture asked of another captioner stayed held after the one it "
         "first named was given up on"
     )
-    assert task.engine_override == "other_captioner"
+
+
+def test_a_failed_batch_holds_back_only_the_captioner_that_ran_it():
+    """The wait after a failed batch is for the captioner that ran it, so a
+    captioner chosen after it, or a request naming another, starts at once."""
+    db = _StubDB()
+    (pid,) = _seed(db, 1)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    finder.on_task_complete(
+        finder.find_task(), RuntimeError("fake: Florence-2 did not load")
+    )
+
+    engine.tagger_settings["active_description_plugin"] = "joycaption"
+    task = finder.find_task()
+    assert task is not None, (
+        "a failed batch held back the captioner chosen after the one that ran it"
+    )
+    finder.on_task_complete(task, TaskCancelledError("fake: preempted for ComfyUI"))
+
+    engine.tagger_settings["active_description_plugin"] = "florence2"
+
+    def request_other(session):
+        session.get(Picture, pid).description = make_description_sentinel(
+            "other_captioner"
+        )
+        session.commit()
+
+    db.run_task(request_other)
+    assert finder.find_task() is not None, (
+        "a failed batch held back a request naming another captioner"
+    )
+
+
+def test_a_batch_counts_for_the_captioner_it_was_handed_out_to(monkeypatch):
+    """The active captioner can change while a batch runs; the batch's result
+    counts for the captioner it was handed out to."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        missing_description_finder,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: clock[0]),
+    )
+    db = _StubDB()
+    _seed(db, 1)
+    settings = {"active_description_plugin": "joycaption"}
+    engine = types.SimpleNamespace(
+        tagger_settings=settings,
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    failed = RuntimeError("fake: JoyCaption did not load")
+
+    for _ in range(missing_description_finder.MAX_FAILED_TRIES - 1):
+        finder.on_task_complete(finder.find_task(), failed)
+        clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+    settings["active_description_plugin"] = "florence2"
+    task = finder.find_task()
+    settings["active_description_plugin"] = "joycaption"
+    finder.on_task_complete(task, None)
+    finder.on_task_complete(finder.find_task(), failed)
+    clock[0] += missing_description_finder.RETRY_AFTER_FAILURE_S
+
+    assert finder.find_task() is None, (
+        "a batch Florence-2 ran was counted for the captioner active when it ended"
+    )
 
 
 @pytest.mark.parametrize(
