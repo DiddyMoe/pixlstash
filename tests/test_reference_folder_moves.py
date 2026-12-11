@@ -34,6 +34,7 @@ from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
 from pixlstash.services import move_reconciliation_service
+from pixlstash.services.scrapheap_service import remove_picture_files
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
@@ -368,6 +369,41 @@ def test_a_file_saved_over_after_indexing_keeps_its_picture_when_moved(
     [after] = _pictures(server, folder_dir)
     assert after.description == "keepme", "the edited file's row was deleted"
     assert after.file_path == moved_to
+
+
+def test_a_file_saved_over_a_binned_picture_is_kept_by_delete_forever(server, tmp_path):
+    """Delete forever removes a reference-folder file only while it matches
+    the hash its row stores, so a binned picture keeps the hash it was binned
+    with when the watcher reports its file changed."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "binned.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+
+    def _scrapheap(session: Session):
+        pic = session.get(Picture, indexed.id)
+        pic.deleted = True
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_scrapheap)
+    _make_image(original, (200, 40, 90), size=64)
+    ReferenceFolderScanTask(
+        database=server.vault.db,
+        folder_id=folder_id,
+        folder_path=folder_dir,
+        resolved_path=folder_dir,
+        changed_paths=frozenset({original}),
+    )._run_task()
+
+    [binned] = _pictures(server, folder_dir)
+    remove_picture_files(
+        server.vault.db.image_root,
+        [(binned.id, binned.file_path, False, binned.pixel_sha)],
+        reference_roots=(folder_dir,),
+    )
+    assert os.path.exists(original), "the file saved over a binned one was deleted"
 
 
 def test_deleted_file_is_still_removed(server, tmp_path):

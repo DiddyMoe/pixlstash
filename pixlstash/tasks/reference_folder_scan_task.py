@@ -1280,8 +1280,12 @@ class ReferenceFolderScanTask(BaseTask):
         Each reported file is hashed again, size changed or not: the hash
         reads at most 128 KiB of a file. An edit made while nothing was
         watching is not reported, and is not seen here.
+
+        A picture in the scrapheap keeps the hash it was binned with: Delete
+        forever removes a reference-folder file only while its content still
+        matches that hash, so a file saved over a binned one is kept.
         """
-        updates: list[tuple[int, str, str, int]] = []
+        found: list[tuple[Picture, str, int]] = []
         for path in sorted(self._changed_paths & disk_paths):
             picture = existing_by_path.get(path)
             if picture is None:
@@ -1297,32 +1301,41 @@ class ReferenceFolderScanTask(BaseTask):
                     exc,
                 )
                 continue
-            if (pixel_sha, size_bytes) == (picture.pixel_sha, picture.size_bytes):
-                continue
-            picture.pixel_sha = pixel_sha
-            picture.size_bytes = size_bytes
-            updates.append((picture.id, picture.file_path, pixel_sha, size_bytes))
-        if not updates:
+            if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
+                found.append((picture, pixel_sha, size_bytes))
+        if not found:
             return
 
-        def store(session: Session, rows: list[tuple[int, str, str, int]]) -> None:
-            for pic_id, stored_path, pixel_sha, size_bytes in rows:
+        def store(session: Session, rows: list[tuple[int, str, str, int]]) -> set[int]:
+            stored: set[int] = set()
+            for pic_id, read_path, pixel_sha, size_bytes in rows:
                 pic = session.get(Picture, pic_id)
-                # Repointed by another writer since the read: the hash is of
-                # the file at the old path, not of this row's file.
-                if pic is None or pic.file_path != stored_path:
+                # Checked at the write, so a picture binned or repointed by
+                # another writer since the scan read it is left alone.
+                if pic is None or pic.deleted or pic.file_path != read_path:
                     continue
                 pic.pixel_sha = pixel_sha
                 pic.size_bytes = size_bytes
                 session.add(pic)
+                stored.add(pic_id)
             session.commit()
+            return stored
 
-        self._db.run_task(store, updates, priority=DBPriority.LOW)
-        logger.info(
-            "Reference folder %s: stored a new hash for %d changed file(s).",
-            self._folder_path,
-            len(updates),
+        stored = self._db.run_task(
+            store,
+            [(p.id, p.file_path, sha, size) for p, sha, size in found],
+            priority=DBPriority.LOW,
         )
+        for picture, pixel_sha, size_bytes in found:
+            if picture.id in stored:
+                picture.pixel_sha = pixel_sha
+                picture.size_bytes = size_bytes
+        if stored:
+            logger.info(
+                "Reference folder %s: stored a new hash for %d changed file(s).",
+                self._folder_path,
+                len(stored),
+            )
 
     def _match_moved_paths(
         self,
