@@ -1446,8 +1446,16 @@ class ImageUtils:
         # "x" claims the name and writes it in one step: a file already there,
         # even one written a moment ago by an import given the same name, is
         # neither overwritten nor taken as this picture's.
-        with open(full_path, "xb") as f:
-            f.write(image_bytes)
+        f = open(full_path, "xb")
+        try:
+            with f:
+                f.write(image_bytes)
+        except BaseException:
+            # No row points at the file yet, and "x" would keep every later
+            # import from the name. The open is outside the try, so a name
+            # that was already taken is never removed.
+            os.remove(full_path)
+            raise
         size_bytes = len(image_bytes)
 
         if is_video:
