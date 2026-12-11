@@ -1307,6 +1307,9 @@ class ImageUtils:
         """
         Create a Picture from a file path, using metadata for created_at if available.
 
+        A video is read and copied a piece at a time, never whole; a picture
+        is read whole for its EXIF date.
+
         Args:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
@@ -1316,21 +1319,30 @@ class ImageUtils:
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
-        with open(source_file_path, "rb") as f:
-            image_bytes = f.read()
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=source_file_path
-        )
-        return ImageUtils._create_picture(
-            image_root_path,
-            BytesIO(image_bytes),
-            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
-            created_at=created_at,
-            picture_uuid=picture_uuid,
-            original_file_name=os.path.basename(source_file_path),
-            subfolder=subfolder,
-            move_from=source_file_path if move_source else None,
-        )
+        if VideoUtils.is_video_file(source_file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                source_file_path
+            ) or datetime.fromtimestamp(
+                os.path.getmtime(source_file_path), tz=timezone.utc
+            )
+        else:
+            with open(source_file_path, "rb") as f:
+                image_bytes = f.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=source_file_path
+            )
+        with open(source_file_path, "rb") as source:
+            return ImageUtils._create_picture(
+                image_root_path,
+                source,
+                pixel_sha=pixel_sha
+                or ImageUtils.calculate_hash_from_file(source, source_file_path),
+                created_at=created_at,
+                picture_uuid=picture_uuid,
+                original_file_name=os.path.basename(source_file_path),
+                subfolder=subfolder,
+                move_from=source_file_path if move_source else None,
+            )
 
     @staticmethod
     def create_picture_from_bytes(
@@ -1402,6 +1414,7 @@ class ImageUtils:
         Args:
             move_from: The file *source* reads, to move into place instead of
                 copying it when it is on the destination's filesystem.
+                *source* is closed before the move.
         """
         inferred_ext = ""
         if picture_uuid:
@@ -1494,6 +1507,9 @@ class ImageUtils:
                 source.seek(0)
                 shutil.copyfileobj(source, f)
         if move:
+            # Windows refuses to rename a file that is still open: Python
+            # opens files without FILE_SHARE_DELETE.
+            source.close()
             os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put

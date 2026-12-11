@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tracemalloc
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -383,6 +384,26 @@ def test_a_video_with_a_large_moov_box_is_dated_from_its_header(tmp_path):
         fh.truncate(fh.tell() + tables)
 
     assert VideoUtils.extract_created_at_from_file(str(clip)) == when
+
+
+def test_a_large_video_is_imported_from_its_file_in_pieces(tmp_path):
+    """A staged upload can be larger than memory, so importing it from its
+    file reads and copies it a piece at a time."""
+    padding = 64 * 1024 * 1024
+    clip = _write_clip(str(tmp_path / "clip.mp4"), 3)
+    with open(clip, "r+b") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.write(struct.pack(">I4s", 8 + padding, b"free"))
+        fh.truncate(fh.tell() + padding)
+
+    tracemalloc.start()
+    try:
+        ImageUtils.create_picture_from_file(str(tmp_path / "library"), clip)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < padding // 4
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
