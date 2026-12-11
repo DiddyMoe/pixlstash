@@ -3262,6 +3262,42 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
     assert leaders == [stacked_a]
 
 
+def test_auto_stack_ignores_a_stack_only_an_undone_page_touched(server):
+    """The same paged run, but the first page is undone before the second page
+    runs under the same batch id, and the first group is left off it. Its
+    verdict is reopened, so the run has touched nothing the second group holds,
+    and the second group keeps its own preselection, as a group no page touched
+    does.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+    first, second = _planned_signatures(server)
+    assert _preselected_cover(server, second) == copy_b
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, "paged", False, 1)
+    _run(server, operation_log_service.undo_batch_in_session, "paged")
+    report = _run(
+        server,
+        lambda session: verdicts.bulk_auto_stack_in_session(
+            session, batch_id="paged", limit=1, skip_signatures=[first]
+        ),
+    )
+
+    assert [item["signature"] for item in report["results"]] == [second]
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [copy_b]
+
+
 def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
     """Each group's other member carries a tag its cover lacks, but the run
     applies only the first group, so the preview counts one group and one cover

@@ -1654,6 +1654,8 @@ def _touched_stack_leader(
     The touched stacks are read from the run's stacked verdicts rather than
     from what this request applied: the dialog pages a long run over several
     requests under one batch id, and an earlier page's stack is touched too.
+    Only live verdicts count: an undo of the run reopens them, and what they
+    stacked is then undone.
 
     Args:
         session: The run's session.
@@ -1670,6 +1672,7 @@ def _touched_stack_leader(
             DedupVerdict.stack_id == Picture.stack_id,
             DedupVerdict.batch_id == batch_id,
             DedupVerdict.verdict == VERDICT_STACKED,
+            DedupVerdict.reopened_at.is_(None),
         )
         .exists()
     )
