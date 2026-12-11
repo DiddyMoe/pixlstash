@@ -622,6 +622,40 @@ def test_scan_tag_builds_and_rebuilds_queue():
         gc.collect()
 
 
+def test_scan_route_returns_a_job_and_the_scan_fills_the_queue():
+    temp_dir, client, server = _setup()
+    try:
+        a = _upload_picture(client)  # Bad1.png
+        img_path = os.path.join(PICTURES_DIR, "Bad2.png")
+        with open(img_path, "rb") as f:
+            b = upload_pictures_and_wait(
+                client, [("file", ("Bad2.png", f, "image/png"))]
+            )["results"][0]["picture_id"]
+        vec = [1.0] + [0.0] * 511
+        _set_embedding(server, a, vec)
+        _set_embedding(server, b, vec)
+        _seed_tag(server, a, "malformed hand")
+
+        resp = client.post("/tag_suggestions/scan", json={"tag": "malformed hand"})
+        assert resp.status_code == 200, resp.text
+        job = resp.json()
+        assert job.get("status") == "queued", job
+        assert job["tag"] == "malformed hand"
+        assert job["task_id"]
+
+        deadline = time.time() + 60
+        rows = client.get("/tag_suggestions").json()
+        while not rows and time.time() < deadline:
+            time.sleep(0.2)
+            rows = client.get("/tag_suggestions").json()
+        assert len(rows) == 1
+        assert {rows[0]["picture_id"], rows[0]["twin_picture_id"]} == {a, b}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_scan_tag_prefers_perceptual_near_duplicate_twin():
     """The displayed twin switches to the opposite-labelled perceptual near-duplicate even
     when a different picture is the CLIP-nearest opposite, and eligibility is unchanged."""
