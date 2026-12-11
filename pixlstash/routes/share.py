@@ -26,6 +26,7 @@ from pixlstash.routes.pictures._serving import (
 from pixlstash.services import share_service
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
+    exif_transposed_frames,
     png_text_after_turn,
 )
 from pixlstash.utils.watermark import apply_watermark
@@ -125,7 +126,12 @@ def create_router(server) -> APIRouter:
                     source_info = pil_img.info
                     source_text = getattr(pil_img, "text", None) or {}
                     # Turned first, so the watermark lands the right way up.
-                    if needs_transpose:
+                    # One frame for a HEIC sent as a JPEG, and for a watermark,
+                    # which is drawn on the first frame only.
+                    later_frames = {}
+                    if needs_transpose and not (is_heic or apply_wm):
+                        pil_img, later_frames = exif_transposed_frames(pil_img)
+                    elif needs_transpose:
                         pil_img = exif_transposed(pil_img)
                     # A re-save drops a PNG's text chunks (ComfyUI's workflow
                     # among them), so they are carried across.
@@ -171,7 +177,7 @@ def create_router(server) -> APIRouter:
                         )
 
                     buf = BytesIO()
-                    pil_img.save(buf, format=out_fmt, **save_kwargs)
+                    pil_img.save(buf, format=out_fmt, **save_kwargs, **later_frames)
                     content = buf.getvalue()
                     if strip:
                         # A ValueError (a file that cannot be walked) falls to
