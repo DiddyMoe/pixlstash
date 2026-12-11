@@ -257,13 +257,17 @@ class _ChangeHandler(FileSystemEventHandler):
         ):
             return
         # For move events watchdog exposes `dest_path`; use that so a file
-        # moved *into* the watched directory also triggers a rescan.
+        # moved *into* the watched directory also triggers a rescan, and the
+        # source too, so a picture moved to a hidden name does.
         path: str = getattr(event, "dest_path", None) or event.src_path
         # watchdog ends the observer's dispatch thread on an exception, and
         # with it every folder this observer watches.
         try:
-            ext = os.path.splitext(path)[1].lower()
-            if ext in self._extensions and not self._is_internal(path):
+            if any(
+                os.path.splitext(end)[1].lower() in self._extensions
+                and not self._is_internal(end)
+                for end in {path, event.src_path}
+            ):
                 self._callback(self._folder_id)
         except Exception:
             logger.exception(
