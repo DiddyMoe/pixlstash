@@ -81,36 +81,47 @@ def _boxes(data):
         pos += size
 
 
-def _read_moov(handle, file_size: int):
-    """The payload of an MP4 or MOV file's top-level ``moov`` box, or ``b""``.
+def _find_box(handle, start: int, end: int, kind: bytes):
+    """The offset and size of the payload of the first *kind* box among the
+    boxes laid end to end in *handle* from *start* to *end*, or ``None``.
 
-    Top-level boxes are stepped over by their size, so the media data is never
-    read whichever side of it ``moov`` is on.
+    Boxes are stepped over by their size, so no payload is read.
     """
-    pos = 0
-    while pos + 8 <= file_size:
+    pos = start
+    while pos + 8 <= end:
         handle.seek(pos)
         header = handle.read(16)
-        size, kind = struct.unpack_from(">I4s", header)
+        size, found = struct.unpack_from(">I4s", header)
         skip = 8
         if size == 1:
             size, skip = struct.unpack_from(">Q", header, 8)[0], 16
         elif size == 0:
-            size = file_size - pos
+            size = end - pos
         if size < skip:
             break
-        if kind == b"moov":
-            if size > _MAX_TAG_BYTES:
-                raise ValueError(f"its moov box is {size} bytes")
-            handle.seek(pos + skip)
-            return memoryview(handle.read(size - skip))
+        if found == kind:
+            return pos + skip, size - skip
         pos += size
-    return b""
+    return None
 
 
-def _movie_created_at(moov) -> Optional[datetime]:
-    """The recording time in a ``moov`` payload's movie header, if it has one."""
-    header = dict(_boxes(moov)).get(b"mvhd")
+def _read_moov(handle, file_size: int):
+    """The payload of an MP4 or MOV file's top-level ``moov`` box, or ``b""``.
+
+    The media data is never read, whichever side of it ``moov`` is on.
+    """
+    box = _find_box(handle, 0, file_size, b"moov")
+    if box is None:
+        return b""
+    offset, size = box
+    if size > _MAX_TAG_BYTES:
+        raise ValueError(f"its moov box is {size} bytes")
+    handle.seek(offset)
+    return memoryview(handle.read(size))
+
+
+def _movie_created_at(header) -> Optional[datetime]:
+    """The recording time in a movie header (``mvhd``) payload, if it has one."""
     if not header or header[0] not in (0, 1):
         return None
     # [version:1][flags:3][creation_time:4, or 8 in version 1]
@@ -320,21 +331,34 @@ class VideoUtils:
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        return _movie_created_at(dict(_boxes(memoryview(data))).get(b"moov", b""))
+        moov = dict(_boxes(memoryview(data))).get(b"moov", b"")
+        return _movie_created_at(dict(_boxes(moov)).get(b"mvhd"))
 
     @staticmethod
     def extract_created_at_from_file(file_path: str) -> Optional[datetime]:
         """The recording time in an MP4 or MOV file's movie header, as
-        ``extract_created_at_from_bytes`` reads it, but off the file: only the
-        box headers and the ``moov`` box are read, not the media data.
+        ``extract_created_at_from_bytes`` reads it, but off the file: only box
+        headers and the start of the movie header are read, so neither the
+        media data nor the sample tables in ``moov`` are.
 
         Returns ``None`` when the file carries no time or cannot be parsed.
         """
         try:
             with open(file_path, "rb") as handle:
-                moov = _read_moov(handle, os.fstat(handle.fileno()).st_size)
-                return _movie_created_at(moov)
-        # OverflowError: a version 1 header can record a time past datetime's range.
+                file_size = os.fstat(handle.fileno()).st_size
+                moov = _find_box(handle, 0, file_size, b"moov")
+                if moov is None:
+                    return None
+                offset, size = moov
+                header = _find_box(handle, offset, offset + size, b"mvhd")
+                if header is None:
+                    return None
+                handle.seek(header[0])
+                # Version, flags and the creation time are the first 12 bytes.
+                return _movie_created_at(handle.read(min(header[1], 12)))
+        # A version 1 header can record a time past datetime's range
+        # (OverflowError), and a 64-bit box size an offset no seek takes
+        # (ValueError).
         except (struct.error, ValueError, OverflowError) as exc:
             logger.debug("Could not read the movie header of %s: %s", file_path, exc)
             return None

@@ -368,6 +368,23 @@ def test_a_video_with_an_unreadable_movie_header_is_dated_by_its_file(tmp_path, 
     assert picture.created_at == datetime.fromtimestamp(1_600_000_000, tz=timezone.utc)
 
 
+def test_a_video_with_a_large_moov_box_is_dated_from_its_header(tmp_path):
+    """Long recordings carry sample tables that can make ``moov`` larger than
+    the tag reader takes in; the movie header inside it still dates them."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    mvhd = _box(b"mvhd", bytes(4) + struct.pack(">I", recorded) + bytes(92))
+    tables = video_utils._MAX_TAG_BYTES
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + len(mvhd) + 8 + tables, b"moov") + mvhd)
+        fh.write(struct.pack(">I4s", 8 + tables, b"free"))
+        fh.truncate(fh.tell() + tables)
+
+    assert VideoUtils.extract_created_at_from_file(str(clip)) == when
+
+
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
     root = tmp_path / "library"
     with pytest.raises(ValueError, match="first frame"):
