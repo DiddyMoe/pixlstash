@@ -11,6 +11,7 @@ The playable copy is not: one per picture, named by its id, with a
 """
 
 import asyncio
+import builtins
 import gc
 import io
 import json
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import cv2
@@ -28,6 +30,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
@@ -35,6 +38,7 @@ from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -260,6 +264,125 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
     assert open(thumb, "rb").read() == expected_thumb
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def test_only_the_movie_header_in_moov_dates_a_file():
+    """The letters ``mvhd`` met outside the ``moov`` box, in a video's media
+    data or in a picture without an EXIF date, are not a movie header."""
+    date = ImageUtils.extract_created_at_from_metadata
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    stray = b"mvhd" + bytes(4) + struct.pack(">I", 1_000_000_000)
+
+    def moov(seconds: int) -> bytes:
+        # Version 0: version and flags, then creation_time, then 92 more bytes.
+        header = bytes(4) + struct.pack(">I", seconds) + bytes(92)
+        return _box(b"moov", _box(b"mvhd", header))
+
+    ftyp = _box(b"ftyp", b"isom" + bytes(4))
+    mdat = _box(b"mdat", stray)
+    assert date(ftyp + mdat + moov(recorded)) == when
+    assert date(ftyp + moov(0) + mdat) is None
+
+    info = PngInfo()
+    info.add_text("note", stray)
+    still = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(still, format="PNG", pnginfo=info)
+    assert date(still.getvalue()) is None
+
+
+@pytest.mark.parametrize("build", ["reference_scan", "folder_import"])
+def test_an_indexed_video_is_dated_without_reading_its_media(
+    tmp_path, monkeypatch, build
+):
+    """A video indexed in place is dated off its movie header; its media
+    data, which can be larger than memory, is not read."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    header = bytes(4) + struct.pack(">I", recorded) + bytes(92)
+    media = 8 * 1024 * 1024
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + media, b"mdat"))
+        fh.seek(media, os.SEEK_CUR)
+        fh.write(_box(b"moov", _box(b"mvhd", header)))
+
+    reads = []
+    real_open = builtins.open
+
+    class _CountedReads:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, size=-1):
+            data = self._handle.read(size)
+            reads.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        return _CountedReads(handle) if str(file) == str(clip) else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    if build == "reference_scan":
+        task = ReferenceFolderScanTask(None, 1, str(tmp_path), str(tmp_path))
+        picture = task._build_picture(str(clip), "sha-for-test", 1)
+    else:
+        picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == when
+    assert reads and max(reads) < media
+
+
+@pytest.mark.parametrize(
+    "header",
+    [bytes([1]) + bytes(3) + struct.pack(">Q", 2**63) + bytes(100), b""],
+    ids=["time_out_of_range", "empty"],
+)
+def test_a_video_with_an_unreadable_movie_header_is_dated_by_its_file(tmp_path, header):
+    """A version 1 movie header can record a time past what a datetime holds,
+    and a header can be empty; such a video is dated by its file's modified
+    time and still imported."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(
+        _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", header))
+    )
+    os.utime(clip, (1_600_000_000, 1_600_000_000))
+
+    picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == datetime.fromtimestamp(1_600_000_000, tz=timezone.utc)
+
+
+def test_a_video_with_a_large_moov_box_is_dated_from_its_header(tmp_path):
+    """Long recordings carry sample tables that can make ``moov`` larger than
+    the tag reader takes in; the movie header inside it still dates them."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    mvhd = _box(b"mvhd", bytes(4) + struct.pack(">I", recorded) + bytes(92))
+    tables = video_utils._MAX_TAG_BYTES
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + len(mvhd) + 8 + tables, b"moov") + mvhd)
+        fh.write(struct.pack(">I4s", 8 + tables, b"free"))
+        fh.truncate(fh.tell() + tables)
+
+    assert VideoUtils.extract_created_at_from_file(str(clip)) == when
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
