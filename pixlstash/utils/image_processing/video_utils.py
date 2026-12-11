@@ -111,7 +111,7 @@ def _read_moov(handle, file_size: int):
 def _movie_created_at(moov) -> Optional[datetime]:
     """The recording time in a ``moov`` payload's movie header, if it has one."""
     header = dict(_boxes(moov)).get(b"mvhd")
-    if header is None or header[0] not in (0, 1):
+    if not header or header[0] not in (0, 1):
         return None
     # [version:1][flags:3][creation_time:4, or 8 in version 1]
     seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]

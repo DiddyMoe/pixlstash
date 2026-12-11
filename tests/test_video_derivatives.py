@@ -348,10 +348,15 @@ def test_an_indexed_video_is_dated_without_reading_its_media(
     assert reads and max(reads) < media
 
 
-def test_a_video_whose_header_time_is_out_of_range_is_dated_by_its_file(tmp_path):
-    """A version 1 movie header can record a time past what a datetime holds;
-    such a video is dated by its file's modified time and still imported."""
-    header = bytes([1]) + bytes(3) + struct.pack(">Q", 2**63) + bytes(100)
+@pytest.mark.parametrize(
+    "header",
+    [bytes([1]) + bytes(3) + struct.pack(">Q", 2**63) + bytes(100), b""],
+    ids=["time_out_of_range", "empty"],
+)
+def test_a_video_with_an_unreadable_movie_header_is_dated_by_its_file(tmp_path, header):
+    """A version 1 movie header can record a time past what a datetime holds,
+    and a header can be empty; such a video is dated by its file's modified
+    time and still imported."""
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(
         _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", header))
