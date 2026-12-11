@@ -34,6 +34,7 @@ from pixlstash.utils.image_processing.orientation import (
     ROTATE_CCW,
     ROTATE_CW,
     exif_transposed,
+    exif_transposed_frames,
     opens_upright,
     read_orientation,
     readable_exif,
@@ -784,3 +785,35 @@ def test_a_picture_whose_exif_does_not_write_back_loads_turned(
     bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
     assert bgr is not None
     assert bgr.shape[:2] == (40, 30)
+
+
+def test_a_turned_animated_png_with_a_still_first_frame_keeps_its_timing():
+    """Such a PNG's first frame is shown where the animation is not played, and
+    has no duration of its own."""
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    still, *animation = (
+        Image.new("RGB", (40, 20), colour)
+        for colour in ((0, 0, 0), (255, 0, 0), (0, 255, 0))
+    )
+    stored = io.BytesIO()
+    still.save(
+        stored,
+        format="PNG",
+        save_all=True,
+        append_images=animation,
+        default_image=True,
+        duration=[100, 300],
+        exif=exif,
+    )
+    with Image.open(io.BytesIO(stored.getvalue())) as img:
+        first, later_frames = exif_transposed_frames(img)
+        served = io.BytesIO()
+        first.save(served, format="PNG", **later_frames)
+
+    with Image.open(io.BytesIO(served.getvalue())) as img:
+        durations = []
+        for index in range(img.n_frames):
+            img.seek(index)
+            durations.append(img.info.get("duration"))
+    assert durations == [None, 100, 300]
