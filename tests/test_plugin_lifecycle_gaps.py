@@ -455,3 +455,22 @@ def test_a_description_plugin_that_exits_costs_its_captions_not_the_run(
 
     monkeypatch.setattr(plugin, "init", _exit)
     assert workflow.generate_batch(pictures, engine_override="example_captioner") == {}
+
+
+def test_a_plugin_that_exits_while_unloading_does_not_strand_the_rest(
+    install_plugins, monkeypatch
+):
+    """Let out, the SystemExit also stops ``Vault.unload_models`` before the
+    face and embedding models and fails its DeviceReleaseTask."""
+
+    def _exit():
+        raise SystemExit(3)
+
+    quitter = _StubPlugin("example_quitter")
+    good = _StubPlugin("example_good")
+    monkeypatch.setattr(quitter, "unload", _exit)
+    install_plugins(quitter, good)
+
+    registry.unload_loaded_tagger_plugins()
+
+    assert good.unload_calls == 1, "the plugin after the exiting one was stranded"

@@ -5,3 +5,6 @@
   whole tagging or captioning task. It is handled like a plugin that raises an
   error: its pictures get nothing from that batch, and the reason is in the
   server log.
+- Fixed: with "Keep models in memory" off, a tagging or captioning plugin that
+  tries to quit while it is unloaded no longer keeps the other models in
+  memory.
