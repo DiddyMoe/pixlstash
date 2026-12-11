@@ -875,11 +875,12 @@ class AuthService:
         # _token_from_value. Guarded by _token_cache_lock.
         self._token_cache_epoch: int = 0
         # A full restore replaces the database file underneath this service.
-        # From immediately before that cutover until the restored database has
-        # been cleaned and every in-memory credential cache has been rebuilt,
-        # no request may authenticate against either side of the swap.  The
-        # restore path closes this gate before submitting the swap control task
-        # and only reopens it after reset_after_restore() succeeds.
+        # From before that cutover until the restored database has been
+        # cleaned and every in-memory credential cache has been rebuilt, no
+        # request may authenticate against either side of the swap.  The
+        # restore path closes this gate before it waits for running tasks to
+        # stop, and reopens it after reset_after_restore() succeeds or when the
+        # restore refuses before the swap.
         self._restore_admission_condition = threading.Condition()
         self._restore_auth_gate_closed = False
         # Counts the gate's closes and the credential ends that close sockets.
@@ -1304,7 +1305,8 @@ class AuthService:
             self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
-        """Re-enable authentication after a fully successful restore."""
+        """Re-enable authentication after a restore succeeds or refuses before
+        its swap."""
         with self._restore_admission_condition:
             self._restore_auth_gate_closed = False
             self._restore_admission_condition.notify_all()
