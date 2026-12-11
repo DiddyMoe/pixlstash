@@ -375,8 +375,12 @@ class PictureImportTask(BaseTask):
                     session, [key]
                 )
 
-            if not pending:
-                import_lock.enter_context(import_dedup_service.serialised_import())
+            if not pending and not import_lock.enter_context(
+                import_dedup_service.serialised_import(self._stop_event)
+            ):
+                # Cancelled while another import held the lock.
+                cancelled_count = len(self._staged_files[index:])
+                break
             # Submitted on the writer queue, not the immediate read path, so a
             # picture inserted by an earlier batch of this same import is
             # already visible.

@@ -76,10 +76,12 @@ logger = get_logger(__name__)
 _SHA_QUERY_CHUNK = 500
 
 _IMPORT_LOCK = threading.RLock()
+# How often a wait for the import lock looks at its caller's stop event.
+_STOP_POLL_S = 0.25
 
 
 @contextmanager
-def serialised_import() -> Iterator[None]:
+def serialised_import(stop: Optional[threading.Event] = None) -> Iterator[bool]:
     """Hold from the lookup that finds a file new to the commit of its row.
 
     ``pixel_sha`` is not unique, so the lookup is all that keeps a file from
@@ -91,9 +93,19 @@ def serialised_import() -> Iterator[None]:
     inside another on the same thread goes on instead of waiting on itself.
     Never take it on the database writer thread: the holder waits on that
     thread.
+
+    With *stop*, the wait gives up once *stop* is set, so a cancelled import
+    need not wait out another; the block then runs without the lock and
+    gets ``False``.
     """
-    with _IMPORT_LOCK:
-        yield
+    while not _IMPORT_LOCK.acquire(timeout=_STOP_POLL_S):
+        if stop is not None and stop.is_set():
+            yield False
+            return
+    try:
+        yield True
+    finally:
+        _IMPORT_LOCK.release()
 
 
 @dataclass(frozen=True)

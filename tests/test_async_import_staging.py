@@ -326,6 +326,61 @@ def test_staging_cancel_after_commit_keeps_what_already_arrived(
     assert r.status_code == 409, r.text
 
 
+def test_staging_cancel_while_another_import_runs_ends_the_import(
+    owner_server, monkeypatch
+):
+    """An import waiting for another to finish ends when cancelled, without
+    waiting for that import."""
+    from pixlstash.services import import_dedup_service
+
+    _srv, client = owner_server
+    hashed = threading.Event()
+    real_full_hash = ImageUtils.calculate_full_hash_from_file_path
+
+    def full_hash(file_path):
+        digest = real_full_hash(file_path)
+        hashed.set()
+        return digest
+
+    monkeypatch.setattr(
+        ImageUtils, "calculate_full_hash_from_file_path", staticmethod(full_hash)
+    )
+    holding = threading.Event()
+    release = threading.Event()
+
+    def other_import():
+        with import_dedup_service.serialised_import():
+            holding.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=other_import, daemon=True)
+    holder.start()
+    try:
+        assert holding.wait(10), "the other import never started"
+        r = client.post(f"{API}/pictures/import/staging", json={})
+        staging_id = r.json()["staging_id"]
+        client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files=[
+                ("file", (f"p{i}.png", _png_bytes(color), "image/png"))
+                for i, color in enumerate([(200, 10, 10), (10, 200, 10)])
+            ],
+        )
+        r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+        assert r.status_code == 200, r.text
+        assert hashed.wait(10), "the import never reached its first lookup"
+
+        r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+        assert r.status_code == 200, r.text
+        status = _wait_for_stage(client, staging_id, timeout_s=5)
+        assert status["stage"] == "completed", status
+        assert status["imported_count"] == 0, status
+        assert status["cancelled_count"] == 2, status
+    finally:
+        release.set()
+        holder.join(10)
+
+
 def test_staging_cancel_after_the_import_ended_is_refused_unpolled(owner_server):
     """An import that already ended has nothing to stop, even before a poll."""
     srv, client = owner_server
