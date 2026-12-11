@@ -55,8 +55,10 @@ stored value is written but never trusted (:func:`_candidate_full_sha`).
 """
 
 import os
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -72,6 +74,26 @@ logger = get_logger(__name__)
 # SQLite caps the number of bound parameters per statement; the import batches
 # can be thousands of files, so the ``IN`` list is chunked.
 _SHA_QUERY_CHUNK = 500
+
+_IMPORT_LOCK = threading.RLock()
+
+
+@contextmanager
+def serialised_import() -> Iterator[None]:
+    """Hold from the lookup that finds a file new to the commit of its row.
+
+    ``pixel_sha`` is not unique, so the lookup is all that keeps a file from
+    being added twice. An import that looks up while another holds this waits
+    until that one's rows are committed, and then finds them. The file is
+    written between the lookup and the insert, so that is inside too.
+
+    One lock for the process. It is reentrant, so an import started from
+    inside another on the same thread goes on instead of waiting on itself.
+    Never take it on the database writer thread: the holder waits on that
+    thread.
+    """
+    with _IMPORT_LOCK:
+        yield
 
 
 @dataclass(frozen=True)

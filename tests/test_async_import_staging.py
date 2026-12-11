@@ -1372,12 +1372,12 @@ def test_a_library_switch_waits_for_a_committed_upload_import(
     finish = threading.Event()
     real_import = picture_import_task.PictureImportTask._import_staged_files
 
-    def import_when_told(task):
+    def import_when_told(task, import_lock):
         started.set()
         # A switch that goes ahead cancels the task; stop waiting then.
         while not finish.wait(0.05) and not task._stop_event.is_set():
             continue
-        return real_import(task)
+        return real_import(task, import_lock)
 
     monkeypatch.setattr(
         picture_import_task.PictureImportTask, "_import_staged_files", import_when_told
