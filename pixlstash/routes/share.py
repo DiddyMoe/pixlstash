@@ -78,7 +78,9 @@ def create_router(server) -> APIRouter:
         pic = share_service.get_shared_picture(server.vault, pic_id)
         if not pic:
             return _not_found
-        fmt_lower = pic.format.lower() if pic.format else ""
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
 
         if fmt_lower != ext:
             return _not_found
@@ -197,7 +199,7 @@ def create_router(server) -> APIRouter:
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         try:
-            return shared_file_response(
+            response = shared_file_response(
                 handle,
                 media_type,
                 request,
@@ -206,5 +208,7 @@ def create_router(server) -> APIRouter:
         except (OSError, ValueError) as exc:
             logger.error("Refused shared picture id=%s: %s", pic_id, exc)
             return HTMLResponse(content="500 Internal Server Error", status_code=500)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     return router
