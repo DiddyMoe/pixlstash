@@ -32,7 +32,7 @@ from typing import Optional
 
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
+from pixlstash.database import DBPriority, client_error_text
 from pixlstash.db_models.dedup import (
     SCAN_COMPLETE,
     SCAN_FAILED,
@@ -268,7 +268,7 @@ class DedupScanTask(BaseTask):
             self._db.run_task(
                 DedupScanTask._mark_failed,
                 self._scan_id,
-                str(exc),
+                client_error_text(exc),
                 priority=DBPriority.IMMEDIATE,
             )
             raise

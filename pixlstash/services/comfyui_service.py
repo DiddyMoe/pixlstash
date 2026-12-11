@@ -34,6 +34,7 @@ from fastapi import HTTPException
 from websockets.sync.client import connect as ws_connect
 from sqlmodel import Session, select
 
+from pixlstash.database import client_error_text
 from pixlstash.db_models import (
     Character,
     Face,
@@ -2581,7 +2582,7 @@ def _process_comfyui_outputs(
             "Failed to import ComfyUI outputs of prompt %s: %s", prompt_id, exc
         )
         # An HTTPException's str() is "502: <detail>"; the detail is the sentence.
-        emit_failure(str(getattr(exc, "detail", None) or exc))
+        emit_failure(str(getattr(exc, "detail", None) or client_error_text(exc)))
     finally:
         # Every ending releases the lease: a leaked one keeps the card from
         # every other heavy tenant for the rest of the session.
