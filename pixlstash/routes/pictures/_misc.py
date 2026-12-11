@@ -59,6 +59,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
 )
 from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
     PredicateFilter,
     inbox_character_id,
     is_truthy_flag,
@@ -305,7 +306,9 @@ def register_routes(router, server):
             picture_ids = [
                 int(pic_id) for pic_id in raw_picture_ids if pic_id is not None
             ]
-        except (TypeError, ValueError):
+            if any(abs(pic_id) > _SQLITE_MAX_INT for pic_id in picture_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain integers"
             )

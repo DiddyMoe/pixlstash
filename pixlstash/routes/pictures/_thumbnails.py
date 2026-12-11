@@ -48,6 +48,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_cross_object_ids,
@@ -882,7 +883,7 @@ def register_routes(router, server):
                 try:
                     if int(raw_id) in scope_allowed:
                         filtered_ids.append(raw_id)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
             ids = filtered_ids
 
@@ -900,9 +901,11 @@ def register_routes(router, server):
         ids_int = []
         for raw_id in ids:
             try:
-                ids_int.append(int(raw_id))
-            except (TypeError, ValueError):
+                picture_id = int(raw_id)
+            except (TypeError, ValueError, OverflowError):
                 continue
+            if abs(picture_id) <= _SQLITE_MAX_INT:
+                ids_int.append(picture_id)
 
         penalised_tag_map = defaultdict(list)
         if ids_int and penalised_tag_set:
@@ -976,7 +979,7 @@ def register_routes(router, server):
             # picture's geometry, so they must come from the same snapshot.
             found = Picture.find(
                 session,
-                id=ids,
+                id=ids_int,
                 select_fields=[
                     "id",
                     "file_path",
