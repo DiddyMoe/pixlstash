@@ -414,12 +414,42 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_a_picture_marked_undecodable_is_held_once_its_drive_is_unplugged(tmp_path):
+    """The undecodable mark is pinned to a file that can no longer be stat'd,
+    so only an unreachable hold keeps the picture out."""
+    registry = UnprocessableImageRegistry()
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = _write_corrupt_jpeg(drive / "a.jpg")
+    assert registry.mark_unprocessable(1, path, reason="test fixture")
+    shutil.rmtree(drive)
+
+    assert registry.hold_if_unreachable(1, path)
+    assert registry.is_suppressed(1)
+
+
 @pytest.fixture(scope="module")
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
     root = tmp_path_factory.mktemp("unmounted")
     with Vault(image_root=str(root)) as vault:
         yield vault, root / "drive"
+
+
+def _listings_of(folder, monkeypatch) -> list[str]:
+    """Record each listing of *folder* from now on: on a dead mount each one
+    can wait out a timeout."""
+    listed: list[str] = []
+    target = os.path.realpath(folder)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if path == target:
+            listed.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return listed
 
 
 @pytest.mark.parametrize(
@@ -510,7 +540,7 @@ class _NoCaptionWorkflow:
     "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
 )
 def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
-    unmounted_vault, make_task, stored, held_by_another_stage, request
+    unmounted_vault, monkeypatch, make_task, stored, held_by_another_stage, request
 ):
     """A score or a caption is stored once: its finder looks only for a missing
     one, so a value written while the drive was out would stay after it is back."""
@@ -527,10 +557,12 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     )
     if held_by_another_stage:
         # Every stage that has the picture in a batch fails on it at once.
-        assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
+        assert vault.db.unprocessable_images.hold_if_unreachable(pic_id, path)
+    listed = _listings_of(drive, monkeypatch)
 
     make_task(vault.db, pic)._run_task()
 
+    assert len(listed) == 1
     assert vault.db.unprocessable_images.is_suppressed(pic_id)
     assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
 
@@ -539,7 +571,7 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
 )
 def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
-    unmounted_vault, held_by_another_stage, request
+    unmounted_vault, monkeypatch, held_by_another_stage, request
 ):
     """The finder looks only for a picture with no Face row, so a "no face" row
     written while the drive was out would stay after it is back."""
@@ -547,7 +579,7 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
     path = str(drive / f"faces-{request.node.callspec.id}.jpg")
     pic_id = _seed_picture(vault, path)
     if held_by_another_stage:
-        assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
+        assert vault.db.unprocessable_images.hold_if_unreachable(pic_id, path)
     task = FaceExtractionTask(
         vault.db,
         SimpleNamespace(keep_models_in_memory=True),
@@ -555,11 +587,13 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
     )
     # No model is loaded: a file that is not there never reaches detection.
     task._init_insightface_app = lambda: None
+    listed = _listings_of(drive, monkeypatch)
 
     task._run_task()
     for write in task.pending_writes:
         write.result()
 
+    assert len(listed) == 1
     assert vault.db.unprocessable_images.is_suppressed(pic_id)
     assert (
         vault.db.run_task(
@@ -1086,7 +1120,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
         # Each mark logs a warning: 1,000 lines a case.
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
         for picture_id in (held, *range(free + 1, free + 1000)):
-            registry.mark_unreachable(
+            registry.hold_if_unreachable(
                 picture_id, str(tmp_path / "unmounted" / f"{picture_id}.jpg")
             )
         suppressed = registry.active_suppressed_ids()
@@ -1124,7 +1158,7 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
             session.commit()
 
         vault.db.run_task(_make_work)
-        vault.db.unprocessable_images.mark_unreachable(
+        vault.db.unprocessable_images.hold_if_unreachable(
             held, str(tmp_path / "unmounted" / "held.jpg")
         )
 
@@ -1152,7 +1186,7 @@ class _ReadsOnlyFilesThatAreThere:
     "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
 )
 def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
-    unmounted_vault, tmp_path, held_by_another_stage, alone, request
+    unmounted_vault, tmp_path, monkeypatch, held_by_another_stage, alone, request
 ):
     """Read text is stored once: the finder looks only for an unread picture.
     The picture is held before the read, so a batch wholly on the unplugged
@@ -1161,7 +1195,7 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
     held_path = str(drive / f"ocr-{request.node.callspec.id}.jpg")
     held = _seed_picture(vault, held_path)
     if held_by_another_stage:
-        assert vault.db.unprocessable_images.mark_unreachable(held, held_path)
+        assert vault.db.unprocessable_images.hold_if_unreachable(held, held_path)
     pictures = [SimpleNamespace(id=held, file_path=held_path)]
     if not alone:
         readable_path = str(tmp_path / "readable.jpg")
@@ -1170,9 +1204,11 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
         readable = _seed_picture(vault, readable_path)
         pictures.append(SimpleNamespace(id=readable, file_path=readable_path))
     reader = _ReadsOnlyFilesThatAreThere()
+    listed = _listings_of(drive, monkeypatch)
 
     OcrTask(vault.db, reader, pictures)._run_task()
 
+    assert len(listed) == 1
     assert vault.db.unprocessable_images.is_suppressed(held)
     assert held_path not in reader.asked
     assert (

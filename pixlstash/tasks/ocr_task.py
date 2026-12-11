@@ -14,7 +14,6 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -124,9 +123,7 @@ class OcrTask(BaseTask):
             # folder that is there is stored as having no text; Read again still
             # tries it, so its stored text is kept unless a read succeeds.
             if not os.path.exists(path):
-                if self._db.unprocessable_images.mark_unreachable(
-                    pic.id, path
-                ) or file_location_is_unreachable(path, ()):
+                if self._db.unprocessable_images.hold_if_unreachable(pic.id, path):
                     held.add(pic.id)
                     continue
                 if not self._interactive:
@@ -159,10 +156,8 @@ class OcrTask(BaseTask):
             if path in lines_by_path:
                 continue
             # Held, not stored as having no text: the finder looks only for an
-            # unread picture. Another stage may have held it first.
-            if self._db.unprocessable_images.mark_unreachable(
-                pid, path
-            ) or file_location_is_unreachable(path, ()):
+            # unread picture.
+            if self._db.unprocessable_images.hold_if_unreachable(pid, path):
                 del results[pid]
             else:
                 failed.append(pid)

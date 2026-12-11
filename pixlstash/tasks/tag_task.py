@@ -508,7 +508,7 @@ class TagTask(BaseTask):
                 str(file_path),
             )
             return
-        registry.mark_unreachable(
+        registry.hold_if_unreachable(
             getattr(pic, "id", None),
             str(file_path),
             reason="tag source location is not mounted",

@@ -66,7 +66,7 @@ class PixelShaTask(BaseTask):
                 # changes: a requested duplicate scan waits for this finder to
                 # run out of work.
                 registry = self._db.unprocessable_images
-                if not registry.mark_unreachable(pic.id, str(file_path)):
+                if not registry.hold_if_unreachable(pic.id, str(file_path)):
                     registry.mark_unprocessable(
                         pic.id,
                         str(file_path),

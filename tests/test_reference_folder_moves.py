@@ -1442,7 +1442,7 @@ def _held_in_an_emptied_subfolder(server, folder_dir):
     [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
     os.remove(gone)
     holds = server.vault.db.unprocessable_images
-    holds.mark_unreachable(pic.id, gone)
+    holds.hold_if_unreachable(pic.id, gone)
     assert holds.is_suppressed(pic.id)
     return folder_id, pic
 

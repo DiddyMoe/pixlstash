@@ -89,7 +89,7 @@ class ThumbnailGenerationTask(BaseTask):
         if not os.path.exists(resolved):
             registry = getattr(self._db, "unprocessable_images", None)
             if registry is not None:
-                registry.mark_unreachable(getattr(pic, "id", None), str(resolved))
+                registry.hold_if_unreachable(getattr(pic, "id", None), str(resolved))
             return None
 
         img = ImageUtils.load_image_or_video(resolved)

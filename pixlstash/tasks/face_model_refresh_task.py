@@ -360,7 +360,7 @@ class FaceModelRefreshTask(BaseTask):
                         exc,
                     )
                     registry = self._db.unprocessable_images
-                    if not registry.mark_unreachable(pic.id, file_path):
+                    if not registry.hold_if_unreachable(pic.id, file_path):
                         registry.mark_unprocessable(
                             pic.id,
                             file_path,

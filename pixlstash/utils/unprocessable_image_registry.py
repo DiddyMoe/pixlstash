@@ -244,10 +244,10 @@ class UnprocessableImageRegistry:
         )
         return True
 
-    def mark_unreachable(
+    def hold_if_unreachable(
         self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
     ) -> bool:
-        """Record *picture_id* as unreachable: its file's whole LOCATION is gone.
+        """Hold *picture_id* out while its file's whole LOCATION is gone.
 
         The other half of :meth:`mark_unprocessable`, which refuses a file it
         cannot ``stat`` and defers to the missing-file purge - and the purge
@@ -269,7 +269,9 @@ class UnprocessableImageRegistry:
             reason: Short description, for the one-time log line.
 
         Returns:
-            ``True`` if a new mark was recorded.
+            ``True`` when the location is unreachable, whether the picture is
+            held now or was held already. An undecodable mark on the picture is
+            replaced, since a file that cannot be stat'd no longer keeps it.
         """
         if picture_id is None or not file_path:
             return False
@@ -279,9 +281,10 @@ class UnprocessableImageRegistry:
             return False
         pid = int(picture_id)
         with self._lock:
-            if pid in self._entries:
-                return False
-            if len(self._entries) >= self._max_entries:
+            existing = self._entries.get(pid)
+            if existing is not None and existing[1] is _UNREACHABLE:
+                return True
+            if existing is None and len(self._entries) >= self._max_entries:
                 logger.warning(
                     "UnprocessableImageRegistry: cap (%d) reached; NOT holding "
                     "picture id=%s path=%s as unreachable - it will keep being "
@@ -290,7 +293,7 @@ class UnprocessableImageRegistry:
                     pid,
                     file_path,
                 )
-                return False
+                return True
             # No signature: an unreachable file cannot be stat'd, and the
             # sentinel is what `_entry_is_live` reads to pick its predicate.
             self._entries[pid] = (str(file_path), _UNREACHABLE, _UNREACHABLE)

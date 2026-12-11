@@ -375,7 +375,7 @@ class ImageEmbeddingTask(BaseTask):
             if not file_path:
                 continue
             path = ImageUtils.resolve_picture_path(image_root, str(file_path))
-            if not registry.mark_unreachable(pid, str(path)):
+            if not registry.hold_if_unreachable(pid, str(path)):
                 registry.mark_unprocessable(
                     pid, path, reason="image could not be decoded"
                 )

@@ -98,7 +98,7 @@ class ColourSharesTask(BaseTask):
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is not None and path:
-            if not registry.mark_unreachable(pic.id, str(path)):
+            if not registry.hold_if_unreachable(pic.id, str(path)):
                 registry.mark_unprocessable(
                     pic.id, str(path), reason=reason, error=error
                 )

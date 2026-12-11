@@ -1360,7 +1360,7 @@ def test_a_held_picture_does_not_keep_the_backfill_from_draining():
         server.vault._work_planner.stop()
         for p in (held, scored):
             _prepare_for_scoring(server, p)  # embedding + NULL score
-        server.vault.db.unprocessable_images.mark_unreachable(
+        server.vault.db.unprocessable_images.hold_if_unreachable(
             held, os.path.join(temp_dir.name, "unmounted", "Bad1.png")
         )
 

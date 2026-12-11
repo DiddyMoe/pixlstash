@@ -10,7 +10,6 @@ from sqlalchemy import func
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, Quality
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.utils.quality.quality_utils import QualityUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -193,12 +192,12 @@ class QualityTask(BaseTask):
             if img is None:
                 # A picture on an unplugged drive is held, not scored: the finder
                 # looks only for a missing score, so a sentinel would stay after
-                # the drive is back. Another stage may have held it first.
+                # the drive is back.
                 registry = getattr(self._db, "unprocessable_images", None)
-                held = registry is not None and registry.mark_unreachable(
+                held = registry is not None and registry.hold_if_unreachable(
                     pic.id, file_path
                 )
-                if not (held or file_location_is_unreachable(file_path, ())):
+                if not held:
                     skipped_pics.append(pic)
             else:
                 shape_groups[img.shape].append((pic, img))

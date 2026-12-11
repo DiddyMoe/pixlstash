@@ -151,7 +151,7 @@ class DrawnFaceTask(BaseTask):
         registry = getattr(self._db, "unprocessable_images", None)
         reason = f"{why} in the drawn-face pass"
         if registry is not None:
-            if not registry.mark_unreachable(pic.id, path):
+            if not registry.hold_if_unreachable(pic.id, path):
                 registry.mark_unprocessable(pic.id, path, reason=reason, error=error)
             return
         logger.warning(

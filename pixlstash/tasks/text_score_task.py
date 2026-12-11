@@ -8,7 +8,6 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.quality import Quality
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -56,10 +55,10 @@ class TextScoreTask(BaseTask):
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
                 registry = getattr(self._db, "unprocessable_images", None)
-                held = registry is not None and registry.mark_unreachable(
+                held = registry is not None and registry.hold_if_unreachable(
                     pic.id, str(file_path)
                 )
-                if held or file_location_is_unreachable(str(file_path), ()):
+                if held:
                     continue
                 score = -1.0
             else:

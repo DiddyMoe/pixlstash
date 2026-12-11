@@ -1254,7 +1254,7 @@ def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path
     assert delete_resp.status_code == 200, delete_resp.text
     shutil.move(str(drive), str(tmp_path / "unplugged"))
     holds = server.vault.db.unprocessable_images
-    holds.mark_unreachable(pic_id, path)
+    holds.hold_if_unreachable(pic_id, path)
     assert holds.is_suppressed(pic_id)
 
     body = _delete_forever(client, False)

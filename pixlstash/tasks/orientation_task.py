@@ -26,7 +26,6 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
@@ -63,11 +62,9 @@ class OrientationTask(BaseTask):
             if not file_path:
                 continue
             # Held, not stored as 1, while its drive is unplugged: the finder
-            # looks only for a NULL orientation. Another stage may have held it
-            # first.
+            # looks only for a NULL orientation.
             if not os.path.exists(file_path) and (
-                self._db.unprocessable_images.mark_unreachable(pic.id, file_path)
-                or file_location_is_unreachable(file_path, ())
+                self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
             ):
                 continue
             # read_orientation never raises: an unreadable or orientation-less

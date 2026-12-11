@@ -998,7 +998,7 @@ def test_held_pictures_do_not_crowd_a_finder_window(
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
         unplugged = tmp_path / "unplugged"
         for pid in held:
-            assert vault.db.unprocessable_images.mark_unreachable(
+            assert vault.db.unprocessable_images.hold_if_unreachable(
                 pid, str(unplugged / f"{pid}.png")
             )
 
