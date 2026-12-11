@@ -14,6 +14,9 @@ Two gaps this pins, both "the contract declares a method and nothing calls it":
   charged the Florence-2 figure whichever plugin was about to run, so it billed
   for a model that was not loading and nothing for the one that was.
 
+The last section reuses the same stubs for a plugin that calls ``sys.exit()``
+while captioning.
+
 Deliberately Server-free and model-free: stub plugins and a stub engine are
 everything these paths touch (CLAUDE.md, "reuse the environment"), so the file
 costs milliseconds.
@@ -427,3 +430,28 @@ def test_joycaption_charges_for_a_cold_start():
     assert cold.estimated_vram_mb(1) == 0, (
         "a model already sitting on the CPU occupies no VRAM"
     )
+
+
+# ----------------------------------------------------------------------
+# 3. A plugin that exits costs its own work, not the run
+# ----------------------------------------------------------------------
+
+
+def test_a_description_plugin_that_exits_costs_its_captions_not_the_run(
+    install_plugins, monkeypatch
+):
+    """A SystemExit let out of the workflow fails the whole DescriptionTask."""
+
+    def _exit(*_args, **_kwargs):
+        raise SystemExit(3)
+
+    plugin = _StubPlugin("example_captioner")
+    install_plugins(plugin)
+    workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
+    pictures = [types.SimpleNamespace(id=1, file_path="/tmp/a.png")]
+
+    monkeypatch.setattr(plugin, "generate_descriptions", _exit)
+    assert workflow.generate_batch(pictures) == {}
+
+    monkeypatch.setattr(plugin, "init", _exit)
+    assert workflow.generate_batch(pictures, engine_override="example_captioner") == {}

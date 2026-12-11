@@ -134,7 +134,10 @@ class DescriptionWorkflow:
             if hasattr(plugin, "setup"):
                 plugin.setup(self._engine.device)
             plugin.init(params)
-        except Exception as exc:
+        # SystemExit too, here and around generate_descriptions below: let out,
+        # a plugin's sys.exit() would fail the whole DescriptionTask
+        # (BaseTask.run) instead of being handled like its other errors.
+        except (Exception, SystemExit) as exc:
             if is_vram_oom(exc):
                 # Transient: the card was full this second, not this plugin is
                 # broken. Let it out so the task retries the batch instead of
@@ -178,7 +181,7 @@ class DescriptionWorkflow:
                 pic_id = path_to_id.get(str(path))
                 if pic_id is not None:
                     results[pic_id] = caption
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             if is_vram_oom(exc):
                 logger.warning(
                     "Description plugin %r ran out of GPU memory while captioning: %s",
