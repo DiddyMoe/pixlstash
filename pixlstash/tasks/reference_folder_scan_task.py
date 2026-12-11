@@ -487,7 +487,9 @@ class ReferenceFolderScanTask(BaseTask):
                 if not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
-        self.changed_paths = self._rehash_changed_files(existing_by_path, disk_paths)
+        self.changed_paths = self._rehash_changed_files(
+            existing_by_path, disk_paths, unscanned_roots
+        )
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -1271,11 +1273,15 @@ class ReferenceFolderScanTask(BaseTask):
         )
 
     def _rehash_changed_files(
-        self, existing_by_path: dict[str, Picture], disk_paths: set[str]
+        self,
+        existing_by_path: dict[str, Picture],
+        disk_paths: set[str],
+        unscanned_roots: list[str],
     ) -> frozenset[str]:
         """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
-        files the watcher reported as changed, and return the ones that could
-        not be read, for the folder's next scan.
+        files the watcher reported as changed, and return the ones it could not
+        read or that lie under a subtree this scan did not enter, for the
+        folder's next scan.
 
         A rename is paired with its row by those two columns
         (:meth:`_match_moved_paths`), so a file saved over after it was indexed
@@ -1290,9 +1296,14 @@ class ReferenceFolderScanTask(BaseTask):
         """
         found: list[tuple[Picture, str, int]] = []
         unread: set[str] = set()
-        for path in sorted(self.changed_paths & disk_paths):
+        for path in sorted(self.changed_paths):
             picture = existing_by_path.get(path)
             if picture is None:
+                continue
+            if path not in disk_paths:
+                # Not looked for, so its row is kept and its edit waits too.
+                if any(path_is_within(path, root) for root in unscanned_roots):
+                    unread.add(path)
                 continue
             try:
                 size_bytes = os.path.getsize(path)

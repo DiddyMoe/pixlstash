@@ -397,14 +397,16 @@ def test_changed_files_a_scan_did_not_read_go_to_the_next_scan(
     retried._run_task()
 
 
+@pytest.mark.parametrize("unreadable", ["file", "folder"])
 def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
-    server, monkeypatch, tmp_path
+    server, monkeypatch, tmp_path, unreadable
 ):
     """A reported file the scan fails to read (held open by another program,
-    say) goes back to the finder, so the folder's next scan stores its hash."""
+    say), or whose folder it cannot list, goes back to the finder, so the
+    folder's next scan stores its hash."""
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
-    edited = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    edited = _make_image(os.path.join(folder_dir, "sub", "edited.png"), (10, 20, 30))
     _run_scan(server, folder_id, folder_dir)
     _make_image(edited, (200, 40, 90), size=64)
     finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
@@ -414,12 +416,19 @@ def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
     server.vault._on_reference_folder_fs_changed(folder_id, {edited})
     task = finder.find_task()
 
-    def unreadable(path):
+    def in_use(path):
         raise PermissionError(13, "in use by another process", path)
 
-    with monkeypatch.context() as m:
-        m.setattr(ImageUtils, "calculate_hash_from_file_path", unreadable)
-        task._run_task()
+    if unreadable == "file":
+        with monkeypatch.context() as m:
+            m.setattr(ImageUtils, "calculate_hash_from_file_path", in_use)
+            task._run_task()
+    else:
+        os.chmod(os.path.dirname(edited), 0o000)
+        try:
+            task._run_task()
+        finally:
+            os.chmod(os.path.dirname(edited), 0o755)
     finder.on_task_complete(task, None)
 
     # A later event makes the folder due again; it reports no file itself.
