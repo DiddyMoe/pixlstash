@@ -5137,6 +5137,7 @@ The engine is built in `VaultDatabase.__init__` and rebuilt by the restore path 
 |---|---|---|---|
 | Pool | `QueuePool size=5, max_overflow=10, pool_timeout=30` | SQLAlchemy default (not overridden) | Up to **15** concurrent connections, shared by the Starlette threadpool (handlers are plain `def`), the WorkPlanner finders, the TaskRunner workers and the writer thread. |
 | `connect_args={"timeout": …}` | `SQLITE_BUSY_TIMEOUT_S = 30` | `create_engine` | sqlite3 turns this into `PRAGMA busy_timeout`. Its 5 s default is shorter than a background task's write transaction, so readers hit "database is locked" instead of waiting. |
+| `hide_parameters` | `True` | `create_engine` | A failed statement's error text otherwise quotes the values bound to it (file paths, labels), and that text reaches the log and, where a handler passes it on, a client. The text keeps the statement. The hub's `HubEngine` and the engine `migrations/env.py` builds when Alembic is given a URL set it too. |
 | `journal_mode` | `WAL` | `init_database` | Readers do not block the single writer. |
 | `synchronous` | `NORMAL` | `init_database` | Safe with WAL; avoids an fsync per commit. |
 | `foreign_keys` | `ON` | `init_database` | SQLite defaults FK enforcement off. Relied on by e.g. `review_service`. |

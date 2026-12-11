@@ -978,6 +978,9 @@ def create_configured_engine(
         sqlite_url(db_path),
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
+        # A failed statement's error text reaches logs and, where a handler
+        # passes it on, clients; its bound values can be paths and labels.
+        hide_parameters=True,
     )
     # A flush whose rows need a server-filled value read back (``library_id``)
     # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
