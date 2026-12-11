@@ -9399,11 +9399,12 @@ function removeImagesById(imageIds) {
 }
 
 /**
- * How many pictures an export of *images* writes: `covers` counts a stack once,
- * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more.
+ * How many pictures an export of *images* writes: `covers` without whole
+ * stacks, which is every picture when the export *named* them by id and a
+ * stack once when it sends the view's query; `all` counts every picture in a
+ * stack, by its badge or by the members drawn, whichever is more.
  */
-function countExportPictures(images) {
+function countExportPictures(images, named) {
   const stacks = new Map();
   let singles = 0;
   for (const img of images) {
@@ -9419,21 +9420,28 @@ function countExportPictures(images) {
     stacks.set(stackId, entry);
   }
   let all = singles;
-  for (const { drawn, badge } of stacks.values()) all += Math.max(drawn, badge);
-  return { covers: singles + stacks.size, all };
+  let pictures = singles;
+  for (const { drawn, badge } of stacks.values()) {
+    all += Math.max(drawn, badge);
+    pictures += drawn;
+  }
+  return { covers: named ? pictures : singles + stacks.size, all };
 }
 
+// By id or by the view's query, as `exportPictureParams` sends them.
 function getExportCount() {
   const selected = new Set(
     selectedImageIds.value.map((id) => String(getPictureId(id))),
   );
+  const textOnly = searchStore.textMatchesOnly;
   return {
     selectedCount: countExportPictures(
       allGridImages.value.filter((img) =>
         selected.has(String(getPictureId(img?.id))),
       ),
+      textOnly || !selectionCoversView(),
     ),
-    totalCount: countExportPictures(allGridImages.value),
+    totalCount: countExportPictures(allGridImages.value, textOnly),
   };
 }
 
