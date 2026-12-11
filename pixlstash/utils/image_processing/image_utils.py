@@ -7,6 +7,7 @@ import os
 import piexif
 import piexif.helper
 import re
+import shutil
 import tempfile
 import uuid
 
@@ -1320,12 +1321,12 @@ class ImageUtils:
         created_at = ImageUtils.extract_created_at_from_metadata(
             image_bytes, fallback_file_path=source_file_path
         )
-        return ImageUtils.create_picture_from_bytes(
-            image_root_path=image_root_path,
-            image_bytes=image_bytes,
-            picture_uuid=picture_uuid,
-            pixel_sha=pixel_sha,
+        return ImageUtils._create_picture(
+            image_root_path,
+            BytesIO(image_bytes),
+            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
             created_at=created_at,
+            picture_uuid=picture_uuid,
             original_file_name=os.path.basename(source_file_path),
             subfolder=subfolder,
             move_from=source_file_path if move_source else None,
@@ -1342,7 +1343,6 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
-        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1368,13 +1368,41 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
-            move_from: A file holding *image_bytes* to move into place instead
-                of writing them out again, when it is on the destination's
-                filesystem.
         """
-        if not pixel_sha:
-            pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
+        return ImageUtils._create_picture(
+            image_root_path,
+            BytesIO(image_bytes),
+            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
+            created_at=created_at
+            or ImageUtils.extract_created_at_from_metadata(image_bytes),
+            picture_uuid=picture_uuid,
+            original_file_name=original_file_name,
+            output_dir=output_dir,
+            reference_folder_id=reference_folder_id,
+            subfolder=subfolder,
+        )
 
+    @staticmethod
+    def _create_picture(
+        image_root_path: str,
+        source: BinaryIO,
+        pixel_sha: str,
+        created_at: Optional[datetime],
+        picture_uuid: Optional[str] = None,
+        original_file_name: Optional[str] = None,
+        output_dir: Optional[str] = None,
+        reference_folder_id: Optional[int] = None,
+        subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
+    ) -> Picture:
+        """:meth:`create_picture_from_bytes`, reading the picture from *source*,
+        a binary file open for reading. A picture with no *created_at* is dated
+        now.
+
+        Args:
+            move_from: The file *source* reads, to move into place instead of
+                copying it when it is on the destination's filesystem.
+        """
         inferred_ext = ""
         if picture_uuid:
             inferred_ext = os.path.splitext(str(picture_uuid))[1].lower().lstrip(".")
@@ -1389,7 +1417,7 @@ class ImageUtils:
         thumb_cols: dict = {}
         is_video = False
         try:
-            with Image.open(BytesIO(image_bytes)) as img:
+            with Image.open(source) as img:
                 img_format = img.format or "PNG"
                 width, height = img.size
                 # Read here, from the image that is already open, rather than
@@ -1463,14 +1491,15 @@ class ImageUtils:
         # with os.replace: shutil.move copies over an existing file on Windows.
         with open(full_path, "xb") as f:
             if not move:
-                f.write(image_bytes)
+                source.seek(0)
+                shutil.copyfileobj(source, f)
         if move:
             os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.
             os.utime(full_path)
-        size_bytes = len(image_bytes)
+        size_bytes = os.path.getsize(full_path)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1511,10 +1540,6 @@ class ImageUtils:
             if not saved_thumb:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
 
-        if not created_at:
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=full_path
-            )
         if not created_at:
             created_at = datetime.now(timezone.utc)
 

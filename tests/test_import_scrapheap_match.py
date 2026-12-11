@@ -980,7 +980,10 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
     in between. The import must adopt the scan's row, not add a second one."""
     srv, client = owner_server
     data = _png_bytes(color=(66, 133, 199))
-    real = ImageUtils.create_picture_from_bytes
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
     scanned: list[int] = []
 
     def scan_gets_there_first(*args, **kwargs):
@@ -999,9 +1002,7 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
         scanned.append(srv.vault.db.run_task(index))
         return picture
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
-    )
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
 
     if path == "comfy":
         new_ids, _duplicates = _import_comfyui_outputs(srv, [(data, ".png")])
@@ -1020,7 +1021,7 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     """The scan's row has the pending sentinel but cannot see a sidecar that
     sits in staging; adopting it must give it the captions instead."""
     srv, client = owner_server
-    real = ImageUtils.create_picture_from_bytes
+    real = ImageUtils.create_picture_from_file
     scanned: list[int] = []
 
     def scan_gets_there_first(*args, **kwargs):
@@ -1042,7 +1043,7 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
         return picture
 
     monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
+        ImageUtils, "create_picture_from_file", staticmethod(scan_gets_there_first)
     )
     status = _staging_import(
         client,
