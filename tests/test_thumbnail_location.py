@@ -12,6 +12,7 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_DIR_NAME,
     WATERMARK_CACHE_SUFFIX,
     ImageUtils,
+    watermark_cache_suffix,
 )
 
 
@@ -89,11 +90,28 @@ def test_remove_thumbnail_clears_the_renders_beside_a_picture(tmp_path):
     _touch(os.path.join(root, "Mira", "e.png"))
     renders = [
         _touch(os.path.join(root, "Mira", f"e{suffix}.png"))
-        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
+        for suffix in (
+            WATERMARK_CACHE_SUFFIX,
+            f"{WATERMARK_CACHE_SUFFIX}-0123abcd",
+            ORIENTED_CACHE_SUFFIX,
+        )
     ]
 
-    assert ImageUtils.remove_thumbnail(root, "Mira/e.png") == 2
+    assert ImageUtils.remove_thumbnail(root, "Mira/e.png") == 3
     assert [path for path in renders if os.path.exists(path)] == []
+
+
+def test_remove_thumbnail_clears_a_render_marked_after_its_folder_was_read(tmp_path):
+    """A folder is read for renders once; one marked later is still found."""
+    root = str(tmp_path)
+    _touch(os.path.join(root, "Mira", "g.png"))
+    assert ImageUtils.remove_thumbnail(root, "Mira/g.png") == 0
+
+    suffix = watermark_cache_suffix(b"a mark no other test uses")
+    render = _touch(os.path.join(root, "Mira", f"g{suffix}.png"))
+
+    assert ImageUtils.remove_thumbnail(root, "Mira/g.png") == 1
+    assert not os.path.exists(render)
 
 
 def test_remove_thumbnail_leaves_files_beside_a_reference_picture(tmp_path):

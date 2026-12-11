@@ -58,6 +58,7 @@ from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
+    watermark_cache_suffix,
 )
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
@@ -70,6 +71,7 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
+from pixlstash.utils.watermark import get_default_watermark_bytes
 from tests.utils import bearer_client, mint_read_token
 
 
@@ -1063,7 +1065,7 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     assert served.status_code == 200, served.text
     assert served.content != b"an earlier version's render"
     if earlier.startswith("_watermarked"):
-        current = WATERMARK_CACHE_SUFFIX
+        current = watermark_cache_suffix(get_default_watermark_bytes())
     else:
         current = ORIENTED_CACHE_SUFFIX
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
