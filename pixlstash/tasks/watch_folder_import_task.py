@@ -38,7 +38,7 @@ from pixlstash.stacking import (
     parse_stack_tags_from_filename,
     parse_workflow_tag_from_filename,
 )
-from pixlstash.services import import_dedup_service
+from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.trusted_sqlite import _win32
@@ -135,6 +135,22 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         os.close(fd)
 
 
+def _came_in_after(source, binned_at: Optional[datetime]) -> bool:
+    """Whether the opened file *source* was written or put in its folder after
+    *binned_at*.
+
+    Most copy tools keep the source's mtime, but the copy's ctime (on Windows,
+    its creation time) is when it was put there. A file kept in the folder
+    since its picture was imported is older than the bin, and a new finder
+    offers it again on every start. A bin with no stamp has no time to compare.
+    """
+    if binned_at is None:
+        return False
+    opened = os.fstat(source.fileno())
+    came_in = max(opened.st_mtime, opened.st_ctime)
+    return datetime.fromtimestamp(came_in, tz=timezone.utc) > binned_at
+
+
 class WatchFolderImportTask(BaseTask):
     """Task that imports discovered files from watch folders."""
 
@@ -145,6 +161,7 @@ class WatchFolderImportTask(BaseTask):
         total_candidates: int,
         last_checked_updates: Optional[dict[int, float]] = None,
         finder=None,
+        vault=None,
     ):
         super().__init__(
             task_type="WatchFolderImportTask",
@@ -159,6 +176,8 @@ class WatchFolderImportTask(BaseTask):
         # paths that failed to import so it can drop them from its seen-paths
         # set and re-discover them on a later scan (transient-failure retry).
         self._finder = finder
+        # Restores a binned picture whose file came in again.
+        self._vault = vault
         self._last_checked_updates = {
             int(folder_id): float(last_checked)
             for folder_id, last_checked in (last_checked_updates or {}).items()
@@ -284,6 +303,8 @@ class WatchFolderImportTask(BaseTask):
         # Library-file full hashes the lookup below had to read, stored after
         # the loop so the next scan of a kept file need not read them again.
         learned: import_dedup_service.LearnedShas = {}
+        # Binned pictures whose files came in again, restored after the loop.
+        binned_ids: set[int] = set()
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -379,6 +400,20 @@ class WatchFolderImportTask(BaseTask):
                     self._db.image_root,
                     learned,
                 )
+                if (
+                    existing is not None
+                    and existing.deleted
+                    and _came_in_after(source, existing.deleted_at)
+                ):
+                    logger.info(
+                        "Not importing watched file %s: it came in after its "
+                        "picture %s was binned, which is restored instead",
+                        file_path,
+                        existing.id,
+                    )
+                    binned_ids.add(existing.id)
+                    self._processed_count += 1
+                    continue
                 if existing is not None:
                     logger.info(
                         "Not importing watched file %s: the library already has it "
@@ -536,6 +571,16 @@ class WatchFolderImportTask(BaseTask):
                             file_path,
                             exc,
                         )
+
+        if binned_ids:
+            matched_ids = sorted(binned_ids)
+            # A match purged since it was read does not come back.
+            restored_ids = scrapheap_service.restore_pictures(self._vault, matched_ids)
+            logger.info(
+                "Restored %s of the binned pictures %s that watched files matched.",
+                restored_ids,
+                matched_ids,
+            )
 
         if self._last_checked_updates:
 
