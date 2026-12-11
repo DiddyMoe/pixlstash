@@ -2037,6 +2037,11 @@ def apply_verdict_batch_in_session(
     batch_id = batch_id or new_batch_id()
     results: list[VerdictResult] = []
     event_picture_ids: set[int] = set()
+    # The union records a member whose score it clears before the commit. A
+    # later refused action rolls that score back, and nothing would then take
+    # the member out of the registry, so the actions record into a staging
+    # registry that is handed over only after the commit.
+    staged = InteractiveRescoreRegistry()
     try:
         for action in actions:
             verdict = action["verdict"]
@@ -2050,7 +2055,7 @@ def apply_verdict_batch_in_session(
                     actor,
                     source,
                     origin_client_id,
-                    registry=registry,
+                    registry=staged,
                     commit=False,
                 )
             elif verdict == VERDICT_KEEP_SEPARATE:
@@ -2071,6 +2076,8 @@ def apply_verdict_batch_in_session(
     except Exception:
         session.rollback()
         raise
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
 
     return {
         "batch_id": batch_id,

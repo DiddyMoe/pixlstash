@@ -297,26 +297,11 @@ def test_stacking_unions_tags_onto_every_member(server):
     assert _tags(server, ids[1]) == expected
 
 
-@pytest.mark.parametrize(
-    "stack",
-    [
-        lambda vault, sig: verdicts.apply_stack_verdict(
-            vault, sig, origin_client_id="tab-1"
-        ),
-        lambda vault, sig: verdicts.apply_verdict_batch(
-            vault,
-            [{"verdict": VERDICT_STACKED, "signature": sig}],
-            origin_client_id="tab-1",
-        ),
-        lambda vault, sig: verdicts.bulk_auto_stack(vault, origin_client_id="tab-1"),
-    ],
-    ids=["one group", "verdict batch", "auto-stack"],
-)
-def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server, stack):
-    # The tagger predicted the flaw on both, but only the first carries the tag,
-    # so only the first is charged for it until the union copies the tag over.
-    # The member is recorded for the tab that stacked, so that tab's card is
-    # refreshed once it is scored again, not after the whole scoring backlog.
+def _seed_a_pair_the_union_penalises(server) -> list[int]:
+    """Two exact copies with a watermark predicted on both, tagged on the first.
+
+    Only the first is charged for the flaw until the union copies the tag over.
+    """
     ids = _seed(
         server,
         [
@@ -344,11 +329,52 @@ def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server, s
 
     _run(server, predict)
     _scan(server)
+    return ids
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        lambda vault, sig: verdicts.apply_stack_verdict(
+            vault, sig, origin_client_id="tab-1"
+        ),
+        lambda vault, sig: verdicts.apply_verdict_batch(
+            vault,
+            [{"verdict": VERDICT_STACKED, "signature": sig}],
+            origin_client_id="tab-1",
+        ),
+        lambda vault, sig: verdicts.bulk_auto_stack(vault, origin_client_id="tab-1"),
+    ],
+    ids=["one group", "verdict batch", "auto-stack"],
+)
+def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server, stack):
+    # The member is recorded for the tab that stacked, so that tab's card is
+    # refreshed once it is scored again, not after the whole scoring backlog.
+    ids = _seed_a_pair_the_union_penalises(server)
     stack(server.vault, _one_signature(server))
     assert _tags(server, ids[1]) == {"watermark"}
     assert _picture(server, ids[1]).smart_score is None
     assert _picture(server, ids[0]).smart_score == 0.5
     assert server.vault.interactive_rescore_registry.snapshot() == {ids[1]: "tab-1"}
+
+
+def test_a_refused_verdict_batch_leaves_no_member_waiting_for_a_rescore(server):
+    """The second action is refused, so the batch rolls back the first one's
+    union and the member keeps its score. It is not left in the rescore
+    registry, where no rescore would ever take it out.
+    """
+    ids = _seed_a_pair_the_union_penalises(server)
+    with pytest.raises(DedupVerdictError, match="No duplicate group"):
+        verdicts.apply_verdict_batch(
+            server.vault,
+            [
+                {"verdict": VERDICT_STACKED, "signature": _one_signature(server)},
+                {"verdict": VERDICT_STACKED, "signature": "0" * 64},
+            ],
+            origin_client_id="tab-1",
+        )
+    assert _picture(server, ids[1]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {}
 
 
 def test_the_tag_union_skips_pipeline_sentinels(server):
