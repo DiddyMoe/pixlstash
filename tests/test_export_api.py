@@ -799,6 +799,13 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
         resp = client.get("/pictures/search", params=likeness)
         assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
         assert _exported_stems(client, likeness) == ["Bad1"]
+        # A search ranks what the listing returns, so a key the listing
+        # refuses is refused for a search and its export alike.
+        refused = [("query", "lighthouse"), ("full_sha", "x")]
+        for path in ("/pictures/search", "/pictures/export"):
+            resp = client.get(path, params=refused)
+            assert resp.status_code == 400, (path, resp.text)
+            assert resp.json()["detail"] == "Cannot filter pictures by 'full_sha'"
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
@@ -876,6 +883,12 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(score_smartly)
 
+        def import_from_a_folder(session):
+            session.get(Picture, in_library).import_source_folder = "/imports/coast"
+            session.commit()
+
+        server.vault.db.run_task(import_from_a_folder)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
@@ -892,6 +905,11 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
             # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
             "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
+            # A filter only the listing reads.
+            "import folder": (
+                [("import_source_folder", "/imports/coast")],
+                [in_library],
+            ),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view
