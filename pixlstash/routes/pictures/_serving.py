@@ -165,12 +165,10 @@ def derived_render(
     encoded = buf.getvalue()
     # Its validity rule is mtime against the source, so the next rotate
     # (which rewrites the original) invalidates it by itself.
+    # Through a temp file, never into the file in place: another request may
+    # be sending it, or about to take it as fresh.
     if cache_path is not None:
-        try:
-            with open(cache_path, "wb") as f:
-                f.write(encoded)
-        except OSError as exc:
-            logger.warning("Could not write derived-render cache: %s", exc)
+        ImageUtils._write_atomic(cache_path, encoded)
     return encoded, out_mime
 
 

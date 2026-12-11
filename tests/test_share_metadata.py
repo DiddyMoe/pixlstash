@@ -322,6 +322,22 @@ def test_a_plain_share_link_never_sends_the_watermarked_render_cache(
     )
 
 
+def test_a_render_cache_is_replaced_not_written_into(env, turned_png_files):
+    """A request that finds the cache sends the file it opened, so one that
+    renders again must not write into that file: the first would send the
+    new render cut short, or an empty file if it opened it mid-write."""
+    oriented = turned_png_files.oriented
+    with open(oriented, "wb") as f:
+        f.write(env.files["real_exif_png"])
+    stale = os.path.getmtime(turned_png_files.source) - 60
+    os.utime(oriented, (stale, stale))
+    with open(oriented, "rb") as sending:
+        assert _plain(
+            _via_share_link(env, "turned_png", strip_metadata=False, watermark=False)
+        )
+        assert sending.read() == env.files["real_exif_png"]
+
+
 def test_new_share_links_strip_and_the_owner_can_change_one(env):
     r = env.client.post(
         f"{API_PREFIX}/users/me/token",
