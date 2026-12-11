@@ -321,6 +321,23 @@ class VideoUtils:
         return _movie_created_at(dict(_boxes(memoryview(data))).get(b"moov", b""))
 
     @staticmethod
+    def extract_created_at_from_file(file_path: str) -> Optional[datetime]:
+        """The recording time in an MP4 or MOV file's movie header, as
+        ``extract_created_at_from_bytes`` reads it, but off the file: only the
+        box headers and the ``moov`` box are read, not the media data.
+
+        Returns ``None`` when the file carries no time or cannot be parsed.
+        """
+        try:
+            with open(file_path, "rb") as handle:
+                moov = _read_moov(handle, os.fstat(handle.fileno()).st_size)
+                return _movie_created_at(moov)
+        # OverflowError: a version 1 header can record a time past datetime's range.
+        except (struct.error, ValueError, OverflowError) as exc:
+            logger.debug("Could not read the movie header of %s: %s", file_path, exc)
+            return None
+
+    @staticmethod
     def describe(file_path: str) -> Optional[dict]:
         """What OpenCV says about a video, or ``None`` if it cannot open it.
 
