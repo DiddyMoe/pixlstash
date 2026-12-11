@@ -532,7 +532,8 @@ class Florence2Service:
         (``<OPEN_VOCABULARY_DETECTION>`` when a *prompt* phrase is supplied)
         and returns labelled bounding boxes.
 
-        Coordinates are returned in **original picture pixels** as ``xyxy``.
+        Coordinates are returned in **original picture pixels** as ``xyxy``, on
+        the picture as displayed (EXIF orientation applied), as face boxes are.
         Florence emits scale-invariant normalised bins (0-1000), so passing each
         image's *original* size to ``post_process_generation`` dequantises
         straight back to original pixels - independent of the ``max_dim`` resize
@@ -576,6 +577,7 @@ class Florence2Service:
             num_beams=3,
             max_new_tokens=max_new_tokens,
             max_dim=max_dim,
+            exif_transpose=True,
         )
 
     def describe_regions(self, image_paths: list, max_dim: int = 1024) -> dict:
