@@ -654,6 +654,27 @@ def test_staging_zip_unpacks_off_the_event_loop(owner_server, monkeypatch):
     assert on_loop == [False]
 
 
+def test_one_shot_zip_unpacks_off_the_event_loop(owner_server, monkeypatch):
+    """The one-shot import unpacks a zip off the loop, as the staged one does."""
+    _srv, client = owner_server
+    zip_data = _zip_bytes({"a.png": _png_bytes()})
+    on_loop = []
+    real_zipfile = zipfile.ZipFile
+
+    def recording_zipfile(*args, **kwargs):
+        on_loop.append(_loop_running())
+        return real_zipfile(*args, **kwargs)
+
+    monkeypatch.setattr(import_routes.zipfile, "ZipFile", recording_zipfile)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("bundle.zip", zip_data, "application/zip"))],
+    )
+    assert r.status_code == 200, r.text
+    assert on_loop == [False]
+    assert wait_for_import_task(client, r.json()["task_id"])["imported_count"] == 1
+
+
 def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
     """A cancel during extraction stops it instead of filling a removed dir."""
     srv, client = owner_server
