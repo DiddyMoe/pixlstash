@@ -297,9 +297,26 @@ def test_stacking_unions_tags_onto_every_member(server):
     assert _tags(server, ids[1]) == expected
 
 
-def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server):
+@pytest.mark.parametrize(
+    "stack",
+    [
+        lambda vault, sig: verdicts.apply_stack_verdict(
+            vault, sig, origin_client_id="tab-1"
+        ),
+        lambda vault, sig: verdicts.apply_verdict_batch(
+            vault,
+            [{"verdict": VERDICT_STACKED, "signature": sig}],
+            origin_client_id="tab-1",
+        ),
+        lambda vault, sig: verdicts.bulk_auto_stack(vault, origin_client_id="tab-1"),
+    ],
+    ids=["one group", "verdict batch", "auto-stack"],
+)
+def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server, stack):
     # The tagger predicted the flaw on both, but only the first carries the tag,
     # so only the first is charged for it until the union copies the tag over.
+    # The member is recorded for the tab that stacked, so that tab's card is
+    # refreshed once it is scored again, not after the whole scoring backlog.
     ids = _seed(
         server,
         [
@@ -327,17 +344,11 @@ def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server):
 
     _run(server, predict)
     _scan(server)
-    _run(
-        server,
-        verdicts.apply_stack_verdict_in_session,
-        _one_signature(server),
-        None,
-        [],
-        None,
-    )
+    stack(server.vault, _one_signature(server))
     assert _tags(server, ids[1]) == {"watermark"}
     assert _picture(server, ids[1]).smart_score is None
     assert _picture(server, ids[0]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {ids[1]: "tab-1"}
 
 
 def test_the_tag_union_skips_pipeline_sentinels(server):
@@ -3428,7 +3439,7 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
     class FakeDatabase:
-        def run_task(self, func, *args):
+        def run_task(self, func, *args, **kwargs):
             assert func is verdicts.bulk_auto_stack_in_session
             return {
                 "dry_run": False,
@@ -3438,6 +3449,7 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
 
     class FakeVault:
         db = FakeDatabase()
+        interactive_rescore_registry = None
 
         def notify(self, event_type, payload):
             notifications.append((event_type, payload))

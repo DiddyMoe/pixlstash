@@ -138,6 +138,7 @@ from pixlstash.services.stack_membership import (
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
+    InteractiveRescoreRegistry,
     invalidate_on_anchor_change,
     invalidate_on_anomaly_change,
 )
@@ -369,7 +370,11 @@ def _upsert_verdict(
 
 
 def apply_metadata_union_in_session(
-    session: Session, picture_ids: list[int], stack_id: int
+    session: Session,
+    picture_ids: list[int],
+    stack_id: int,
+    registry: Optional[InteractiveRescoreRegistry] = None,
+    origin_client_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Union tags, membership, score and (where safe) characters across a stack.
 
@@ -382,6 +387,11 @@ def apply_metadata_union_in_session(
         picture_ids: The stack's members.
         stack_id: The stack they were just placed in; the project / set union
             reconciles over the whole stack, not only over the group.
+        registry: The vault's interactive rescore registry, when a user's
+            action runs the union. A member whose smart score the tag copy
+            clears is refreshed in the asking tab as soon as it is scored
+            again, rather than when the whole scoring backlog finishes.
+        origin_client_id: The asking tab, recorded with each such member.
 
     Returns:
         A summary of what changed, for the action receipt.
@@ -415,7 +425,11 @@ def apply_metadata_union_in_session(
     tags_added = 0
     # A copied flaw tag lets the scorer charge that member's prediction for it.
     with invalidate_on_anomaly_change(
-        session, picture_ids, context="union duplicate tags"
+        session,
+        picture_ids,
+        context="union duplicate tags",
+        registry=registry,
+        origin_client_id=origin_client_id,
     ):
         for picture_id in picture_ids:
             for tag in sorted(union - tags_by_picture.get(picture_id, set())):
@@ -841,6 +855,7 @@ def apply_stack_verdict_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
     commit: bool = True,
 ) -> VerdictResult:
     """Stack a group's members and remember the decision.
@@ -864,6 +879,7 @@ def apply_stack_verdict_in_session(
         source: WS-envelope source, likewise read from the request (§21 origin
             discipline: never from a contextvar, which is dead on this thread).
         origin_client_id: WS-envelope per-tab origin, likewise.
+        registry: Passed to :func:`apply_metadata_union_in_session`.
 
     Returns:
         The :class:`VerdictResult` behind the action receipt. ``skipped`` names
@@ -984,7 +1000,9 @@ def apply_stack_verdict_in_session(
     undo_targets = _undo_targets(session, included)
     before = _capture_state(session, undo_targets)
     stack_id = _stack_members(session, included, cover_id)
-    union = apply_metadata_union_in_session(session, included, stack_id)
+    union = apply_metadata_union_in_session(
+        session, included, stack_id, registry, origin_client_id
+    )
     _upsert_verdict(
         session,
         signature=signature,
@@ -1706,6 +1724,7 @@ def bulk_auto_stack_in_session(
     source: str = "external",
     origin_client_id: Optional[str] = None,
     skip_signatures: Optional[Iterable[str]] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1736,6 +1755,7 @@ def bulk_auto_stack_in_session(
         skip_signatures: Groups to leave out. A paged run passes the ones an
             earlier page failed on: a refused group stays unresolved, so it
             would otherwise head every later page.
+        registry: Passed to :func:`apply_metadata_union_in_session`.
 
     Raises:
         HTTPException: ``409`` before anything is written when ``batch_id``
@@ -1837,6 +1857,7 @@ def bulk_auto_stack_in_session(
                 actor=actor,
                 source=source,
                 origin_client_id=origin_client_id,
+                registry=registry,
             )
         except (DedupVerdictError, HTTPException) as exc:
             # One unstackable group must never abort the run: every earlier group
@@ -1961,6 +1982,7 @@ def apply_stack_verdict(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     _notify_pictures_changed(vault, result.event_picture_ids, origin_client_id, source)
     return result
@@ -1999,6 +2021,7 @@ def apply_verdict_batch_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Apply one frontend bulk gesture as one transaction and undo unit.
 
@@ -2027,6 +2050,7 @@ def apply_verdict_batch_in_session(
                     actor,
                     source,
                     origin_client_id,
+                    registry=registry,
                     commit=False,
                 )
             elif verdict == VERDICT_KEEP_SEPARATE:
@@ -2071,6 +2095,7 @@ def apply_verdict_batch(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
     _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
@@ -2139,6 +2164,7 @@ def bulk_auto_stack(
         source,
         origin_client_id,
         list(skip_signatures or []),
+        registry=vault.interactive_rescore_registry,
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])
