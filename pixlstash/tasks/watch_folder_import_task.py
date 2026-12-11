@@ -40,6 +40,7 @@ from pixlstash.stacking import (
 )
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.portable_identity import _fsync_file_and_parent
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.trusted_sqlite import _win32
 
@@ -439,7 +440,14 @@ class WatchFolderImportTask(BaseTask):
                     if bool(candidate.get("delete_after_import", False)):
                         opened = os.fstat(source.fileno())
                         delete_paths.append(
-                            (file_path, folder, (opened.st_dev, opened.st_ino))
+                            (
+                                file_path,
+                                folder,
+                                (opened.st_dev, opened.st_ino),
+                                ImageUtils.resolve_picture_path(
+                                    self._db.image_root, pic.file_path
+                                ),
+                            )
                         )
                 except Exception as exc:
                     logger.warning(
@@ -515,7 +523,7 @@ class WatchFolderImportTask(BaseTask):
             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
-                for file_path, folder, imported in delete_paths:
+                for file_path, folder, imported, copy in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
                     file_folder = os.path.dirname(file_path)
@@ -529,6 +537,9 @@ class WatchFolderImportTask(BaseTask):
                         )
                         continue
                     try:
+                        # The library copy may still be only in the page
+                        # cache, and a power cut then would lose both copies.
+                        _fsync_file_and_parent(copy)
                         _remove_within(file_path, folder, imported)
                     except Exception as exc:
                         logger.warning(
