@@ -65,6 +65,7 @@ import { useSearchBarSync } from "./composables/useSearchBarSync";
 import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
+import { isImeKey } from "./utils/keyboard";
 import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
 
 import SideBar from "./components/panels/SideBar.vue";
@@ -340,6 +341,18 @@ const {
 });
 
 useSearchBarSync();
+
+// An input method's Escape or Enter (dropping a composition, picking a
+// candidate) belongs to the input method: stop it before an overlay closes or
+// an Enter handler submits on it. Added in setup, not onMounted: children add
+// their own window capture listeners when they mount, before App does, and
+// this must run first.
+function stopImeKey(e) {
+  if ((e.key === "Escape" || e.key === "Enter") && isImeKey(e)) {
+    e.stopImmediatePropagation();
+  }
+}
+window.addEventListener("keydown", stopImeKey, true);
 
 useGlobalKeydown({
   gridContainer,
@@ -1128,6 +1141,7 @@ onBeforeUnmount(() => {
   tasksStore.stopPolling();
   if (stopOpenSettings) stopOpenSettings();
   window.removeEventListener("resize", updateIsMobile);
+  window.removeEventListener("keydown", stopImeKey, true);
   if (mainAreaResizeObserver) {
     mainAreaResizeObserver.disconnect();
     mainAreaResizeObserver = null;
