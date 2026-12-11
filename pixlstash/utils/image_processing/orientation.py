@@ -314,6 +314,10 @@ def exif_transposed_frames(img: Image.Image) -> tuple[Image.Image, dict]:
         img.seek(index)
         later.append(exif_transposed(img))
         durations.append(img.info.get("duration", 0))
+    if first.info.get("default_image"):
+        # The first frame is a still outside the animation, and ``save``
+        # times only the frames after it.
+        del durations[0]
     return first, {
         "save_all": True,
         "append_images": later,
