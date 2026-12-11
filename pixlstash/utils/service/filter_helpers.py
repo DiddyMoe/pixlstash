@@ -884,10 +884,8 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
     """Picture ids matching a character filter (excluding soft-deleted).
 
     ``"UNASSIGNED"`` means a picture that has at least one face whose
-    ``character_id`` is NULL and *no* face assigned to any character - the same
-    EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
-    ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``.
+    ``character_id`` is NULL and *no* face assigned to any character. A numeric
+    id matches pictures having a Face with that ``character_id``.
     """
     base = (
         select(Face.picture_id)
