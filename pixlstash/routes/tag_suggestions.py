@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import tag_scan_service, tag_suggestion_service
+from pixlstash.services import tag_suggestion_service
+from pixlstash.tasks.tag_scan_task import TagScanTask
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 
@@ -104,16 +105,12 @@ class ScanRequest(BaseModel):
     project: Optional[str] = "PixlTagger"
 
 
-class ScanResultResponse(BaseModel):
-    """Result of a tag scan."""
+class ScanJobResponse(BaseModel):
+    """A tag scan queued on the task runner."""
 
-    model_config = ConfigDict(extra="allow")
-
+    status: str
+    task_id: str
     tag: str
-    count: int
-    added: int = 0
-    removed: int = 0
-    scanned: int = 0
 
 
 class BulkResultResponse(BaseModel):
@@ -474,18 +471,23 @@ def create_router(server) -> APIRouter:
         "/tag_suggestions/scan",
         summary="Scan a tag for near-neighbour label disagreements",
         description=(
-            "Runs the near-neighbour scan for the tag and rebuilds its PENDING "
-            "suggestions (reviewed rows are kept). Synchronous - fast on a typical vault."
+            "Queues the near-neighbour scan for the tag on the task runner and "
+            "returns its job. The scan rebuilds the tag's PENDING suggestions "
+            "(reviewed rows are kept), which GET /tag_suggestions lists once it "
+            "ends. 503 when the task runner is not available."
         ),
-        response_model=ScanResultResponse,
+        response_model=ScanJobResponse,
     )
     def scan_tag_suggestions(payload: ScanRequest):
         tag = (payload.tag or "").strip()
         if not tag:
             raise HTTPException(status_code=400, detail="tag is required")
-        return tag_scan_service.scan_tag(
-            server.vault, tag, project=payload.project or None
+        task_id = server.vault.submit_task(
+            TagScanTask(server.vault, tag, payload.project or None)
         )
+        if task_id is None:
+            raise HTTPException(status_code=503, detail="Task runner not available.")
+        return {"status": "queued", "task_id": task_id, "tag": tag}
 
     @router.post(
         "/tag_suggestions/bulk-accept",
