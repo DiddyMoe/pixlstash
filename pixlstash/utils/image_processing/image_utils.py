@@ -726,8 +726,29 @@ class ImageUtils:
             return None
 
     @staticmethod
+    def read_icc_profile(file_path: str) -> Optional[bytes]:
+        """Return the colour profile stored in an image file, or None.
+
+        For a thumbnail rendered from :meth:`load_image_or_video`'s array,
+        which has none. Opening reads only the header. A video, or any file
+        Pillow cannot open, gives None.
+        """
+        try:
+            with Image.open(file_path) as img:
+                return img.info.get("icc_profile")
+        except OSError:
+            return None
+
+    @staticmethod
     def _encode_thumbnail(pil_img: Image.Image) -> Optional[bytes]:
-        """Encode a PIL image as a WebP thumbnail and return the bytes."""
+        """Encode a PIL image as a WebP thumbnail and return the bytes.
+
+        Keeps the image's colour profile when it describes RGB, which is what
+        a WebP holds: a CMYK or grey profile would misdescribe those colours.
+        """
+        icc_profile = pil_img.info.get("icc_profile")
+        if icc_profile and icc_profile[16:20] != b"RGB ":
+            icc_profile = None
         buf = BytesIO()
         try:
             pil_img.save(
@@ -735,6 +756,7 @@ class ImageUtils:
                 format=THUMBNAIL_FORMAT,
                 quality=THUMBNAIL_QUALITY,
                 method=THUMBNAIL_WEBP_METHOD,
+                icc_profile=icc_profile,
             )
         except Exception as exc:
             logger.error("Error encoding thumbnail bytes: %s", exc)
