@@ -315,6 +315,9 @@ def find_pictures_by_text(
                     "Ignoring invalid character_ids value %r in /pictures/search request",
                     _v,
                 )
+        # In id order, as the listing reads them, so that a difference starts
+        # from the same person in both.
+        search_character_id_list = sorted(set(search_character_id_list))
         if search_character_id_list:
             search_character_mode_raw = query_params.get("character_mode", "union")
             search_character_mode = (

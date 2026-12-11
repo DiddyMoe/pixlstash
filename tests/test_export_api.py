@@ -889,6 +889,24 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(import_from_a_folder)
 
+        lookout = client.post("/characters", json={"name": "Lookout"}).json()[
+            "character"
+        ]["id"]
+
+        def link_lookout(session):
+            session.add(
+                Face(
+                    picture_id=scored,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=lookout,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_lookout)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
@@ -909,6 +927,16 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "import folder": (
                 [("import_source_folder", "/imports/coast")],
                 [in_library],
+            ),
+            # The grid takes a difference of people from the lowest id,
+            # whatever order the request names them in.
+            "people, difference": (
+                [
+                    ("character_ids", lookout),
+                    ("character_ids", char_id),
+                    ("character_mode", "difference"),
+                ],
+                [in_person],
             ),
         }
         for name, (view, expected) in views.items():
