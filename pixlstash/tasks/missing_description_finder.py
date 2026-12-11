@@ -113,6 +113,13 @@ class MissingDescriptionFinder(BaseTaskFinder):
         selected = self._filter_and_claim(first_pics, batch_limit)
         if not selected:
             return None
+        captioner = first_engine or active_plugin
+        with self._claim_lock:
+            # A batch that failed during this sweep's read frees its pictures
+            # only after its wait is recorded, so a claim of them sees it here.
+            if self._waits_until.get(captioner, 0.0) > now:
+                self._claimed_picture_ids.difference_update(p.id for p in selected)
+                return None
 
         task = DescriptionTask(
             database=self._db,
@@ -123,7 +130,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
         )
         # The active captioner can change before the task ends, so the task
         # counts for the captioner it is handed out to.
-        self._captioner_of[task.id] = first_engine or active_plugin
+        self._captioner_of[task.id] = captioner
         return task
 
     def on_task_complete(self, task, error) -> None:

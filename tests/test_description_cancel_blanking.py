@@ -531,6 +531,33 @@ def test_a_batch_counts_for_the_captioner_it_was_handed_out_to(monkeypatch):
     )
 
 
+def test_a_batch_that_fails_during_a_sweep_is_not_handed_out_again():
+    """The planner frees a task's slot before it calls the finder's completion
+    callback, so a sweep can read candidates while a failed batch's wait is
+    recorded and its pictures released."""
+    db = _StubDB()
+    _seed(db, 1)
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        description_batch_size=lambda: 8,
+        description_workflow=None,
+    )
+    finder = MissingDescriptionFinder(db, lambda: engine)
+    task = finder.find_task()
+    read = db.run_immediate_read_task
+
+    def read_while_the_task_fails(func, *args, **kwargs):
+        pictures = read(func, *args, **kwargs)
+        db.run_immediate_read_task = read
+        finder.on_task_complete(task, RuntimeError("fake: Florence-2 did not load"))
+        return pictures
+
+    db.run_immediate_read_task = read_while_the_task_fails
+    assert finder.find_task() is None, (
+        "a batch that failed while a sweep read its candidates was handed out again"
+    )
+
+
 @pytest.mark.parametrize(
     ("persons_value", "model_gives_it"),
     [
