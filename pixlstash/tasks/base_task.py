@@ -75,7 +75,8 @@ class BaseTask(ABC):
         self.vram_oom_attempts = 0
         self._done_event = threading.Event()
         self._cancel_event = threading.Event()
-        # The runner's cancel generations when it was queued; see
+        # The runner's cancel generations when it was queued (a CPU-queue
+        # task's preempt one when it asks for GPU memory); see
         # ``TaskRunner._refusal_locked``.
         self._runner_generations = (0, 0)
 

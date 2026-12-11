@@ -387,8 +387,16 @@ class TaskRunner:
                 exc,
             )
             need_mb = 0
-        if task.queue_type != QueueType.GPU and need_mb <= 0:
-            return True, None
+        if task.queue_type != QueueType.GPU:
+            if need_mb <= 0:
+                return True, None
+            # A preempt leaves the CPU queue alone, so for this task only a
+            # preempt from here on counts, should it be leased GPU memory.
+            with self._active_task_lock:
+                task._runner_generations = (
+                    task._runner_generations[0],
+                    self._preempt_generation,
+                )
         try:
             lease = self._arbiter.try_light(
                 task.type,
@@ -453,12 +461,13 @@ class TaskRunner:
         timer.start()
         return False, None
 
-    def _refusal_locked(self, task: BaseTask) -> Optional[str]:
+    def _refusal_locked(self, task: BaseTask, lease: Optional[Lease]) -> Optional[str]:
         """Why *task*, about to start, must be cancelled; None if it may run.
 
         Call under ``_active_task_lock``, which the cancels bump their
         generation under: either they find the task registered or it finds
-        the bumped generation here.
+        the bumped generation here. A preempt counts for the tasks it would
+        stop running (``_on_gpu``): GPU-queue ones and ones leased GPU memory.
         """
         if self._stop.is_set():
             return "runner stopped before the task ran"
@@ -467,7 +476,10 @@ class TaskRunner:
             return "drained from the queue"
         if (
             preempt_generation != self._preempt_generation
-            and task.queue_type == QueueType.GPU
+            and (
+                task.queue_type == QueueType.GPU
+                or (lease is not None and not lease.on_cpu)
+            )
             and not self._interactive(task)
         ):
             return self._preempt_reason
@@ -739,7 +751,7 @@ class TaskRunner:
         error: Optional[BaseException] = None
         thread_ident = threading.current_thread().ident
         with self._active_task_lock:
-            refusal = self._refusal_locked(task)
+            refusal = self._refusal_locked(task, lease)
             if refusal is None:
                 self._active_tasks[thread_ident] = task
                 if lease is not None and not lease.on_cpu:

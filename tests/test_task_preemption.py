@@ -835,3 +835,43 @@ def test_a_refused_task_ends_cancelled_when_its_lease_will_not_release():
     finally:
         arbiter.let_through.set()
         runner.stop()
+
+
+class _LeasedCpuTask(BaseTask):
+    """A CPU-queue task that asks for GPU memory, as a plugin's may."""
+
+    @property
+    def queue_type(self):
+        return QueueType.CPU
+
+    def estimated_vram_mb(self):
+        return 512
+
+    def _run_task(self):
+        return "done"
+
+
+def test_a_cpu_queue_task_leased_gpu_memory_across_a_preempt_never_runs():
+    """Off its queue but not yet started, it would start on the card the
+    preempt is clearing; one still in the CPU queue is left alone."""
+    arbiter = _HeldAdmission(_OneCard(), usage=lambda: None)
+    runner = TaskRunner(name="leased-before-start", resource_arbiter=arbiter)
+    endings = {}
+    runner.add_task_complete_callback(
+        lambda task, error: endings.__setitem__(task.type, error)
+    )
+    runner.start()
+    held, queued = _LeasedCpuTask("HeldTask"), _LeasedCpuTask("QueuedTask")
+    try:
+        runner.submit(held)
+        assert arbiter.admitting.wait(5)
+        runner.submit(queued)
+        runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        arbiter.let_through.set()
+        assert _until(lambda: len(endings) == 2)
+        assert held.started_at is None, "the preempted task ran"
+        assert type(endings["HeldTask"]) is TaskCancelledError
+        assert queued.status.value == "completed", "the queued task was preempted"
+    finally:
+        arbiter.let_through.set()
+        runner.stop()
