@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -80,33 +81,59 @@ def _boxes(data):
         pos += size
 
 
-def _mp4_tags(handle, file_size: int) -> dict:
-    """The text tags of an MP4 or MOV file, read off its ``moov`` box.
+def _find_box(handle, start: int, end: int, kind: bytes):
+    """The offset and size of the payload of the first *kind* box among the
+    boxes laid end to end in *handle* from *start* to *end*, or ``None``.
 
-    Top-level boxes are stepped over by their size, so the media data is never
-    read whichever side of it ``moov`` is on.
+    Boxes are stepped over by their size, so no payload is read.
     """
-    moov = b""
-    pos = 0
-    while pos + 8 <= file_size:
+    pos = start
+    while pos + 8 <= end:
         handle.seek(pos)
         header = handle.read(16)
-        size, kind = struct.unpack_from(">I4s", header)
+        size, found = struct.unpack_from(">I4s", header)
         skip = 8
         if size == 1:
             size, skip = struct.unpack_from(">Q", header, 8)[0], 16
         elif size == 0:
-            size = file_size - pos
+            size = end - pos
         if size < skip:
             break
-        if kind == b"moov":
-            if size > _MAX_TAG_BYTES:
-                raise ValueError(f"its moov box is {size} bytes")
-            handle.seek(pos + skip)
-            moov = memoryview(handle.read(size - skip))
-            break
+        if found == kind:
+            return pos + skip, size - skip
         pos += size
+    return None
 
+
+def _read_moov(handle, file_size: int):
+    """The payload of an MP4 or MOV file's top-level ``moov`` box, or ``b""``.
+
+    The media data is never read, whichever side of it ``moov`` is on.
+    """
+    box = _find_box(handle, 0, file_size, b"moov")
+    if box is None:
+        return b""
+    offset, size = box
+    if size > _MAX_TAG_BYTES:
+        raise ValueError(f"its moov box is {size} bytes")
+    handle.seek(offset)
+    return memoryview(handle.read(size))
+
+
+def _movie_created_at(header) -> Optional[datetime]:
+    """The recording time in a movie header (``mvhd``) payload, if it has one."""
+    if not header or header[0] not in (0, 1):
+        return None
+    # [version:1][flags:3][creation_time:4, or 8 in version 1]
+    seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
+    if seconds == 0:
+        return None  # Not recorded.
+    return _MP4_EPOCH + timedelta(seconds=seconds)
+
+
+def _mp4_tags(handle, file_size: int) -> dict:
+    """The text tags of an MP4 or MOV file, read off its ``moov`` box."""
+    moov = _read_moov(handle, file_size)
     tags: dict = {}
     top = dict(_boxes(moov))
     user = dict(_boxes(top.get(b"udta", b"")))
@@ -260,6 +287,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -304,14 +332,36 @@ class VideoUtils:
             UTC datetime if found, or None if no valid timestamp is present.
         """
         moov = dict(_boxes(memoryview(data))).get(b"moov", b"")
-        header = dict(_boxes(moov)).get(b"mvhd")
-        if header is None or header[0] not in (0, 1):
+        return _movie_created_at(dict(_boxes(moov)).get(b"mvhd"))
+
+    @staticmethod
+    def extract_created_at_from_file(file_path: str) -> Optional[datetime]:
+        """The recording time in an MP4 or MOV file's movie header, as
+        ``extract_created_at_from_bytes`` reads it, but off the file: only box
+        headers and the start of the movie header are read, so neither the
+        media data nor the sample tables in ``moov`` are.
+
+        Returns ``None`` when the file carries no time or cannot be parsed.
+        """
+        try:
+            with open(file_path, "rb") as handle:
+                file_size = os.fstat(handle.fileno()).st_size
+                moov = _find_box(handle, 0, file_size, b"moov")
+                if moov is None:
+                    return None
+                offset, size = moov
+                header = _find_box(handle, offset, offset + size, b"mvhd")
+                if header is None:
+                    return None
+                handle.seek(header[0])
+                # Version, flags and the creation time are the first 12 bytes.
+                return _movie_created_at(handle.read(min(header[1], 12)))
+        # A version 1 header can record a time past datetime's range
+        # (OverflowError), and a 64-bit box size an offset no seek takes
+        # (ValueError).
+        except (struct.error, ValueError, OverflowError) as exc:
+            logger.debug("Could not read the movie header of %s: %s", file_path, exc)
             return None
-        # [version:1][flags:3][creation_time:4, or 8 in version 1]
-        seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
-        if seconds == 0:
-            return None  # Not recorded.
-        return _MP4_EPOCH + timedelta(seconds=seconds)
 
     @staticmethod
     def describe(file_path: str) -> Optional[dict]:
@@ -359,7 +409,15 @@ class VideoUtils:
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
         """
+        try:
+            require_regular_file(file_path)
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -569,7 +627,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]
