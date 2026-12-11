@@ -219,6 +219,52 @@ def test_a_huggingface_load_holds_the_construction_lock():
     assert seen == [True]
 
 
+def test_a_joycaption_download_does_not_hold_the_construction_lock(monkeypatch):
+    """Wrong if it does: on a first run every other model load, a search's
+    query encoders among them, waits for the whole ~17 GB download."""
+    seen = []
+    cached = []
+
+    def _snapshot_download(*args, **kwargs):
+        seen.append(_lock_held_by_another_thread())
+        cached.append(True)
+        return "example-snapshot"
+
+    class _Pretrained:
+        @classmethod
+        def from_pretrained(cls, name, local_files_only=False, **kwargs):
+            if not cached:
+                if local_files_only:
+                    raise OSError("not cached")
+                seen.append(_lock_held_by_another_thread())
+            return SimpleNamespace(eval=lambda: None)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _snapshot_download)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda *args, **kwargs: "example-config" if cached else None,
+    )
+
+    monkeypatch.setitem(sys.modules, "transformers", None)
+    with pytest.raises(ImportError):
+        JoyCaptionService(device="cpu", precision="bf16").ensure_ready()
+    assert seen == [], "the model downloaded although its packages did not import"
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoProcessor=_Pretrained,
+            BitsAndBytesConfig=None,
+            LlavaForConditionalGeneration=_Pretrained,
+        ),
+    )
+    JoyCaptionService(device="cpu", precision="bf16").ensure_ready()
+
+    assert seen == [False]
+
+
 def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
     import sys
     from types import SimpleNamespace

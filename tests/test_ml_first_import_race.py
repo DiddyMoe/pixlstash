@@ -258,6 +258,8 @@ _DRIVER = """
     results = {"pixlstash": model_utils.__file__}
     # The CLIP load's download of the stand-in repo; nothing reads the path.
     huggingface_hub.hf_hub_download = lambda **_kwargs: "example-weights"
+    # The same for the JoyCaption load's fetch of the whole repo.
+    huggingface_hub.snapshot_download = lambda *_args, **_kwargs: "example-snapshot"
 
 
     def search():
