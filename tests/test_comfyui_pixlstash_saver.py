@@ -1464,6 +1464,52 @@ class TestTheEndingIsToldAndKept:
             "code": None,
         }
 
+    def test_a_run_that_fails_after_a_save_keeps_the_picture_and_fails(
+        self, monkeypatch
+    ):
+        """ComfyUI files the outputs of the nodes that ran beside the failure,
+        so a later stage running out of memory leaves the base image in the
+        history: it is imported, and the run still ends as out of memory."""
+        history = _ended(
+            "execution_error",
+            {
+                **ERROR_EVENT,
+                "exception_type": "torch.OutOfMemoryError",
+                "exception_message": "Allocation on device",
+            },
+        )
+        history["prompt-1"]["outputs"] = {
+            "8": {
+                "images": [
+                    {"filename": "base_00001_.png", "subfolder": "", "type": "output"}
+                ]
+            }
+        }
+        monkeypatch.setattr(
+            comfyui_service, "_fetch_comfyui_history", lambda *a: history
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_download_comfyui_image", lambda *a: (b"png", ".png")
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([40], [])
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_set_source_picture_id_on_pictures", lambda *a: None
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_copy_set_and_project_assignments", lambda *a: None
+        )
+        server = _FakeServer()
+        comfyui_service._process_comfyui_outputs(
+            server, "http://comfy", "prompt-1", None, None, None
+        )
+        outcome = comfyui_service.run_outcome("prompt-1")
+        assert (outcome["status"], outcome["code"]) == ("failed", "vram_oom")
+        assert outcome["picture_ids"] == [40], "a held run's tab cannot find it"
+        assert server.vault.events[0][1]["ids"] == [40]
+        assert server.vault.events[-1][1]["status"] == "failed"
+
     def test_a_run_that_made_only_what_the_library_has_says_so(self, monkeypatch):
         """Exact duplicates are not imported twice, so a run repeated on its
         own seed adds nothing; the ending is where the owner hears why."""
