@@ -6,6 +6,7 @@ These tests never hit the network or load real models: ``FaceAnalysis`` and
 
 import errno
 import os
+import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -462,6 +463,108 @@ def test_auraface_download_backoff_expires_then_retries(tmp_path, monkeypatch):
 
     fake_snapshot.assert_called_once()
     assert "auraface" not in model_utils._download_failures
+
+
+def test_auraface_copy_stopped_part_way_is_downloaded_again(tmp_path, monkeypatch):
+    # A pack folder holding only the files copied before the disk filled would
+    # load without the rest (without the recogniser, every face is stored with
+    # no embedding). It must not count as installed, here or on the shelf.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    for name in ("scrfd_10g_bnkps.onnx", "glintr100.onnx"):
+        (snapshot_dir / name).write_bytes(b"onnx")
+    fake_snapshot = mock.MagicMock(return_value=str(snapshot_dir))
+    real_copy = model_utils.shutil.copy2
+    copies = {"n": 0}
+
+    def _disk_full_on_second_file(src, dst):
+        copies["n"] += 1
+        if copies["n"] == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_copy(src, dst)
+
+    with mock.patch.dict(
+        "sys.modules",
+        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
+    ):
+        with mock.patch.object(model_utils.shutil, "copy2", _disk_full_on_second_file):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not dest.exists()
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+        assert sorted(os.listdir(dest)) == ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+
+        # The complete pack is taken as installed: no third download.
+        model_utils.ensure_model_pack_available("auraface")
+    assert fake_snapshot.call_count == 2
+
+
+def test_auraface_pack_appears_whole_or_not_at_all(tmp_path, monkeypatch):
+    # The process can stop between any two moves, and what the pack folder
+    # holds at that point is what the next start takes as installed.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)  # left empty by an earlier failed download
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    real_replace = os.replace
+    seen = []
+
+    def _replace_then_look(src, dst):
+        real_replace(src, dst)
+        seen.append(sorted(os.listdir(dest)))
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "replace", _replace_then_look):
+            model_utils.ensure_model_pack_available("auraface")
+    assert seen == [pack]
+
+
+def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
+    # Face extraction's GPU and CPU workers can both ask for the pack on the
+    # first run. The second must wait for the first one's download rather than
+    # copy into the same staging folder.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    errors = []
+
+    def _ask_for_the_pack():
+        try:
+            model_utils.ensure_model_pack_available("auraface")
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    other_worker = threading.Thread(target=_ask_for_the_pack)
+    downloads = []
+
+    def _download(*_args, **_kwargs):
+        downloads.append(threading.current_thread())
+        if len(downloads) == 1:
+            # The other worker asks while this download is still running.
+            other_worker.start()
+            other_worker.join(timeout=0.5)
+        return str(snapshot_dir)
+
+    hub = types.SimpleNamespace(snapshot_download=_download)
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        _ask_for_the_pack()
+        other_worker.join()
+    assert errors == []
+    assert len(downloads) == 1
+    assert sorted(os.listdir(dest)) == pack
 
 
 # --------------------------------------------------------------------------- #

@@ -63,6 +63,7 @@ from pixlstash.services.model_features import (
     features_for_repo,
 )
 from pixlstash.services.model_folder_scanner import STATE_PRESENT
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.adapter_header import (
     FILE_CHECKPOINT,
     FILE_ENGINE,
@@ -227,10 +228,12 @@ def declare_insightface_packs(hub, folder_path: str) -> Optional[int]:
         The ``model_folder.id``, or None if nothing could be declared.
     """
     try:
+        # A `PARTIAL_SUFFIX` folder is a pack still being copied in, by a
+        # download or a relocation, so it is not a pack yet.
         on_disk = {
             name
             for name in os.listdir(folder_path)
-            if not name.endswith(_PACK_ARCHIVE_SUFFIX)
+            if not name.endswith((_PACK_ARCHIVE_SUFFIX, PARTIAL_SUFFIX))
             and os.path.isdir(os.path.join(folder_path, name))
         }
     except OSError as exc:

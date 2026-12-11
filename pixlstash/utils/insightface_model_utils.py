@@ -32,6 +32,7 @@ import time
 from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -80,6 +81,10 @@ INSIGHTFACE_ROOT_POINTER = "insightface.location"
 _DOWNLOAD_BACKOFF_SECONDS = 300.0
 _download_failures: dict[str, float] = {}
 _download_failures_lock = threading.Lock()
+# Held from the presence check to the pack's rename into place: face
+# extraction's GPU and CPU workers can both find the pack missing on the first
+# run, and they would copy into the same staging folder.
+_provision_lock = threading.Lock()
 
 
 def _pointer_path() -> str:
@@ -257,7 +262,10 @@ def ensure_model_pack_available(model_pack: str) -> None:
     auto-downloads (e.g. ``buffalo_l``) this is a no-op - ``FaceAnalysis`` fetches
     them itself. For packs PixlStash provisions (e.g. ``auraface``), the pack is
     downloaded from a pinned HuggingFace revision into
-    ``<insightface_root()>/models/<pack>/`` if it is not already present.
+    ``<insightface_root()>/models/<pack>/`` if it is not already present. The
+    files are copied into ``<pack>.pixlstash-partial`` first, which is renamed to
+    ``<pack>`` once all of them are there, so a copy that stops part-way leaves
+    the pack absent.
 
     Args:
         model_pack: The configured InsightFace model pack name.
@@ -278,6 +286,12 @@ def ensure_model_pack_available(model_pack: str) -> None:
         )
         return
 
+    with _provision_lock:
+        _provision_pack(model_pack)
+
+
+def _provision_pack(model_pack: str) -> None:
+    """Download *model_pack* unless it is present; called with ``_provision_lock`` held."""
     if _pack_is_present(model_pack):
         logger.debug(
             "InsightFace pack %r already present at %s; skipping download.",
@@ -318,7 +332,6 @@ def ensure_model_pack_available(model_pack: str) -> None:
     try:
         from huggingface_hub import snapshot_download  # type: ignore[import]
 
-        os.makedirs(pack_dir, exist_ok=True)
         # AuraFace lays its .onnx files at the repo root, so the snapshot contents
         # need flattening into pack_dir. Download into a cache, then copy the
         # .onnx files to the exact layout FaceAnalysis expects:
@@ -328,6 +341,11 @@ def ensure_model_pack_available(model_pack: str) -> None:
             revision=revision,
             allow_patterns=["*.onnx"],
         )
+        # Copied beside pack_dir and moved in only once every file is there:
+        # any .onnx file in pack_dir makes the pack count as present, so a copy
+        # stopped part-way there would never be completed.
+        staging_dir = pack_dir + PARTIAL_SUFFIX
+        os.makedirs(staging_dir, exist_ok=True)
         copied = 0
         for root, _dirs, files in os.walk(snapshot_path):
             for name in files:
@@ -337,13 +355,20 @@ def ensure_model_pack_available(model_pack: str) -> None:
                 # Harden against a crafted filename escaping pack_dir (defence in
                 # depth beyond the SHA pin + allow_patterns); also marks the join
                 # as sanitised for CodeQL.
-                dst = resolve_path_within(pack_dir, name)
+                dst = resolve_path_within(staging_dir, name)
                 shutil.copy2(src, dst)
                 copied += 1
         if copied == 0:
             raise RuntimeError(
                 f"No .onnx files found in downloaded snapshot for {repo_id}"
             )
+        # One rename, so the pack appears whole or not at all. pack_dir can
+        # exist empty (left by a download that failed after making it, or made
+        # to place the pack by hand), and Windows will not rename a folder onto
+        # an existing one.
+        if os.path.isdir(pack_dir):
+            os.rmdir(pack_dir)
+        os.replace(staging_dir, pack_dir)
         logger.info(
             "InsightFace pack %r downloaded: copied %d .onnx file(s) into %s",
             model_pack,
