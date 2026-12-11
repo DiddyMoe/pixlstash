@@ -32,7 +32,12 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Picture, TagGroup, TagGroupMember
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
-from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
+from pixlstash.db_models.tag import (
+    TAG_PENDING_SENTINEL,
+    Tag,
+    TagCount,
+    is_tag_sentinel,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
 from pixlstash.services.operation_log_service import (
@@ -86,12 +91,11 @@ class TagGroupError(Exception):
 
 
 def _library_tags_stmt():
-    """Every distinct tag some picture carries, pending-retag sentinels excluded."""
-    return (
-        select(Tag.tag)
-        .distinct()
-        .where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-    )
+    """Every tag some picture carries, in the Scrapheap or not.
+
+    ``tag_count`` has no row for a pending-retag sentinel.
+    """
+    return select(TagCount.tag).where(TagCount.pictures + TagCount.binned > 0)
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
@@ -152,30 +156,36 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
     read it. *within* limits it to the tags of a select; *unfiled_only* to tags
     no member row names; *pictures* to the pictures a select of ids names.
     Pending-retag sentinels and pictures in the Scrapheap never count, and a tag
-    only binned pictures carry is left out.
+    only binned pictures carry is left out. Without *pictures* it reads the
+    counts ``tag_count`` keeps; with it, the tag rows of those pictures.
     """
+    if pictures is None:
+        stored = select(
+            TagCount.tag.label("tag"), TagCount.pictures.label("pictures")
+        ).where(TagCount.pictures > 0)
+        if within is not None:
+            stored = stored.where(TagCount.tag.in_(within))
+        if unfiled_only:
+            stored = stored.where(~TagCount.tag.in_(select(TagGroupMember.tag)))
+        return stored.subquery()
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
+        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
+        Tag.picture_id.in_(pictures),
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    if pictures is not None:
-        stmt = stmt.where(Tag.picture_id.in_(pictures))
     # The rows on pictures in the Scrapheap are subtracted from the tag index's
-    # counts, so only the binned pictures are looked up. They are read
-    # unnarrowed: a tag outside the narrowed set has no positive count and the
-    # sum drops it, while narrowed, SQLite probes each binned picture for every
-    # tag *within* names.
+    # counts, so only the binned pictures among *pictures* are looked up. They
+    # are not narrowed by *within*: a tag outside it has no positive count and
+    # the sum drops it, while narrowed, SQLite probes each binned picture for
+    # every tag *within* names.
     binned = (
         select(Tag.tag, -func.count())
         .join(Picture, Picture.id == Tag.picture_id)
-        .where(Picture.deleted.is_(True))
+        .where(Picture.deleted.is_(True), Tag.picture_id.in_(pictures))
     )
-    if pictures is not None:
-        # A binned picture outside *pictures* has no row in the counts above.
-        binned = binned.where(Tag.picture_id.in_(pictures))
     counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
     total = func.sum(counted.c.pictures)
     return (

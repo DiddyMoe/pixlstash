@@ -2834,3 +2834,43 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
         up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         assert _segment_boxes(db_path) == {"kept.jpg": box}
+
+
+def test_0165_fills_tag_count_from_a_populated_vault():
+    """Each tag gets its pictures outside the Scrapheap and its binned ones, and
+    a pending-retag sentinel gets no row. The downgrade drops the table and its
+    triggers, so the tag rows below go in without them."""
+    previous = "0164_turn_segment_boxes_upright"
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert not _has_table(conn, "tag_count")
+            for picture_id, deleted in ((1, 0), (2, 0), (3, 1)):
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    id=picture_id,
+                    file_path=f"{picture_id}.png",
+                    deleted=deleted,
+                )
+            for picture_id, tag in (
+                (1, "shared"),
+                (2, "shared"),
+                (3, "shared"),
+                (3, "binned-only"),
+                (1, "__tag"),
+                (2, "__tag:wd14"),
+            ):
+                insert_minimal_row(conn, "tag", picture_id=picture_id, tag=tag)
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = set(conn.execute("SELECT tag, pictures, binned FROM tag_count"))
+    assert rows == {("shared", 2, 1), ("binned-only", 0, 1)}
