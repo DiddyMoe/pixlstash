@@ -530,6 +530,23 @@ describe("useGridFetch: a reload that meets a running load of its view", () => {
       "tea",
     ]);
   });
+
+  it("waits for a load that starts first to settle before reading again", async () => {
+    const { grid } = await reloadDuringALoad();
+    let answerNext;
+    searchPictures.mockImplementationOnce(
+      () => new Promise((resolve) => (answerNext = resolve)),
+    );
+    const next = grid.fetchAllGridImages({ force: true });
+    // A reload that meets the new load, with the old load's re-read not yet run.
+    await grid.fetchAllGridImages({ preserveScroll: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(searchPictures).toHaveBeenCalledTimes(3);
+
+    answerNext([{ id: 1 }]);
+    await next;
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(4));
+  });
 });
 
 describe("useGridFetch text search: narrowing to text matches (#1197)", () => {

@@ -1788,10 +1788,10 @@ export function useGridFetch(
         // On a timer, so this load has put its own place back first; and
         // forced, as the success it has just stamped would turn an unforced
         // re-read away too. A load that starts before the timer fires has
-        // taken the re-read's place.
+        // taken the re-read's place, and owes any later one when it settles.
         if (queuedReread)
           setTimeout(() => {
-            if (queuedReread)
+            if (loadId === gridLoadEpoch.value)
               void fetchAllGridImages({ ...queuedReread, force: true });
           }, 0);
       }
