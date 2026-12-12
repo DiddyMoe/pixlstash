@@ -131,8 +131,17 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Install and boot the wheel on every OS before anything reaches PyPI, which
+  # never accepts the same file name twice.
+  smoke:
+    uses: ./.github/workflows/install-smoke.yml
+    permissions:
+      contents: read
+    with:
+      release_tag: ${{ inputs.release_tag }}
+
   publish:
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     environment:
       name: pypi
