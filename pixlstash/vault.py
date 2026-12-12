@@ -42,6 +42,7 @@ from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
 from .tasks.ocr_task import OcrTask
 from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
@@ -2868,6 +2869,13 @@ class Vault:
                     or 0
                 )
                 label = "text_score"
+            elif worker_type == TaskType.PROMPT_MATCH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingPromptMatchFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.

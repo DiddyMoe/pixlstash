@@ -1199,10 +1199,17 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
 
 
+def _await_a_prompt_match(session, picture_id):
+    picture = session.get(Picture, picture_id)
+    picture.comfyui_positive_prompt = "a dog"
+    picture.image_embedding = b"\x00"
+
+
 # Rows counted with their finder's own selection, with what a picture needs to
 # be that finder's work (None: a seeded picture already is).
 _FINDER_COUNTED_ROWS = [
     pytest.param(TaskType.PIXEL_SHA, None, id="pixel-sha"),
+    pytest.param(TaskType.PROMPT_MATCH, _await_a_prompt_match, id="prompt-match"),
 ]
 
 
