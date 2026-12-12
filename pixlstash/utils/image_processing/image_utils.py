@@ -302,6 +302,7 @@ class ImageUtils:
         a file whose bytes cannot be read from one that reads but does not
         decode.
         """
+        require_regular_file(file_path)
         with open(file_path, "rb") as handle:
             handle.read(1)
 
@@ -581,19 +582,30 @@ class ImageUtils:
         return found
 
     @staticmethod
-    def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def remove_thumbnail(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+    ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
         Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
         renders the picture route cached beside a picture in the vault. Both
         the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
-        folder. Failures are logged, not raised: the picture is already gone
-        and a stray bitmap is the lesser problem.
+        folder. A render, or the legacy thumbnail beside a library picture,
+        stays when *keep* answers ``True`` for its stored path: the owner may
+        have renamed a picture to that name. Failures are logged, not raised:
+        the picture is already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
-        candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        if legacy and keep is not None and not os.path.isabs(file_path):
+            stem, _ = os.path.splitext(file_path)
+            if keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}"):
+                legacy = []
+        candidates += legacy
         candidates += [
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
@@ -606,7 +618,7 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
-        return removed + ImageUtils.remove_renders(image_root, file_path)
+        return removed + ImageUtils.remove_renders(image_root, file_path, keep)
 
     @staticmethod
     def remove_renders(
@@ -718,6 +730,9 @@ class ImageUtils:
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Image.DecompressionBombError as exc:
+            logger.warning("Could not load image %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug(
                 "Could not load image %s via PIL fallback (%s); returning None.",
@@ -1649,6 +1664,9 @@ class ImageUtils:
             # coords.  Both axes have the same factor because the resize is proportional.
             inv_scale = orig_long / max(h, w) if w > 0 else 1.0
             return bgr, inv_scale
+        except Image.DecompressionBombError as exc:
+            logger.warning("load_image_bgr_reduced failed for %s: %s", file_path, exc)
+            return None, 1.0
         except Exception as exc:
             logger.debug("load_image_bgr_reduced failed for %s: %s", file_path, exc)
             return None, 1.0
