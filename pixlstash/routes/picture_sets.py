@@ -1602,6 +1602,16 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="reference_character_id must be a person's id",
                 )
+            if character_id == "UNASSIGNED":
+                # UNASSIGNED means in no set as well as no person, which no
+                # member of a set can be, so the answer would always be empty.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "character_id=UNASSIGNED lists pictures in no set; a set's "
+                        "likeness sort takes ALL or a character id"
+                    ),
+                )
             pictures = find_pictures_by_character_likeness(
                 server,
                 character_id,

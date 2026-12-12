@@ -1094,6 +1094,25 @@ def test_likeness_search_by_set_with_no_embedded_members_is_422(set_env):
         assert "embedding" in resp.json()["detail"]
 
 
+def test_set_likeness_sort_refuses_unassigned_as_its_subject(set_env):
+    """UNASSIGNED means in no set, so a set listed under it was always empty."""
+    client, _server, _ids, sets = set_env
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "Set Sort Ref"})
+    assert resp.status_code == 200, resp.text
+    reference = resp.json()["character"]["id"]
+
+    resp = client.get(
+        f"{API_PREFIX}/picture_sets/{sets['main']}",
+        params={
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": reference,
+            "character_id": "UNASSIGNED",
+        },
+    )
+    assert resp.status_code == 400, resp.text
+    assert "character_id" in resp.json()["detail"]
+
+
 def test_likeness_search_rejects_more_than_one_source(set_env):
     client, _server, ids, sets = set_env
 
