@@ -136,7 +136,9 @@ def derived_render(
             save_kwargs = {"quality": 92}
             pil_img = pil_img.convert("RGB")
         else:
-            out_fmt = pil_img.format or fmt_lower.upper()
+            # A turned or watermarked image has no format of its own, and an
+            # extension is not always Pillow's name for its format ("tif").
+            out_fmt = pil_img.format or Image.registered_extensions()[f".{fmt_lower}"]
             if out_fmt.upper() in ("JPG", "JPEG"):
                 out_fmt = "JPEG"
                 pil_img = pil_img.convert("RGB")
