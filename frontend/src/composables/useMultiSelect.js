@@ -1,4 +1,4 @@
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import {
@@ -27,8 +27,10 @@ export function useMultiSelect() {
    */
   const lastSelectedImageId = ref(null);
   const cursorIdx = ref(null);
-  const isImageSelected = (id) =>
-    selectedImageIds.value && selectedImageIds.value.includes(id);
+  // A Set, because the grid asks once per rendered card and a select-all holds
+  // every id in the library.
+  const selectedIdSet = computed(() => new Set(selectedImageIds.value || []));
+  const isImageSelected = (id) => selectedIdSet.value.has(id);
 
   // ── Touch selection mode ─────────────────────────────────────────────────
   const touchSelectMode = ref(false);
