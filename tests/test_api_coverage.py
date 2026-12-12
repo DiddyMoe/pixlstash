@@ -366,6 +366,58 @@ def test_patch_user_config_penalised_tags_wakes_workers_without_error():
         gc.collect()
 
 
+def test_settings_patches_run_off_the_loop_and_apply_in_the_order_they_saved(
+    monkeypatch,
+):
+    """The first PATCH is held between saving its value and applying it, and
+    the second is sent meanwhile: the running value ends at the later one."""
+    temp_dir, client, server = _setup()
+    try:
+        loop_thread = threading.get_ident()
+        saves_on_loop, applied = [], []
+        first_saved, later_applied = threading.Event(), threading.Event()
+        real_run_task = server.hub_engine.run_task
+        real_set_cap = server.vault.set_max_vram_usage_gb
+
+        def spy_run_task(func, *args, **kwargs):
+            result = real_run_task(func, *args, **kwargs)
+            if getattr(func, "__name__", "") == "update_user":
+                saves_on_loop.append(threading.get_ident() == loop_thread)
+                if not first_saved.is_set():
+                    first_saved.set()
+                    # Bounded: in turn, the later PATCH waits for this one.
+                    later_applied.wait(1.0)
+            return result
+
+        def spy_set_cap(max_vram_gb):
+            applied.append(max_vram_gb)
+            real_set_cap(max_vram_gb)
+            if max_vram_gb == 8:
+                later_applied.set()
+
+        monkeypatch.setattr(server.hub_engine, "run_task", spy_run_task)
+        monkeypatch.setattr(server.vault, "set_max_vram_usage_gb", spy_set_cap)
+
+        earlier, later = _patch_twice_on_one_loop(
+            server,
+            client,
+            "/users/me/config",
+            {"max_vram_gb": 2},
+            {"max_vram_gb": 8},
+            first_saved,
+        )
+
+        assert earlier.status_code == 200, earlier.text
+        assert later.status_code == 200, later.text
+        assert saves_on_loop == [False, False], "a save ran on the event loop"
+        assert applied == [2, 8], "the running cap ended at the earlier PATCH's"
+        assert client.get("/users/me/config").json()["max_vram_gb"] == 8
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_smart_score_stats_refresh_after_picture_change_event():
     temp_dir, client, server = _setup()
     try:
