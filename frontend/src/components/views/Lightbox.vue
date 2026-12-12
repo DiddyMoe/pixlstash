@@ -1390,8 +1390,10 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   computed,
   nextTick,
+  toRaw,
   toRefs,
   watch,
 } from "vue";
@@ -1997,7 +1999,9 @@ const lightboxStackReloadToken = ref(0);
 // reconcile so the now-non-matching picture leaves the grid. The currently
 // displayed card stays fresh independently: it lives in `image.value` and is
 // updated by local edits / fetchLightboxMetadata, not by this snapshot.
-const frozenAllImages = ref(null);
+// It holds the grid's raw cards in a shallowRef, so the indexes built over it
+// subscribe to no card's fields: a card edited in place redraws nothing here.
+const frozenAllImages = shallowRef(null);
 
 // Membership source for everything that builds the navigation sequence. While
 // open, read the frozen snapshot; otherwise read live `allImages`.
@@ -2014,7 +2018,7 @@ const lightboxImages = computed(() => {
 
 function captureFrozenAllImages() {
   const list = Array.isArray(allImages.value) ? allImages.value : [];
-  frozenAllImages.value = list.slice();
+  frozenAllImages.value = toRaw(list).slice();
 }
 
 const allImageById = computed(() => {
