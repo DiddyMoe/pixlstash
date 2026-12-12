@@ -37,9 +37,11 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.event_types import EventType
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -67,6 +69,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -897,6 +900,26 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
         assert finder.find_task() is None
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the embedding preload. A .gif is first opened to check for
+    animation."""
+    path = str(tmp_path / name)
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        assert freed == [], "the embedding stage opened the named pipe"
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 @pytest.mark.parametrize(
     ("failure", "held"),
     [
@@ -1208,6 +1231,43 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
 
 
+def test_a_held_picture_does_not_keep_the_backfill_from_draining(tmp_path):
+    """A held picture is never scored, so the drain gate must not wait for it."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        scored = _seed_picture(vault, str(tmp_path / "scored.jpg"))
+
+        def _score_one(session):
+            for picture_id in (held, scored):
+                session.get(Picture, picture_id).image_embedding = b"\x00" * 4
+            session.get(Picture, scored).smart_score = 0.6
+            session.commit()
+
+        vault.db.run_task(_score_one)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+        events = []
+        vault.add_event_listener(lambda *event: events.append(event))
+
+        vault._on_task_completed(
+            SimpleNamespace(
+                type="SmartScoreTask",
+                status=TaskStatus.COMPLETED,
+                result={"changed_count": 1, "persisted_ids": [scored]},
+                params={"picture_ids": [scored]},
+            ),
+            None,
+        )
+
+        assert events == [
+            (
+                EventType.CHANGED_PICTURES,
+                {"picture_ids": [scored], "fields": ["smart_score"]},
+            )
+        ]
+
+
 class _ReadsOnlyFilesThatAreThere:
     """Leaves out a file it cannot open, as Florence does, and records what it
     was asked to read."""
@@ -1272,3 +1332,13 @@ def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path
     drive.mkdir()
     (drive / "c.jpg").write_bytes(b"c")
     assert not registry.is_suppressed(2)
+
+
+def test_a_video_gone_from_disk_is_not_warned_about(tmp_path, caplog):
+    """A missing file is routine; only a file that is not a regular one warns."""
+    path = str(tmp_path / "gone.mp4")
+    with caplog.at_level(logging.DEBUG):
+        cap = VideoUtils.open_capture(path)
+    assert not cap.isOpened()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], caplog.text
+    assert any(path in r.getMessage() for r in caplog.records), caplog.text
