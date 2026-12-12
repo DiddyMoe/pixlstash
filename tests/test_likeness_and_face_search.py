@@ -1578,6 +1578,29 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
 
 
+def test_likeness_search_encodes_an_uploaded_photo_as_it_is_shown(set_env, monkeypatch):
+    """A photo a phone stored on its side is searched upright."""
+    client, _server, _ids, _sets = set_env
+    sizes = []
+
+    def spy_encode(server, pil_image):
+        sizes.append(pil_image.size)
+        return np.array([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Stored 40x20, shown 20x40.
+    photo = BytesIO()
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(photo, format="JPEG", exif=exif)
+    monkeypatch.setattr(_likeness_search_module, "_encode_query_image", spy_encode)
+    resp = client.post(
+        f"{API_PREFIX}/pictures/likeness-search",
+        files=[("files", ("side.jpg", photo.getvalue(), "image/jpeg"))],
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert sizes == [(20, 40)], sizes
+
+
 # ---------------------------------------------------------------------------
 # Upload caps on the READ-reachable similarity routes (DC-1)
 # ---------------------------------------------------------------------------

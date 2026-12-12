@@ -22,6 +22,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 
 
 def picture_referenced_by_project(
@@ -130,8 +131,9 @@ def open_search_image(
     """Decode one uploaded search image to RGB, after its pixel count is checked.
 
     The size is read from the header before any pixel is decoded, so an image
-    over budget is refused without being inflated. Returns the RGB image and the
-    request's running pixel total including this image.
+    over budget is refused without being inflated. Returns the RGB image, turned
+    upright by its EXIF orientation, and the request's running pixel total
+    including this image.
     """
     try:
         probe = Image.open(BytesIO(raw_bytes))
@@ -169,7 +171,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = probe.convert("RGB")
+        rgb = exif_transposed(probe).convert("RGB")
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",
