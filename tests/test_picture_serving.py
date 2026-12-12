@@ -201,6 +201,41 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
     )
 
 
+def test_a_turned_render_is_served_with_the_original_name(server):
+    """A turned PNG is rendered on its first view and sent from the render
+    cache after that, and both suggest the original name, as the stored file
+    does."""
+    rel = os.path.join("render-name", "turned.png")
+    _write_png(os.path.join(server.vault.image_root, rel))
+    pic_id = _add_picture(server, rel)
+
+    def _turn_and_name(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        pic.original_file_name = "holiday.png"
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn_and_name)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        rendered = owner.get(f"/pictures/{pic_id}.png")
+        cached = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert (rendered.status_code, cached.status_code) == (200, 200)
+    # Only the cache hit carries a validator.
+    assert ("etag" in rendered.headers, "etag" in cached.headers) == (False, True)
+    assert [sent.headers.get("content-disposition") for sent in (rendered, cached)] == [
+        'inline; filename="holiday.png"'
+    ] * 2
+
+
 @pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     """A cached render is valid by mtime alone, so one cached under a name an
