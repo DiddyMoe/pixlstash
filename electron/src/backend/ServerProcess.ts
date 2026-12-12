@@ -204,16 +204,18 @@ export function isStartupTimeout(error: unknown): error is StartupTimeoutError {
  * window with its preload bridge, so it must echo the per-launch nonce that
  * only our child was given in its environment.
  *
- * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
- * has passed.
+ * When `timeoutMs` has passed it asks `keepWaiting`, and polls again only after
+ * the answer: yes gives another `timeoutMs`, no rejects with a
+ * {@link StartupTimeoutError} naming `logPath`.
  */
 export function pollHealth(
   url: string,
   timeoutMs: number,
   nonce: string,
   logPath: string,
+  keepWaiting: () => Promise<boolean> = async () => false,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
       const req = httpGet(url, (res) => {
@@ -249,7 +251,14 @@ export function pollHealth(
     };
     const retry = () => {
       if (Date.now() > deadline) {
-        reject(new StartupTimeoutError(timeoutMs, logPath));
+        keepWaiting().then((wait) => {
+          if (!wait) {
+            reject(new StartupTimeoutError(timeoutMs, logPath));
+            return;
+          }
+          deadline = Date.now() + timeoutMs;
+          attempt();
+        }, reject);
         return;
       }
       setTimeout(attempt, 500);
@@ -476,11 +485,16 @@ export class ServerProcess {
    * `overlayDir` (a GPU wheel overlay from BackendManager) is prepended to
    * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build. `null`
    * runs the bundled CPU/Metal env as-is.
+   *
+   * `keepWaiting` is asked when the start window closes with the backend still
+   * running; true waits another window. Its signal aborts once the start has
+   * succeeded or failed, so a question still on screen can be closed.
    */
   async start(
     overlayDir: string | null,
     device?: string,
     recovery: StartupRecovery = {},
+    keepWaiting: (settled: AbortSignal) => Promise<boolean> = async () => false,
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
     if (!existsSync(python)) {
@@ -591,19 +605,26 @@ export class ServerProcess {
       }
     });
 
+    // A backend that crashed after the question went up must not be asked
+    // about again: the poll outlives a lost race.
+    const settled = new AbortController();
+    const askKeepWaiting = async () =>
+      !settled.signal.aborted && (await keepWaiting(settled.signal));
     try {
       // The first launch loads torch and runs startup checks; allow a generous
       // window. /version is auth-excluded so it answers as soon as uvicorn
       // binds. Race it against an early exit so a crashing backend reports at
       // once rather than after the full timeout.
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath()),
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), askKeepWaiting),
         startupCrash,
       ]);
     } catch (e) {
       failStartup = null; // the kill below must not re-reject settled startup
       void this.stop(); // best-effort cleanup; don't delay surfacing the error
       throw e;
+    } finally {
+      settled.abort();
     }
 
     ready = true;

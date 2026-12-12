@@ -1045,7 +1045,12 @@ async function startAndLoad(
       );
     }
   });
-  const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
+  const running = await serverProcess.start(
+    overlayFor(accel),
+    deviceFor(accel),
+    recovery,
+    askKeepWaiting,
+  );
   // Setup reads the library folder through this server after the launch
   // returns, so where it is and how to authenticate to it outlive this
   // function.
@@ -1179,6 +1184,35 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
     // ownership, type and inode before changing any recorded path.
     await startWithOverlayFallback(accel, { repairPermissions: true }, navigate);
   }
+}
+
+/**
+ * Ask, when the start window closes with the server still starting (a long
+ * library upgrade), whether to keep waiting or quit. `settled` closes the box
+ * when the start ends another way while it is up. It is attached to the window
+ * when there is one: on macOS a box without a parent blocks the main process,
+ * and with it the polling and the server's log pipes.
+ */
+async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    title: 'PixlStash',
+    message: 'PixlStash is still starting',
+    detail:
+      'The first start after an update can take several minutes while the library is upgraded. ' +
+      `The log shows the step it is on.\n\nFull log: ${serverLogPath()}`,
+    buttons: ['Keep Waiting', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    signal: settled,
+  };
+  const result = mainWindow
+    ? await dialog.showMessageBox(mainWindow, options)
+    : await dialog.showMessageBox(options);
+  if (settled.aborted) return false;
+  if (result.response === 1) app.quit();
+  return result.response === 0;
 }
 
 /**
