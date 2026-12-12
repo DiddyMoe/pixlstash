@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import struct
@@ -48,6 +47,11 @@ logger = get_logger(__name__)
 # well under a megabyte. The point of the cap is that the length prefix comes
 # from the file, so an 8-byte field can otherwise ask us to allocate 16 EiB.
 _MAX_HEADER_BYTES = 16 * 1024 * 1024
+
+# The widest value SQLite's INTEGER holds. Parameter counts come from the
+# untrusted header and are stored in an INTEGER column; a count this large is
+# far past any real model.
+_MAX_SQLITE_INTEGER = 2**63 - 1
 
 # Longest metadata string kept. Names and base-model declarations are tens of
 # characters; this only stops a hostile header filling a column.
@@ -455,9 +459,11 @@ def count_parameters(header: dict) -> int:
 
     Returns:
         Sum over tensors of the product of each shape, or 0 when nothing is
-        measurable. A scalar tensor (empty shape) counts as one parameter.
+        measurable or the sum passes ``_MAX_SQLITE_INTEGER``. A scalar tensor
+        (empty shape) counts as one parameter.
     """
-    return sum(_shape_size(entry) for _name, entry in _tensor_entries(header))
+    total = sum(_shape_size(entry) for _name, entry in _tensor_entries(header))
+    return total if total <= _MAX_SQLITE_INTEGER else 0
 
 
 def _tensor_entries(header: dict):
@@ -483,9 +489,20 @@ def _valid_shape(entry) -> Optional[list[int]]:
 
 
 def _shape_size(entry: dict) -> int:
-    """Parameters in one tensor entry, 0 when its shape is unusable."""
+    """Parameters in one tensor entry, 0 when its shape is unusable.
+
+    Multiplied one dimension at a time and given up past ``_MAX_SQLITE_INTEGER``:
+    a product of huge dimensions is one C call that holds the GIL for seconds.
+    """
     shape = _valid_shape(entry)
-    return 0 if shape is None else math.prod(shape)
+    if shape is None:
+        return 0
+    size = 1
+    for dim in shape:
+        size *= dim
+        if size > _MAX_SQLITE_INTEGER:
+            return 0
+    return size
 
 
 def quant_from_header(header: dict) -> Optional[str]:
