@@ -1199,6 +1199,37 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
 
 
+# Rows counted with their finder's own selection, with what a picture needs to
+# be that finder's work (None: a seeded picture already is).
+_FINDER_COUNTED_ROWS = [
+    pytest.param(TaskType.PIXEL_SHA, None, id="pixel-sha"),
+]
+
+
+@pytest.mark.parametrize("task_type, make_work", _FINDER_COUNTED_ROWS)
+def test_a_row_counts_what_its_finder_has_left(tmp_path, task_type, make_work):
+    """A row with nothing left reads finished, so while its finder still has
+    the free picture of these two, one of two is left."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+        if make_work is not None:
+
+            def _make_work(session):
+                make_work(session, held)
+                make_work(session, free)
+                session.commit()
+
+            vault.db.run_task(_make_work)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+
+        row = vault._build_worker_progress_snapshot()[task_type.value]
+
+        assert (row["current"], row["total"], row["remaining"]) == (1, 2, 1)
+
+
 class _ReadsOnlyFilesThatAreThere:
     """Leaves out a file it cannot open, as Florence does, and records what it
     was asked to read."""

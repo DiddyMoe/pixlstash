@@ -43,6 +43,7 @@ from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.ocr_task import OcrTask
+from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -2961,6 +2962,13 @@ class Vault:
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.PIXEL_SHA:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    PixelShaTask.missing_pixel_sha_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.COLOUR_SHARES:
                 # The colour backfill (#2151) walks the whole library once; in
                 # `planner_managed` it would read finished all the way through.
@@ -3016,6 +3024,16 @@ class Vault:
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
+
+    @staticmethod
+    def _count_pictures_where(
+        session: Session, suppressed_ids: set[int], conditions: tuple
+    ) -> int:
+        """Pictures matching a finder's own WHERE terms, leaving out the held
+        ones as the finder does, so its row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(*conditions)
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt).one()
 
     @staticmethod
     def _count_total_snapshots(session: Session) -> int:
