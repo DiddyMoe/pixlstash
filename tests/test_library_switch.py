@@ -1454,6 +1454,32 @@ class TestDowngradingToTheLastRelease:
         assert server.vault.db.is_open
         assert server.auth.vault_db is server.vault.db
 
+    def test_a_failed_downgrade_lets_the_frozen_startup_vault_be_collected(
+        self, server, monkeypatch
+    ):
+        """A failed downgrade reopens the library in a new vault; the one it
+        closed may be in the heap ``Server.run`` froze."""
+
+        def broken(vault_path):
+            raise RuntimeError("injected downgrade failure")
+
+        monkeypatch.setattr(
+            "pixlstash.services.library_switch_service.downgrade_vault_file", broken
+        )
+        gc.collect()
+        gc.freeze()
+        try:
+            retired = weakref.ref(server.vault)
+            with pytest.raises(LibrarySwitchError, match="open again"):
+                server.library_switch.downgrade_active_library()
+            deadline = time.monotonic() + 10
+            while retired() is not None and time.monotonic() < deadline:
+                gc.collect()
+                time.sleep(0.05)
+            assert retired() is None, "the retired vault stayed in the frozen heap"
+        finally:
+            gc.unfreeze()
+
     def test_an_earlier_backup_is_never_overwritten(self, tmp_path, monkeypatch):
         vault_path = str(tmp_path / VAULT_FILENAME)
         with contextlib.closing(sqlite3.connect(vault_path)) as conn:

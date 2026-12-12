@@ -776,6 +776,7 @@ class LibrarySwitchService:
             # No cache is cleared: nothing is served again on success, and a
             # failure reopens this same library, whose ids the caches hold.
             try:
+                gc.unfreeze()  # As in _swap.
                 self._server.vault.close()
                 backup = downgrade_vault_file(vault_path)
             except Exception as exc:
