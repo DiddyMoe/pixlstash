@@ -5592,7 +5592,11 @@ An unfinished LoRA run of the open library (`training_runs.unfinished_runs`,
 the runs the next start's reconcile takes over) refuses the switch the same way
 and is named, though it holds no read lease: closing the library only stops
 watching its trainer, which trains on after its GPU lease is released to the
-other library's work.
+other library's work. A queued run counts too (`training_runs.next_queued_run`):
+the training worker claims it while its row still says queued and launches it
+after the close. A request the drain waited for may have queued one, so the
+switch asks again once admission is closed and, if refused, reopens admission
+with `restore_ready()`.
 
 While state is `SWITCHING`, new active-library requests receive 503 before auth;
 hub-only identity/registry routes remain available without guest-vault

@@ -550,6 +550,77 @@ class TestFailingToSwitch:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
 
+    def test_a_queued_lora_run_holds_the_library(self, server, second_library):
+        """The training worker claims a queued run while its row still says
+        queued, and launches it after the library has closed."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-queued-before-switch"
+        training_runs.create_run(
+            server.hub,
+            library_uuid=server.vault.library_uuid,
+            uuid=run_uuid,
+            name="Grandma",
+            set_id=None,
+            character_id=None,
+            base_model=None,
+            trigger_word=None,
+        )
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandma" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
+    def test_a_run_queued_during_the_drain_refuses_the_switch(
+        self, server, second_library, monkeypatch
+    ):
+        """A request the drain waited for may have queued a run. The switch
+        asks again once admission is closed, and reopens the library."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-queued-during-drain"
+
+        def drain_then_queue(timeout=30.0):
+            real_begin_switch(timeout=timeout)
+            training_runs.create_run(
+                server.hub,
+                library_uuid=server.vault.library_uuid,
+                uuid=run_uuid,
+                name="Grandpa",
+                set_id=None,
+                character_id=None,
+                base_model=None,
+                trigger_word=None,
+            )
+
+        monkeypatch.setattr(coordinator, "begin_switch", drain_then_queue)
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandpa" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert coordinator.state is SwitchState.READY
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
     ):
