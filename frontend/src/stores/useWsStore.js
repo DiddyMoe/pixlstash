@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, triggerRef } from "vue";
 import { defineStore } from "pinia";
 import { onSessionReset, setRequestClientId } from "../utils/apiClient";
 
@@ -84,9 +84,13 @@ export const useWsStore = defineStore("ws", () => {
   setRequestClientId(clientId.value);
 
   // Pills are driven by ids (deduplicated), not raw counts, so a click can
-  // splice exactly the affected pictures into the grid.
-  const pendingExternalImportIds = ref([]);
-  const sortChangedExternalIds = ref([]);
+  // splice exactly the affected pictures into the grid. Each list grows in
+  // place beside a Set of what it holds, so an add costs its own ids rather
+  // than a copy of everything already queued.
+  const pendingExternalImportIds = shallowRef([]);
+  const sortChangedExternalIds = shallowRef([]);
+  const pendingExternalImportSeen = new Set();
+  const sortChangedExternalSeen = new Set();
 
   const pendingExternalImportCount = computed(
     () => pendingExternalImportIds.value.length,
@@ -95,32 +99,39 @@ export const useWsStore = defineStore("ws", () => {
     () => sortChangedExternalIds.value.length,
   );
 
-  function addPendingExternalImportIds(ids) {
+  function addIds(list, seen, ids) {
     if (!Array.isArray(ids) || !ids.length) return;
-    const next = new Set(pendingExternalImportIds.value);
     for (const id of ids) {
-      if (id != null) next.add(id);
+      if (id != null && !seen.has(id)) {
+        seen.add(id);
+        list.value.push(id);
+      }
     }
-    pendingExternalImportIds.value = Array.from(next);
+    triggerRef(list);
+  }
+
+  function addPendingExternalImportIds(ids) {
+    addIds(pendingExternalImportIds, pendingExternalImportSeen, ids);
   }
 
   function clearPendingExternalImportIds() {
+    pendingExternalImportSeen.clear();
     pendingExternalImportIds.value = [];
   }
 
   // A picture the "new pictures" pill holds is placed by that pill's click, so
   // this pill leaves it out, whichever path raises it.
   function addSortChangedExternalIds(ids) {
-    if (!Array.isArray(ids) || !ids.length) return;
-    const imports = new Set(pendingExternalImportIds.value);
-    const next = new Set(sortChangedExternalIds.value);
-    for (const id of ids) {
-      if (id != null && !imports.has(id)) next.add(id);
-    }
-    sortChangedExternalIds.value = Array.from(next);
+    if (!Array.isArray(ids)) return;
+    addIds(
+      sortChangedExternalIds,
+      sortChangedExternalSeen,
+      ids.filter((id) => !pendingExternalImportSeen.has(id)),
+    );
   }
 
   function clearSortChangedExternalIds() {
+    sortChangedExternalSeen.clear();
     sortChangedExternalIds.value = [];
   }
 
