@@ -41,6 +41,7 @@ from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
 from .tasks.ocr_task import OcrTask
@@ -2995,6 +2996,13 @@ class Vault:
                     or 0
                 )
                 label = "smart_scored"
+            elif worker_type == TaskType.LAYOUT_MOVE:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    LayoutMoveTask.due_filter(time.time()),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
