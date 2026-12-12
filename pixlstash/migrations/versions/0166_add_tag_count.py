@@ -76,11 +76,14 @@ _TRIGGERS = {
     ),
 }
 
-# Every tag row counted once, then the binned pictures' rows moved across.
+# Every tag row whose picture exists counted once (a list of ids, not a join,
+# so SQLite reads the (picture_id, tag) index), then the binned pictures' rows
+# moved across.
 _FILL = (
     "INSERT INTO tag_count (tag, pictures, binned) "
     "SELECT tag, SUM(n) - SUM(b), SUM(b) FROM ("
-    "SELECT tag, COUNT(*) AS n, 0 AS b FROM tag GROUP BY tag "
+    "SELECT tag, COUNT(*) AS n, 0 AS b FROM tag "
+    "WHERE picture_id IN (SELECT id FROM picture) GROUP BY tag "
     "UNION ALL "
     "SELECT tag.tag, 0, COUNT(*) FROM tag JOIN picture ON picture.id = tag.picture_id "
     "WHERE picture.deleted IS 1 GROUP BY tag.tag"

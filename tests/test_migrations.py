@@ -2915,8 +2915,9 @@ def test_0165_clears_every_stored_metadata_hash():
 
 def test_0166_fills_tag_count_from_a_populated_vault():
     """Each tag gets its pictures outside the Scrapheap and its binned ones, and
-    a pending-retag sentinel gets no row. The downgrade drops the table and its
-    triggers, so the tag rows below go in without them."""
+    a pending-retag sentinel gets no row. A tag row whose picture is gone (99)
+    counts nothing. The downgrade drops the table and its triggers, so the tag
+    rows below go in without them."""
     previous = "0165_reset_metadata_hash_derived"
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -2942,6 +2943,8 @@ def test_0166_fills_tag_count_from_a_populated_vault():
                 (3, "binned-only"),
                 (1, "__tag"),
                 (2, "__tag:wd14"),
+                (99, "shared"),
+                (99, "gone"),
             ):
                 insert_minimal_row(conn, "tag", picture_id=picture_id, tag=tag)
             conn.commit()
