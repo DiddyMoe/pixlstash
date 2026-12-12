@@ -401,6 +401,34 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone():
     assert backend.returncode == 0, stderr
 
 
+def test_the_desktop_backend_stops_when_the_shell_process_exits():
+    """On Windows the shell passes no pipe; the backend watches its process id."""
+    shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    backend = subprocess.Popen(
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_PID": str(shell.pid)},
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        serving = ""
+        for line in backend.stderr:
+            serving += line
+            if "Uvicorn running on" in line:
+                break
+        assert "Uvicorn running on" in serving
+        shell.kill()
+        shell.wait()
+        _, stderr = backend.communicate(timeout=15)
+    finally:
+        shell.kill()
+        shell.wait()
+        backend.kill()
+        backend.wait()
+    assert backend.returncode == 0, serving + stderr
+
+
 class _ListenerUntilTheWatchEnds:
     """Stands in for ``uvicorn.Server``: serves until the shell-pipe watch ends."""
 
@@ -445,3 +473,28 @@ def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
         _run_desktop_listeners(monkeypatch)
     assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text
+
+
+def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(
+    monkeypatch, caplog
+):
+    """Windows reuses process ids: a later process with the shell's id means it went."""
+    later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(later.pid))
+    try:
+        with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+            _run_desktop_listeners(monkeypatch)
+    finally:
+        later.kill()
+        later.wait()
+    assert "The desktop shell has gone" in caplog.text
+
+
+def test_a_shell_gone_before_the_backend_serves_stops_it(monkeypatch, caplog):
+    """The shell crashed while the backend was still starting."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(gone.pid))
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "The desktop shell has gone" in caplog.text
