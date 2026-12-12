@@ -978,7 +978,9 @@ def create_router(server) -> APIRouter:
         # reaches. Closing a TemporaryFile deletes it, and it has no name to
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # Stored: pictures are compressed already. Attachments can be any
+        # kind of file, so they are deflated.
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
             pictures_sink = zf
             # A share link that removes metadata (#3143) holds its export to
             # the same. Wrapped first, so a watermarked render is stripped too.
@@ -1071,7 +1073,11 @@ def create_router(server) -> APIRouter:
                         safe_archive_stem(att["original_filename"], "attachment"),
                     )
                     try:
-                        zf.write(full, f"{root}/attachments/{fname}")
+                        zf.write(
+                            full,
+                            f"{root}/attachments/{fname}",
+                            zipfile.ZIP_DEFLATED,
+                        )
                     except OSError as exc:
                         logger.debug("Failed to add attachment to export ZIP: %s", exc)
 
