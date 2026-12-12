@@ -1251,6 +1251,7 @@ def test_ffmpeg_follows_no_playlist_and_no_url(tmp_path):
         [ffmpeg_utils.ffmpeg_executable(), "-nostdin"]
         + ffmpeg_utils._input("tcp://127.0.0.1:9"),
         capture_output=True,
+        check=False,
         text=True,
     )
     assert "not on whitelist" in probe.stderr
