@@ -2567,7 +2567,7 @@ def _schema_and_rows(conn, known=None):
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 
-# Columns whose fixture values a data migration after 0156 resets (0165 clears
+# Columns whose fixture values a data migration after 0156 resets (0166 clears
 # failed quality scores), so the 0156 test leaves them out of its row compare.
 _COLUMNS_RESET_AFTER_0156 = {("quality", "sharpness")}
 
@@ -2872,7 +2872,7 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-def test_0165_clears_failed_quality_and_text_scores_only():
+def test_0166_clears_failed_quality_and_text_scores_only():
     """A picture whose quality and text score failed (-1.0) loses both, so the
     finders read its file again; a picture scored 0.0 keeps its scores.
     """
@@ -2893,7 +2893,7 @@ def test_0165_clears_failed_quality_and_text_scores_only():
                 )
             conn.execute(
                 "UPDATE alembic_version SET version_num = "
-                "'0164_turn_segment_boxes_upright'"
+                "'0165_reset_metadata_hash_derived'"
             )
             conn.commit()
 
