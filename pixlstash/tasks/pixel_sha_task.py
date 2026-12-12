@@ -115,7 +115,8 @@ class PixelShaTask(BaseTask):
         stmt = (
             select(Picture)
             .where(Picture.pixel_sha.is_(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which would outrank ix_picture_pixel_sha.
+            .where(Picture.deleted.is_not(True))
             .where(Picture.file_path.is_not(None))
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
