@@ -215,7 +215,10 @@ jobs:
       # The same start and checks as docker-build.yml's smoke steps, which
       # give the reasons for each; change the two together. The push step
       # below rebuilds from this build's layers in the builder's cache, so it
-      # pushes the image that was started here.
+      # normally pushes the image that was started here. Nothing enforces
+      # that: if Docker Hub moves a base image tag (python:3.12-slim,
+      # node:24-slim) or the builder drops cached layers in between, the push
+      # rebuilds them, and that image was never started.
       - name: Build CPU image to start it (no push)
         if: steps.push-tags-cpu.outputs.tags != ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
