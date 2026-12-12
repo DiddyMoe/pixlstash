@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-from sqlalchemy import desc, exists, func, nullslast
+from sqlalchemy import desc, exists, func, nullslast, update
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from pixlstash.authz.membership import (
@@ -1934,6 +1934,17 @@ def create_router(server) -> APIRouter:
             enforce_set_not_locked(session, picture_set, "delete a locked set")
             run_keys = _building_run_keys(picture_set.building)
             lift_children(session, set_id=id)
+            session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureSetMember.picture_id).where(
+                            PictureSetMember.set_id == id
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
             session.delete(picture_set)
             session.commit()
             return run_keys
