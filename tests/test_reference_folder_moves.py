@@ -36,7 +36,10 @@ from pixlstash.server import Server
 from pixlstash.services import move_reconciliation_service
 from pixlstash.services.scrapheap_service import remove_picture_files
 from pixlstash.task_runner import TaskCancelledError
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -1549,6 +1552,27 @@ def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
 
 
+def test_the_missing_file_purge_removes_a_purged_pictures_thumbnail(server, tmp_path):
+    """Nothing collects a thumbnail that no row names. Nothing is cached beside
+    a reference-folder picture, so a file there with its render's name is the
+    owner's own and stays."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    owners = _make_image(
+        os.path.join(folder_dir, f"gone{ORIENTED_CACHE_SUFFIX}.png"), (10, 20, 30)
+    )
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (95, 1, 1))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, gone)
+    assert os.path.isfile(thumbnail)
+
+    os.remove(gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(owners)
+
+
 # ---------------------------------------------------------------------------
 # A deleted picture's hold goes with it: the next picture can take its id
 # ---------------------------------------------------------------------------
@@ -1570,28 +1594,32 @@ def test_removing_a_folder_drops_the_holds_on_its_pictures(server, tmp_path):
     assert not holds.is_suppressed(pic.id)
 
 
-def _held_in_an_emptied_subfolder(server, folder_dir):
+def _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch):
     """A picture whose file was the last in its subfolder, held as unreachable.
 
-    The hold reads the empty subfolder as an unplugged drive and lasts until a
-    file is back in it, while the scan, the purge and the start-up cleanup
-    judge the file deleted.
+    The hold judges by the library folders as it last read them, which can be
+    from before this reference folder was added. It then reads the empty
+    subfolder as an unplugged drive, while the scan, the purge and the
+    start-up cleanup judge the file deleted. The registry is pinned to that
+    stale read, so the hold lasts until something drops it.
     """
+    holds = server.vault.db.unprocessable_images
+    monkeypatch.setattr(holds, "_read_library_locations", None)
+    monkeypatch.setattr(holds, "_library_locations", ((server.vault.image_root,), ()))
     folder_id = _make_folder(server, folder_dir)
     _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
     gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
     _run_scan(server, folder_id, folder_dir)
     [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
     os.remove(gone)
-    holds = server.vault.db.unprocessable_images
     holds.mark_unreachable(pic.id, gone)
     assert holds.is_suppressed(pic.id)
     return folder_id, pic
 
 
-def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path):
+def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path, monkeypatch):
     folder_dir = str(tmp_path / "refs")
-    folder_id, pic = _held_in_an_emptied_subfolder(server, folder_dir)
+    folder_id, pic = _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch)
 
     _run_scan(server, folder_id, folder_dir)
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
@@ -1599,17 +1627,19 @@ def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path):
 
 
 def test_the_missing_file_purge_drops_the_hold_on_a_picture_it_deletes(
-    server, tmp_path
+    server, tmp_path, monkeypatch
 ):
-    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"))
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"), monkeypatch)
 
     assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
     assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
 
 
-def test_the_startup_cleanup_drops_the_hold_on_a_picture_it_deletes(server, tmp_path):
+def test_the_startup_cleanup_drops_the_hold_on_a_picture_it_deletes(
+    server, tmp_path, monkeypatch
+):
     """The background jobs start before ``--cleanup-missing-pictures`` runs."""
-    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"))
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"), monkeypatch)
 
     server._cleanup_missing_pictures()
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None

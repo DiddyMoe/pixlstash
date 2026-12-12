@@ -38,6 +38,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
@@ -63,8 +64,10 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -179,6 +182,51 @@ def test_585_corrupt_image_is_suppressed_after_failed_decode(tmp_path):
         # ...and both the candidate query and progress count drop it to zero.
         assert _fetch_work_ids(vault, suppressed_ids=suppressed) == set()
         assert _count_remaining(vault, suppressed_ids=suppressed) == 0
+
+
+def test_a_video_opencv_cannot_open_is_suppressed_after_one_pass(tmp_path):
+    """OpenCV answers a video it cannot open with no frames rather than an
+    error, and that is a failed decode too."""
+    path = tmp_path / "broken.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        assert VideoUtils.extract_representative_video_frames(path) == []
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_video_the_machine_cannot_read_just_now_is_not_marked(tmp_path, monkeypatch):
+    """OpenCV opens no frames out of file handles either, so a video with no
+    frames whose bytes cannot be read is left for the next pass."""
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    def _emfile(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _emfile, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 def test_585_suppression_lifts_when_file_is_modified(tmp_path):
@@ -405,7 +453,7 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
     drive.mkdir()
     path = _write_corrupt_jpeg(drive / "a.jpg")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         pic_id = _seed_picture(vault, path)
         shutil.rmtree(drive)
 
@@ -414,11 +462,37 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_a_full_registry_still_says_skip_a_file_on_an_unmounted_drive(
+    tmp_path, monkeypatch
+):
+    """Held or not, a picture whose drive is gone is skipped, and its folder is
+    listed once per ask: a second listing is a second wait on a dead mount."""
+    listed = []
+    real = scrapheap_service.file_location_is_unreachable
+
+    def counting(file_path, roots, mount_points=()):
+        listed.append(file_path)
+        return real(file_path, roots, mount_points)
+
+    monkeypatch.setattr(scrapheap_service, "file_location_is_unreachable", counting)
+    gone = str(tmp_path / "drive" / "a.jpg")
+    there = str(_write_corrupt_jpeg(tmp_path / "b.jpg"))
+    registry = UnprocessableImageRegistry(max_entries=1)
+
+    assert registry.hold_if_unreachable(1, gone)
+    assert registry.hold_if_unreachable(1, gone), "already held"
+    assert registry.hold_if_unreachable(2, gone), "registry full"
+    assert not registry.is_suppressed(2)
+    assert not registry.hold_if_unreachable(3, there)
+    assert registry.hold_if_unreachable(None, gone), "no id to hold, still skipped"
+    assert listed == [gone, gone, gone, there, gone]
+
+
 @pytest.fixture(scope="module")
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
     root = tmp_path_factory.mktemp("unmounted")
-    with Vault(image_root=str(root)) as vault:
+    with Vault(image_root=str(root / "library")) as vault:
         yield vault, root / "drive"
 
 
@@ -643,7 +717,7 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     (tmp_path / "folder.jpg").mkdir()
     (tmp_path / "b.jpg").write_bytes(b"b")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         unmounted = _seed_picture(vault, str(drive / "a.jpg"))
         not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
         readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
@@ -822,6 +896,26 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
         assert registry.is_suppressed(pic_id)
         assert finder.find_task() is None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the embedding preload. A .gif is first opened to check for
+    animation."""
+    path = str(tmp_path / name)
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        assert freed == [], "the embedding stage opened the named pipe"
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 @pytest.mark.parametrize(
@@ -1071,7 +1165,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 ):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
         if make_work is not None:
@@ -1112,7 +1206,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 
 
 def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
 
@@ -1178,3 +1272,24 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
     assert (
         vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
     )
+
+
+def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path):
+    """A file deleted from a library folder that is there is not held, even
+    when it was the only file in its folder: the purge removes its row. A
+    picture under a library folder that is gone is held until it is back."""
+    library = tmp_path / "library"
+    with Vault(image_root=str(library)) as vault:
+        (library / "emptied").mkdir()
+        assert not vault.db.unprocessable_images.mark_unreachable(
+            1, str(library / "emptied" / "a.jpg")
+        )
+
+    drive = tmp_path / "drive"
+    registry = UnprocessableImageRegistry()
+    registry.use_library_locations(lambda: ((str(drive),), ()))
+    assert registry.mark_unreachable(2, str(drive / "sub" / "b.jpg"))
+    assert registry.is_suppressed(2)
+    drive.mkdir()
+    (drive / "c.jpg").write_bytes(b"c")
+    assert not registry.is_suppressed(2)
