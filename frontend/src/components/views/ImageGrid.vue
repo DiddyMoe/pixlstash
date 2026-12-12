@@ -626,7 +626,7 @@
           :aria-label="img.id ? imageCardAriaLabel(img) : undefined"
           :aria-selected="
             img.id && !isImageGhosted(img)
-              ? selectedImageIds.includes(img.id)
+              ? isImageSelected(img.id)
                 ? 'true'
                 : 'false'
               : undefined
