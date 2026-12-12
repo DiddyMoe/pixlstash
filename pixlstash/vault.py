@@ -9,7 +9,7 @@ import threading
 import numpy as np
 
 from pathlib import Path
-from typing import Collection, Optional
+from typing import BinaryIO, Collection, Optional
 from concurrent.futures import Future
 
 from sqlmodel import Session, select
@@ -97,8 +97,14 @@ from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.library_roots import library_folders
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    lexically_within,
+    open_within,
+    real_path,
+)
 from pixlstash.utils.reference_folder_validator import (
+    open_reference_picture,
     reference_link_refusal,
     validate_reference_root,
 )
@@ -1047,6 +1053,25 @@ class Vault:
         if lexically_within(path, (self.image_root,)):
             return None
         return reference_link_refusal(path, self.data_folders())
+
+    def open_picture(self, path: str) -> BinaryIO:
+        """Open the picture at *path* to read, refused as
+        :meth:`picture_link_refusal` says.
+
+        The file is opened at its resolved target through
+        :func:`open_within`, which checks the type on the open handle: a named
+        pipe in a picture's place raises ``shutil.SpecialFileError`` instead of
+        holding the reader until something writes to it.
+
+        Raises:
+            OSError: The file is refused, is not a regular file or cannot be
+                opened.
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        if not lexically_within(path, (self.image_root,)):
+            return open_reference_picture(path, self.data_folders())
+        target = real_path(path)
+        return open_within(target, os.path.dirname(target))
 
     def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.

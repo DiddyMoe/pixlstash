@@ -39,12 +39,17 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Character, Face, Picture, PictureSet, PictureSetMember
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.anomaly_region_task import (
+    AnomalyRegionOutcome,
+    AnomalyRegionResult,
+)
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
@@ -71,7 +76,7 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
-from tests.utils import bearer_client, mint_read_token
+from tests.utils import bearer_client, mint_read_token, named_pipe
 
 
 @pytest.fixture(scope="module")
@@ -721,9 +726,11 @@ def test_writeback_honours_a_legitimate_existing_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(server, file_path: str, reference_folder_id=None, **fields) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path, reference_folder_id=reference_folder_id, **fields
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -1843,6 +1850,158 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert served.content == ok.read_bytes()
     assert refused.status_code == 404
     assert outside_file.read_bytes() not in refused.content
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_swapped_in_after_the_file_check_holds_no_request(
+    server, monkeypatch
+):
+    """The picture, share and anomaly routes test the path with
+    ``os.path.isfile`` before they read it, so a named pipe reaches their reads
+    only if it is swapped in after that check; the check is made to pass here in
+    place of the swap. Each read refuses the pipe instead of waiting for a
+    writer. Positive control: a regular picture is still read by each."""
+    root = server.vault.image_root
+    pipe_path = os.path.join(root, "pipe.png")
+    _write_png(os.path.join(root, "ok.png"))
+    is_file = os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda p: p == pipe_path or is_file(p))
+    # Orientation 6 sends a PNG through the decode; a token that strips the
+    # metadata sends an upright one through the strip's read.
+    ids = {
+        (name, orientation): _add_picture(server, name, orientation=orientation)
+        for name in ("pipe.png", "ok.png")
+        for orientation in (6, 1)
+    }
+    tokens = {
+        f"tok-{name}-{orientation}": types.SimpleNamespace(
+            resource_id=pic_id,
+            watermark=False,
+            user_id=None,
+            strip_metadata=orientation == 1,
+        )
+        for (name, orientation), pic_id in ids.items()
+    }
+    monkeypatch.setattr(
+        share_service, "validate_picture_share_token", lambda auth, n: tokens.get(n)
+    )
+    monkeypatch.setattr(
+        share_service, "share_token_is_for_active_library", lambda auth, tok: True
+    )
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(
+            pixlstash_tagger_service=types.SimpleNamespace(version=lambda: 1)
+        ),
+    )
+    region = {"boxes": [], "diffuse": True, "heatmap": None}
+    monkeypatch.setattr(
+        server.vault,
+        "_task_runner",
+        types.SimpleNamespace(
+            submit_and_wait=lambda task, timeout: AnomalyRegionResult(
+                AnomalyRegionOutcome.OK, region, 1
+            )
+        ),
+    )
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(pipe_path) as freed:
+            answers = {}
+            for name in ("pipe.png", "ok.png"):
+                turned, upright = ids[(name, 6)], ids[(name, 1)]
+                stripping = bearer_client(
+                    server,
+                    mint_read_token(
+                        owner,
+                        name,
+                        resource_type="picture",
+                        resource_id=upright,
+                        watermark=False,
+                        strip_metadata=True,
+                    ),
+                )
+                answers[name] = [
+                    owner.get(f"/pictures/{turned}.png").status_code,
+                    stripping.get(f"/pictures/{upright}.png").status_code,
+                    owner.get(
+                        f"/pictures/{turned}/anomaly_region", params={"tag": "hand"}
+                    ).status_code,
+                ] + [
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    owner.get(f"http://testserver/share/tok-{name}-{o}.png").status_code
+                    for o in (6, 1)
+                ]
+                stripping.close()
+    finally:
+        owner.close()
+
+    assert freed == []
+    assert answers["pipe.png"] == [500, 500, 404, 500, 500]
+    assert answers["ok.png"] == [200] * 5
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_a_pictures_place_holds_no_set_or_character_thumbnail(
+    server,
+):
+    """The set collage and a character's face thumbnail read a picture with no
+    file check before it. A named pipe there is refused instead of waited on:
+    its card in the collage is left blank and its face thumbnail answers 404.
+    Positive control: a regular picture is still drawn by both."""
+    root = server.vault.image_root
+    Image.new("RGB", (64, 64), (220, 20, 20)).save(os.path.join(root, "ok.png"))
+    ids = {name: _add_picture(server, name) for name in ("pipe.png", "ok.png")}
+
+    def _add_face(session, picture_id, character_id):
+        session.add(
+            Face(
+                picture_id=picture_id,
+                frame_index=0,
+                face_index=0,
+                character_id=character_id,
+                bbox=[0, 0, 32, 32],
+            )
+        )
+        session.commit()
+
+    def _wipe(session):
+        session.exec(delete(Face))
+        session.exec(delete(PictureSetMember))
+        session.exec(delete(Character))
+        session.exec(delete(PictureSet))
+        session.commit()
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(os.path.join(root, "pipe.png")) as freed:
+            made = owner.post("/picture_sets", json={"name": "Fan"})
+            set_id = made.json()["picture_set"]["id"]
+            for pic_id in ids.values():
+                owner.post(f"/picture_sets/{set_id}/members/{pic_id}")
+            fan = owner.get(f"/picture_sets/{set_id}/thumbnail")
+            faces = {}
+            for name, pic_id in ids.items():
+                made = owner.post("/characters", json={"name": name})
+                char_id = made.json()["character"]["id"]
+                server.vault.db.run_task(_add_face, pic_id, char_id)
+                faces[name] = owner.get(f"/characters/{char_id}/thumbnail")
+    finally:
+        owner.close()
+        server.vault.db.run_task(_wipe)
+
+    assert freed == []
+    assert fan.status_code == 200
+    fan_pixels = Image.open(BytesIO(fan.content)).convert("RGB").getdata()
+    assert any(r > 200 and g < 60 and b < 60 for r, g, b in fan_pixels)
+    assert faces["pipe.png"].status_code == 404
+    assert faces["ok.png"].status_code == 200
+    r, g, b = (
+        Image.open(BytesIO(faces["ok.png"].content)).convert("RGB").getpixel((128, 128))
+    )
+    assert r > 200 and g < 60 and b < 60, (r, g, b)
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):

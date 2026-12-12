@@ -120,7 +120,10 @@ def create_router(server) -> APIRouter:
         # extension and Content-Type remain consistent.
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
+                with (
+                    server.vault.open_picture(file_path) as picture_file,
+                    Image.open(picture_file) as pil_img,
+                ):
                     pil_img.load()
                     source_info = pil_img.info
                     source_text = getattr(pil_img, "text", None) or {}
@@ -210,7 +213,7 @@ def create_router(server) -> APIRouter:
                             "Cache-Control": "no-cache, must-revalidate",
                         },
                     )
-                with open(file_path, "rb") as fh:
+                with server.vault.open_picture(file_path) as fh:
                     content = strip_shared_metadata(fh.read(), what)
             except (OSError, ValueError) as exc:
                 logger.error(

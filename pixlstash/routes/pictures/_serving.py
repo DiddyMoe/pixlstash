@@ -217,7 +217,7 @@ def register_routes(router, server):
                             "Cache-Control": "no-cache, must-revalidate",
                         },
                     )
-                with open(path, "rb") as fh:
+                with server.vault.open_picture(path) as fh:
                     data = _stripped(fh.read())
             except OSError as exc:
                 logger.error(
@@ -321,7 +321,10 @@ def register_routes(router, server):
 
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
+                with (
+                    server.vault.open_picture(file_path) as picture_file,
+                    Image.open(picture_file) as pil_img,
+                ):
                     # ComfyUI provenance rides in the PNG's text chunks
                     # (`workflow` / `prompt`), and a PIL re-save drops every one
                     # of them. This response is what "Save image as" hands the
