@@ -654,6 +654,57 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         ) == (-1.0, -1.0, "", 1, [(-1, None)])
 
 
+@pytest.mark.parametrize(
+    ("score", "read_score"),
+    [
+        (
+            QualityTask,
+            lambda session, pic_id: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pic_id)
+            ).first(),
+        ),
+        (
+            TextScoreTask,
+            lambda session, pic_id: session.get(Picture, pic_id).text_score,
+        ),
+    ],
+    ids=["quality", "text-score"],
+)
+def test_a_score_read_that_fails_for_want_of_file_handles_is_retried(
+    tmp_path, monkeypatch, score, read_score
+):
+    """A file the machine cannot open just now keeps its score unset, so the
+    finder picks it again. Once the reads have failed the limit's number of
+    times, it gets -1.0 like any file that will not load."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        # Format and size known, so the quality pass's size backfill does
+        # not read the file as well.
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        scores = []
+        for _ in range(limit):
+            score(vault.db, [pic])._run_task()
+            scores.append(
+                vault.db.run_task(lambda session: read_score(session, pic_id))
+            )
+
+        assert scores == [None] * (limit - 1) + [-1.0]
+
+
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     tmp_path, monkeypatch
 ):
