@@ -23,6 +23,7 @@ worse, a plausible answer from the wrong library.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -642,9 +643,12 @@ class LibrarySwitchService:
             except Exception as exc:
                 # Reopen whichever name the database has now. The rename is the
                 # only step between the two, so this is a two-case recovery.
-                self._reopen_after_promotion(
-                    registry.by_uuid(library.uuid), renamed=renamed
-                )
+                current = registry.by_uuid(library.uuid)
+                if renamed:
+                    # The mark names the temporary file until it is cleared,
+                    # and clearing it is the step that failed.
+                    current = dataclasses.replace(current, pending_import_at=None)
+                self._reopen_after_promotion(current, renamed=renamed)
                 if isinstance(exc, LibrarySwitchError):
                     raise
                 raise LibrarySwitchError(

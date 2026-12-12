@@ -1064,6 +1064,36 @@ class TestPromotingAFirstImport:
         assert server.vault.image_root == pending_library.path
         assert server.auth.vault_db is server.vault.db
 
+    def test_a_failed_finish_after_the_rename_reopens_the_renamed_file(
+        self, server, pending_library, monkeypatch
+    ):
+        """The rename happened and clearing the mark did not, so the hub row
+        still names the temporary file the rename just removed."""
+        folder = Path(pending_library.path)
+        server.vault.db.run_task(
+            lambda session: (
+                session.add(Picture(file_path="beach.jpg", pixel_sha="b" * 40)),
+                session.commit(),
+            )
+        )
+
+        def hub_locked(_name_or_id):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(
+            server.library_registry, "finish_pending_import", hub_locked
+        )
+
+        with pytest.raises(LibrarySwitchError):
+            server.library_switch.promote_pending_vault(pending_library)
+
+        monkeypatch.undo()
+        assert not (folder / TEMP_VAULT_FILENAME).exists()
+        assert (folder / VAULT_FILENAME).is_file()
+        assert server.vault.image_root == pending_library.path
+        assert server.auth.vault_db is server.vault.db
+        assert _picture_count(server) == 1
+
 
 class TestDiscardingAFirstImport:
     """The answer was no, so the folder goes back to being the owner's."""
