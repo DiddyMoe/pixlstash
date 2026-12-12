@@ -2619,12 +2619,12 @@ def _comfyui_abort(base_url: str) -> dict:
     Returns a dict with ``interrupted`` and ``queue_cleared`` booleans.
     """
     global _queue_cleared
-    # A held run already claimed is in neither the queue cleared below nor the
-    # held runs cancelled after it. Marked first, so one ComfyUI names after
-    # the clear is stopped by ``follow_run``.
+    # A held run already claimed for this ComfyUI is in neither the queue
+    # cleared below nor the held runs cancelled after it. Marked first, so one
+    # ComfyUI names after the clear is stopped by ``follow_run``.
     with _run_outcomes_lock:
         for run in _live_runs.values():
-            if run["prompt_id"] is None:
+            if run["prompt_id"] is None and run["base_url"] == base_url:
                 run["stop_requested"] = True
     result = {"interrupted": False, "queue_cleared": False}
     try:

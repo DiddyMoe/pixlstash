@@ -17921,6 +17921,27 @@ def test_an_abort_while_a_run_is_being_sent_takes_it_off_the_queue(held):
     ]
 
 
+def test_an_abort_leaves_a_run_being_sent_to_another_comfyui_alone(monkeypatch):
+    """Abort is for the asker's own ComfyUI; another one's run goes on."""
+    for name in ("_run_outcomes", "_run_ids", "_live_runs", "_held_cancels"):
+        monkeypatch.setattr(comfyui_service, name, {})
+    called = []
+
+    def answer(url, **k):
+        called.append(url)
+        return SimpleNamespace(
+            status_code=200, text="", raise_for_status=lambda: None, json=lambda: {}
+        )
+
+    monkeypatch.setattr(comfyui_service.requests, "get", answer)
+    monkeypatch.setattr(comfyui_service.requests, "post", answer)
+    comfyui_service.hold_run("run-b", "http://b.invalid")
+    assert comfyui_service.claim_held_run("run-b") is True
+    comfyui_service._comfyui_abort("http://a.invalid")
+    comfyui_service.follow_run("prompt-b", "http://b.invalid", run_id="run-b")
+    assert [url for url in called if url.startswith("http://b.invalid")] == []
+
+
 def test_run_anyway_sends_a_waiting_run_past_what_holds_the_card(held):
     blocker = _hold_the_card(held.arbiter)
     r = held.owner.post(f"{API}/workflows/run", json={"workflow_id": RUN_WF})
