@@ -1197,7 +1197,7 @@ def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, capl
     assert deduplicated.endswith("processed=3/3"), deduplicated
 
 
-def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
+def test_an_error_that_is_not_the_files_stops_the_import(owner_server, tmp_path):
     """Only a file's own write or read failure is filed against the file.
 
     The progress report runs outside the file's try, so even an OSError from
@@ -1205,6 +1205,8 @@ def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
     """
     srv, _client = owner_server
     failed = []
+    upload = tmp_path / "a.png"
+    upload.write_bytes(_png_bytes((10, 20, 30)))
 
     def _broken_progress():
         raise OSError("progress bug")
@@ -1212,7 +1214,7 @@ def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
     with pytest.raises(OSError, match="progress bug"):
         _create_picture_imports(
             srv,
-            [(_png_bytes((10, 20, 30)), ".png", "a.png")],
+            [(str(upload), ".png", "a.png")],
             srv.vault.image_root,
             progress_callback=_broken_progress,
             on_file_failed=lambda index, exc: failed.append(index),
@@ -1221,11 +1223,13 @@ def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
 
 
 def test_a_failure_that_is_not_a_read_or_write_stops_the_import(
-    owner_server, monkeypatch
+    owner_server, monkeypatch, tmp_path
 ):
     """A bug in the import code is not filed against the file it was reading."""
     srv, _client = owner_server
     failed = []
+    upload = tmp_path / "a.png"
+    upload.write_bytes(_png_bytes((10, 20, 30)))
 
     def _import_bug(**_kwargs):
         raise RuntimeError("import bug")
@@ -1236,7 +1240,7 @@ def test_a_failure_that_is_not_a_read_or_write_stops_the_import(
     with pytest.raises(RuntimeError, match="import bug"):
         _create_picture_imports(
             srv,
-            [(_png_bytes((10, 20, 30)), ".png", "a.png")],
+            [(str(upload), ".png", "a.png")],
             srv.vault.image_root,
             on_file_failed=lambda index, exc: failed.append(index),
         )
@@ -1473,6 +1477,99 @@ def test_one_shot_import_holds_background_work_until_it_ends(owner_server, monke
     assert holds.count(owner) >= 2, holds
     assert owner in releases, releases
     assert owner not in planner._holds
+
+
+def test_the_one_shot_import_hands_its_thread_files_on_disk(owner_server, monkeypatch):
+    """Each upload is written to the import's staging dir as it is read, rather
+    than held in memory as bytes until the import thread writes it."""
+    srv, client = owner_server
+    plain, zipped = _png_bytes((41, 42, 43)), _png_bytes((44, 45, 46))
+    handed = []
+    create = import_routes._create_picture_imports
+
+    def recording_create(server, uploaded_files, *args, **kwargs):
+        for source, *_ in uploaded_files:
+            if isinstance(source, str):
+                with open(source, "rb") as fh:
+                    handed.append((source, fh.read()))
+            else:
+                handed.append((source, None))
+        return create(server, uploaded_files, *args, **kwargs)
+
+    monkeypatch.setattr(import_routes, "_create_picture_imports", recording_create)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("a.png", plain, "image/png")),
+            ("file", ("b.zip", _zip_bytes({"b.png": zipped}), "application/zip")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    status = wait_for_import_task(client, task_id)
+
+    assert [type(source) for source, _ in handed] == [str, str]
+    staging_dir = os.path.join(srv.vault.image_root, ".staging", task_id)
+    assert {os.path.dirname(source) for source, _ in handed} == {staging_dir}
+    assert [data for _, data in handed] == [plain, zipped]
+    assert status["status"] == "completed", status
+    assert status["imported_count"] == 2, status
+    # Removed in the import thread's finally, just after the status flips.
+    deadline = time.time() + 5
+    while os.path.exists(staging_dir) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not os.path.exists(staging_dir)
+
+
+def test_a_one_shot_upload_the_disk_cannot_take_is_refused_with_507(
+    owner_server, monkeypatch
+):
+    """A disk that fills while the upload is staged refuses it as the free-space
+    check does, and what was staged before is removed."""
+    srv, client = owner_server
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    writes = []
+
+    def full_disk_open(path, mode="r", *args, **kwargs):
+        if "w" in mode and str(path).startswith(staging_root):
+            writes.append(path)
+            if len(writes) > 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(import_routes, "open", full_disk_open, raising=False)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("a.png", _png_bytes((51, 52, 53)), "image/png")),
+            ("file", ("b.png", _png_bytes((54, 55, 56)), "image/png")),
+        ],
+    )
+
+    assert r.status_code == 507, r.text
+    assert not os.path.exists(os.path.dirname(writes[0]))
+
+
+def test_a_one_shot_upload_with_no_room_for_its_staging_dir_is_refused_with_507(
+    owner_server, monkeypatch
+):
+    """A full disk can refuse the upload's staging dir itself."""
+    srv, client = owner_server
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    makedirs = os.makedirs
+
+    def full_disk_makedirs(path, *args, **kwargs):
+        if str(path).startswith(staging_root):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr(import_routes.os, "makedirs", full_disk_makedirs)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes((57, 58, 59)), "image/png"))],
+    )
+
+    assert r.status_code == 507, r.text
 
 
 def test_a_library_switch_waits_for_a_committed_upload_import(
