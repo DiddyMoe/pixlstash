@@ -4640,7 +4640,7 @@ nothing behind it. `vault.py` re-registers the finder with the hub when there is
 one, which is where `CHECKPOINT_HASH` and `GFS_SNAPSHOT` are registered and for
 the same reason.
 That pre-B3 predicate (`comfyui_models IS NULL`) has its own partial index,
-`ix_picture_comfyui_models_missing` (migration `0165`), in the same column order
+`ix_picture_comfyui_models_missing` (migration `0166`), in the same column order
 as `0095`'s. It also serves `Vault._count_missing_comfyui_extraction`, which
 the progress report runs on that predicate with or without a hub.
 
