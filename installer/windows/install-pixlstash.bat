@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 set "APP_DIR=%~1"
 if "%APP_DIR%"=="" (
