@@ -174,11 +174,28 @@ describe("a move spanning multiple requests", () => {
     expect(useNoticeStore().notices.find((n) => n.key === "pictures-move")).toMatchObject({
       level: "error",
       text: `Couldn't move those pictures to Archive. ${newerChange}. ` +
-        "Moved 997 pictures to Archive. " +
+        "Before it stopped: Moved 997 pictures to Archive. " +
         "1 picture stayed here because a locked set holds it; unlock the set to move it. " +
         "2 pictures were copied to Archive but stayed here because moving the source " +
         "to the Scrapheap failed. Undo will not remove them from Archive.",
     });
+  });
+
+  it("claims nothing about the request whose answer was lost", async () => {
+    await prepareGrid();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    apiPost.mockReset()
+      .mockResolvedValueOnce({ data: { moved: [], skipped_already_there: ids.slice(0, 1000) } })
+      // The request may have moved its pictures before the connection dropped.
+      .mockRejectedValueOnce(new Error("Network Error"));
+
+    await wrapper.vm.$.setupState.moveSelectedToLibrary(library);
+
+    expect(useNoticeStore().notices.find((n) => n.key === "pictures-move")?.text).toBe(
+      "Couldn't move those pictures to Archive. Network Error. Before it stopped: " +
+        "Nothing was moved to Archive. " +
+        "1000 pictures stayed here because Archive already has them.",
+    );
   });
 });
 

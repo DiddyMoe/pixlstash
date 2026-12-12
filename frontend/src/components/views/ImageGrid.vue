@@ -4563,8 +4563,11 @@ async function deleteSelected(
         ...moveOutcomeCounts(),
       });
     if (answered) {
-      // The server's reason may end without a full stop.
-      text = `${/[.!?]$/.test(text) ? text : `${text}.`} ${answered.body}`;
+      // The server's reason may end without a full stop. The failed request
+      // may have moved pictures before its answer was lost, so the summary is
+      // scoped to the requests that answered.
+      const failure = /[.!?]$/.test(text) ? text : `${text}.`;
+      text = `${failure} Before it stopped: ${answered.body}`;
     }
     noticeStore.error(text, {
       key: moveTo ? "pictures-move" : "pictures-delete",
