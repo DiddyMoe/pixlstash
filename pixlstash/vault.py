@@ -144,6 +144,22 @@ def _move_trained_attachment(
         replace_attachments(vault, new_sha, kept + [entity])
 
 
+def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
+    """Make *target*, a model of *run*, its stack's cover, and attach it to the
+    run's set or character in place of the run's other models (*rows*).
+
+    Returns:
+        The stack's member ids in their new order, cover first.
+    """
+    ordered = set_cover(vault._hub, target["stack_id"], target["id"])
+    if target["sha256"]:
+        # Every other model of the run, not the cover of the target's
+        # stack: a final already on the shelf keeps the stack it was in.
+        others = {row["sha256"] for row in rows} - {target["sha256"], None}
+        _move_trained_attachment(vault, run, others, target["sha256"])
+    return ordered
+
+
 def _uncovered_run_lora(hub, run_id: int):
     """The LoRA of a trained run whose stack has no cover: its final, or its
     highest step without one (``id``, ``sha256``).
@@ -1753,13 +1769,40 @@ class Vault:
         )
         if target is None or target["stack_id"] is None:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
-        set_cover(hub, target["stack_id"], target["id"])
-        if target["sha256"]:
-            # Every other model of the run, not the cover of the target's
-            # stack: a final already on the shelf keeps the stack it was in.
-            others = {row["sha256"] for row in rows} - {target["sha256"], None}
-            _move_trained_attachment(self, run, others, target["sha256"])
+        _cover_run_model(self, run, rows, target)
         return True
+
+    def choose_stack_cover(self, stack_id: int, model_id: int) -> list[int]:
+        """Make *model_id* the cover of stack *stack_id*: the shelf's cover pick.
+
+        On a model of one of this library's training runs, the run's LoRA
+        attachment moves to it as :meth:`choose_training_cover` moves it. Any
+        other model only takes the cover; so does a run of another library,
+        whose set and character ids name nothing in this vault.
+
+        Returns:
+            The stack's member ids in their new order, cover first.
+
+        Raises:
+            StackRefused: The stack has no members, or the model is not one.
+        """
+        hub = self._hub
+        target = hub.fetchone(
+            "SELECT id, sha256, stack_id, training_run_id FROM model "
+            "WHERE id = ? AND stack_id = ?",
+            (model_id, stack_id),
+        )
+        run = None
+        if target is not None and target["training_run_id"] is not None:
+            run = training_runs.get_run(
+                hub, self._library_uuid, target["training_run_id"]
+            )
+        if run is None:
+            return set_cover(hub, stack_id, model_id)
+        rows = hub.fetchall(
+            "SELECT sha256 FROM model WHERE training_run_id = ?", (run["id"],)
+        )
+        return _cover_run_model(self, run, rows, target)
 
     def _request_training_gpu(
         self, label: str, job_uuid: str, vram_mb: int, ram_mb: int

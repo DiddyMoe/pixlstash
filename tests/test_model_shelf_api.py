@@ -8754,6 +8754,67 @@ def test_choosing_a_cover_over_http_reorders_the_run(shelf_env):
     assert rows[alice]["stack_position"] == 1
 
 
+def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
+    """A cover picked on the shelf is "Use this step": the set the run trained
+    for loads the new cover. A run of another library moves nothing, since its
+    set id names nothing in this vault."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('alice-run', ?, 'Alice run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+
+    def pick(model_id):
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": model_id}
+        )
+        assert r.status_code == 200, r.text
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        return {row["id"]: row["attachments"] for row in rows}
+
+    try:
+        attached = pick(dana)
+        assert (attached[dana], attached[alice]) == (the_set, [])
+
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE training_run SET library_uuid = 'another-library' WHERE id = ?",
+                (run_id,),
+            )
+        attached = pick(alice)
+        assert (attached[dana], attached[alice]) == (the_set, [])
+
+        # A set deleted since the run leaves its id on the run: a 409 naming
+        # it, as "Use this step" answers.
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE training_run SET library_uuid = ?, set_id = ? WHERE id = ?",
+                (server.vault.library_uuid, shelf_env.set_id + 1000, run_id),
+            )
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
+        )
+        assert r.status_code == 409, r.text
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
     """A member of somebody else's run is a wrong address, and writes nothing."""
     bob = shelf_env.model_ids["bob.safetensors"]
