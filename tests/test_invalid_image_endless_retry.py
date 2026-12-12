@@ -66,6 +66,7 @@ from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -654,7 +655,7 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         ) == (-1.0, -1.0, "", 1, [(-1, None)])
 
 
-@pytest.mark.parametrize(
+_score_steps = pytest.mark.parametrize(
     ("score", "read_score"),
     [
         (
@@ -670,6 +671,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     ],
     ids=["quality", "text-score"],
 )
+
+
+@_score_steps
 def test_a_score_read_that_fails_for_want_of_file_handles_is_retried(
     tmp_path, monkeypatch, score, read_score
 ):
@@ -703,6 +707,23 @@ def test_a_score_read_that_fails_for_want_of_file_handles_is_retried(
             )
 
         assert scores == [None] * (limit - 1) + [-1.0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@_score_steps
+def test_a_score_step_does_not_read_a_named_pipe(tmp_path, score, read_score):
+    """The loaders refuse a named pipe unread; the check for a read that can
+    clear by itself must too, or it waits for a writer."""
+    path = str(tmp_path / "pipe.jpg")
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+
+        score(vault.db, [pic])._run_task()
+
+        assert freed == [], "the score step opened the named pipe"
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
