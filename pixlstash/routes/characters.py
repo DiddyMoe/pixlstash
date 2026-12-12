@@ -1,5 +1,4 @@
 import ast
-import asyncio
 import json
 import os
 import random as _random
@@ -2136,7 +2135,7 @@ def create_router(server) -> APIRouter:
         ),
         response_model=list[CharacterLikenessResultResponse],
     )
-    async def search_by_character_likeness(
+    def search_by_character_likeness(
         request: Request,
         files: List[UploadFile] = File(
             ...,
@@ -2207,7 +2206,7 @@ def create_router(server) -> APIRouter:
                 )
 
             raw_bytes = check_search_upload_bytes(
-                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+                file.file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
             )
             if not raw_bytes:
                 raise HTTPException(
@@ -2232,11 +2231,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=503, detail="Task runner not available.")
 
         detection_task = FaceDetectionTask(engine, bgr_images)
-        loop = asyncio.get_event_loop()
         try:
-            all_face_results = await loop.run_in_executor(
-                None, task_runner.submit_and_wait, detection_task, 60.0
-            )
+            all_face_results = task_runner.submit_and_wait(detection_task, 60.0)
         except TimeoutError as exc:
             logger.error(
                 "characters/likeness-search: face detection timed out: %s", exc
