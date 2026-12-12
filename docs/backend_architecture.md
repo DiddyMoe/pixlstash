@@ -5588,6 +5588,12 @@ until it settles, so it holds the library while still queued). When the drain
 times out (30 s), the switch is refused with 409, naming such a holder if one
 started meanwhile, otherwise with the coordinator's own message.
 
+An unfinished LoRA run of the open library (`training_runs.unfinished_runs`,
+the runs the next start's reconcile takes over) refuses the switch the same way
+and is named, though it holds no read lease: closing the library only stops
+watching its trainer, which trains on after its GPU lease is released to the
+other library's work.
+
 While state is `SWITCHING`, new active-library requests receive 503 before auth;
 hub-only identity/registry routes remain available without guest-vault
 enrichment. `Vault.close()` then stops the planner, cancels queued/active tasks,

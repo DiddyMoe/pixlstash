@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from pixlstash.hub import training_runs
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -363,6 +364,15 @@ class LibrarySwitchService:
             commit = self._server.folder_structure_commit
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
+        # A LoRA run holds no read lease, and closing the library only stops
+        # watching it: its trainer trains on, its GPU lease is given up to the
+        # other library's work, and its LoRA is not imported until this
+        # library opens again.
+        vault = self._server.vault
+        if vault is not None:
+            runs = training_runs.unfinished_runs(vault.hub, vault.library_uuid)
+            if runs:
+                return f'LoRA training "{runs[0]["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"

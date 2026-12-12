@@ -23,6 +23,7 @@ from sqlmodel import delete, select
 
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
+from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
 from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
@@ -499,6 +500,56 @@ class TestFailingToSwitch:
         assert drains == []
         assert server.vault is before_vault
 
+    def test_a_live_lora_run_holds_the_library_until_it_ends(
+        self, server, second_library, monkeypatch
+    ):
+        """A LoRA run holds no read lease, so the drain does not wait for it,
+        and closing the library stops watching a trainer that trains on. The
+        switch is refused while the run is unfinished, naming it, and goes
+        through once the run has ended."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def counted_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=timeout)
+
+        monkeypatch.setattr(coordinator, "begin_switch", counted_drain)
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-during-switch"
+        training_runs.create_run(
+            server.hub,
+            library_uuid=server.vault.library_uuid,
+            uuid=run_uuid,
+            name="Grandad",
+            set_id=None,
+            character_id=None,
+            base_model=None,
+            trigger_word=None,
+        )
+        training_runs.update_run(server.hub, run_uuid, status="running")
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandad" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert drains == []
+            assert server.library_registry.active_library().uuid == original.uuid
+
+            training_runs.update_run(
+                server.hub,
+                run_uuid,
+                status="completed",
+                completed_at="2026-12-12T09:00:00+00:00",
+            )
+            server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == second_library.uuid
+        finally:
+            training_runs.update_run(server.hub, run_uuid, status="error")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
     ):
@@ -826,6 +877,9 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         target = isolated.library_registry.create(
             str(tmp_path / "fatal-target"), "Fatal target"
         )
+        elsewhere = isolated.library_registry.create(
+            str(tmp_path / "fatal-elsewhere"), "Elsewhere"
+        )
         real_build = isolated.build_vault
         recovering = False
 
@@ -860,6 +914,9 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         assert isolated.auth.vault_db is None
         assert isolated._fatal_shutdown_requested is True
         assert listener.should_exit is True
+        # With no library open there is nothing to ask what holds it.
+        with pytest.raises(LibrarySwitchError, match="not ready"):
+            isolated.library_switch.switch_to(elsewhere.uuid)
 
         def auth_must_not_run(_value):
             raise AssertionError("authentication ran before unavailable admission")
