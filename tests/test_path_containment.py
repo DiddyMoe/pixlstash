@@ -1562,6 +1562,46 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     assert outside_file.read_bytes() not in contents
 
 
+def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.services import location_angles
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    (view,) = location_angles.check_restored(server, ok_id, [(ok_id, ok_id)])
+    assert view["restored_id"] == ok_id
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.check_restored(server, outside_id, [(ok_id, ok_id)])
+
+
+def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.image_plugins.service import _load_input_images
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    ((_picture, _image, _format, read),) = _load_input_images(server, [ok_id])
+    assert read == str(ok)
+    with pytest.raises(ValueError, match="Picture file missing"):
+        _load_input_images(server, [outside_id])
+
+
 # ---------------------------------------------------------------------------
 # The blocklists and the reachability verdicts read the rows as stored
 # ---------------------------------------------------------------------------
