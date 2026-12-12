@@ -305,6 +305,8 @@ def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
 
 # SQLite's INTEGER is 64-bit, so no row id is larger than this.
 _SQLITE_MAX_INT = 2**63 - 1
+# The smallest INTEGER SQLite binds; a score bound may be negative.
+_SQLITE_MIN_INT = -(2**63)
 
 
 def numeric_id(text: str) -> Optional[int]:
@@ -951,7 +953,7 @@ class PredicateFilter(BaseModel):
                     status_code=422,
                     detail=f"Invalid {name}: must be an integer",
                 ) from exc
-            if abs(value) > _SQLITE_MAX_INT:
+            if not _SQLITE_MIN_INT <= value <= _SQLITE_MAX_INT:
                 raise HTTPException(
                     status_code=422,
                     detail=f"Invalid {name}: must be a 64-bit integer",

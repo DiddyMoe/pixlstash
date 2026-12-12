@@ -712,10 +712,18 @@ def test_score_routes_refuse_a_bound_past_64_bits():
             f"/pictures?min_score={2**63}",
             f"/pictures/stats?max_score={2**63}",
             f"/pictures/likeness-groups?min_score={2**63}",
-            f"/picture_sets/{set_id}?max_score=-{2**63}",
+            f"/picture_sets/{set_id}?max_score=-{2**63 + 1}",
         ):
             resp = client.get(url)
             assert resp.status_code == 422, (url, resp.text)
+        lowest = (
+            f"/pictures?min_score=-{2**63}",
+            f"/pictures/stats?min_score=-{2**63}",
+            f"/pictures/likeness-groups?min_score=-{2**63}",
+            f"/picture_sets/{set_id}?min_score=-{2**63}",
+        )
+        statuses = {url: client.get(url).status_code for url in lowest}
+        assert statuses == dict.fromkeys(lowest, 200)
     finally:
         server.close()
         tmp.cleanup()

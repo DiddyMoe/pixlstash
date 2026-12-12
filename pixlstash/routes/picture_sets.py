@@ -88,6 +88,7 @@ from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
     _SQLITE_MAX_INT,
+    _SQLITE_MIN_INT,
     PredicateFilter,
     is_truthy_flag,
     numeric_id,
@@ -1389,8 +1390,8 @@ def create_router(server) -> APIRouter:
         reference_character_id: str | None = Query(None),
         project_id: str | None = Query(None),
         fields: str = Query(None),
-        min_score: int | None = Query(None, ge=-_SQLITE_MAX_INT, le=_SQLITE_MAX_INT),
-        max_score: int | None = Query(None, ge=-_SQLITE_MAX_INT, le=_SQLITE_MAX_INT),
+        min_score: int | None = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
+        max_score: int | None = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
         smart_score_bucket: str | None = Query(None),
         resolution_bucket: str | None = Query(None),
         expand_stacks: bool = Query(False),

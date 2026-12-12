@@ -162,6 +162,11 @@ def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
         normalise_filter(f"tag=portrait&{bad}")
 
 
+def test_a_rule_keeps_the_lowest_64_bit_score_bound():
+    rule = f"tag=portrait&min_score=-{2**63}"
+    assert normalise_filter(rule) == rule
+
+
 def test_a_rule_keeps_the_values_the_grid_sends():
     rule = (
         "tag=portrait&favourite=1&unscored=1&min_score=2&max_score=4"

@@ -54,6 +54,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     _SQLITE_MAX_INT,
+    _SQLITE_MIN_INT,
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
@@ -359,14 +360,14 @@ class PictureListFilters:
         ),
         min_score: int | None = Query(
             None,
-            ge=-_SQLITE_MAX_INT,
+            ge=_SQLITE_MIN_INT,
             le=_SQLITE_MAX_INT,
             description="Minimum star score.",
             examples=[3],
         ),
         max_score: int | None = Query(
             None,
-            ge=-_SQLITE_MAX_INT,
+            ge=_SQLITE_MIN_INT,
             le=_SQLITE_MAX_INT,
             description="Maximum star score.",
             examples=[5],
@@ -858,7 +859,7 @@ def select_pictures_for_listing(
         raise HTTPException(
             status_code=422, detail="Invalid min_score: must be an integer"
         ) from exc
-    if min_score is not None and abs(min_score) > _SQLITE_MAX_INT:
+    if min_score is not None and not _SQLITE_MIN_INT <= min_score <= _SQLITE_MAX_INT:
         raise HTTPException(
             status_code=422, detail="Invalid min_score: must be a 64-bit integer"
         )
@@ -869,7 +870,7 @@ def select_pictures_for_listing(
         raise HTTPException(
             status_code=422, detail="Invalid max_score: must be an integer"
         ) from exc
-    if max_score is not None and abs(max_score) > _SQLITE_MAX_INT:
+    if max_score is not None and not _SQLITE_MIN_INT <= max_score <= _SQLITE_MAX_INT:
         raise HTTPException(
             status_code=422, detail="Invalid max_score: must be a 64-bit integer"
         )
