@@ -25,6 +25,7 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import (
+    _without_extended_prefix,
     final_path_of_handle,
     is_within,
     open_folder_nofollow,
@@ -121,7 +122,7 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         raise
     try:
         resolved = final_path_of_handle(handle)
-        if not is_within(resolved, folder):
+        if not is_within(resolved, _without_extended_prefix(folder)):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
         found = os.fstat(fd)
         if (found.st_dev, found.st_ino) != imported:

@@ -327,7 +327,7 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
-            if not is_within(resolved, folder):
+            if not is_within(resolved, _without_extended_prefix(folder)):
                 raise OSError(f"{path} leads to {resolved}, outside {folder}")
         except BaseException:
             handle.close()
