@@ -362,6 +362,15 @@ class _CaseFoldingOs:
         return getattr(os, name)
 
 
+class _WindowsOs:
+    """``os`` with Windows path rules, swapped in as ``_CaseFoldingOs`` is."""
+
+    path = ntpath
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
 def test_has_hidden_component_answers_for_the_root_and_for_outside_it():
     """#1194 review. The helper decides which picture rows a reference-folder
     scan *keeps* instead of hard-deleting, so both of `relpath`'s non-name
@@ -414,6 +423,26 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
     monkeypatch.setattr(reference_folder_validator, "os", _CaseFoldingOs())
 
     assert canonical_path(str(real)) == canonical_path(shouted)
+
+
+def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
+    """A link's target and each library folder are compared through
+    `canonical_path`, and Windows `realpath` keeps a ``\\\\?\\`` prefix the
+    caller wrote. Kept, ``\\\\?\\C:\\Library`` and ``C:\\Library`` lie on two
+    different drives to `commonpath`, so a link from a reference folder into
+    the library is not refused.
+    """
+    from pixlstash.utils import reference_folder_validator
+
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+
+    assert canonical_path("\\\\?\\C:\\Library\\x.png") == canonical_path(
+        "C:\\Library\\x.png"
+    )
+    # normcase lowercases the UNC marker, so the prefix comes off first.
+    assert canonical_path("\\\\?\\UNC\\host\\share\\lib") == canonical_path(
+        "\\\\host\\share\\lib"
+    )
 
 
 # ---------------------------------------------------------------------------
