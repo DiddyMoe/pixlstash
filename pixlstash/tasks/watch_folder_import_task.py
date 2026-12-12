@@ -458,9 +458,12 @@ class WatchFolderImportTask(BaseTask):
         if self._unsaved:
 
             def insert_pictures(session: Session, pictures: list[Picture]):
-                session.add_all(pictures)
-                session.flush()
-                for pic in pictures:
+                # A file the library scan indexed while this batch was still
+                # copying keeps the scan's row.
+                fresh = import_dedup_service.insert_or_adopt_in_session(
+                    session, pictures
+                )
+                for pic in fresh:
                     sidecar_tags = getattr(pic, "_sidecar_tags", None)
                     if sidecar_tags and pic.id is not None:
                         for tag_str in sidecar_tags:
@@ -470,7 +473,7 @@ class WatchFolderImportTask(BaseTask):
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
-                for pic in pictures:
+                for pic in fresh:
                     session.refresh(pic)
                 return pictures
 
