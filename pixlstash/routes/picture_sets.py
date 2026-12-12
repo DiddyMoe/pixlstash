@@ -1139,7 +1139,7 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        thumbnail_cache_version = 19
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1204,6 +1204,13 @@ def create_router(server) -> APIRouter:
                     meta.get("version") == thumbnail_cache_version
                     and meta.get("picture_ids") == top_ids
                     and meta.get("hidden_key") == hidden_key
+                    # A rotate rewrites a picture's file in place; a file that
+                    # cannot be reached (an offline drive) keeps the cover.
+                    and all(
+                        not os.path.exists(path)
+                        or os.stat(path).st_mtime_ns == mtime_ns
+                        for path, mtime_ns in meta["sources"]
+                    )
                 ):
                     return conditional_file_response(request, cache_path)
             except Exception as exc:
@@ -1261,6 +1268,7 @@ def create_router(server) -> APIRouter:
             return card
 
         cards = []
+        sources = []
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
@@ -1270,6 +1278,7 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
+                sources.append((resolved_path, os.stat(resolved_path).st_mtime_ns))
                 img = exif_transposed(Image.open(resolved_path)).convert("RGB")
             except Exception:
                 img = None
@@ -1356,6 +1365,7 @@ def create_router(server) -> APIRouter:
                             "version": thumbnail_cache_version,
                             "picture_ids": top_ids,
                             "hidden_key": hidden_key,
+                            "sources": sources,
                         },
                         handle,
                     )
