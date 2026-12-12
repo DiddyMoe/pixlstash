@@ -21,6 +21,12 @@ on:
     # 05:53 UTC every Monday: off the hour, and clear of the ROCm check's slot.
     - cron: '53 5 * * 1'
 
+# One run at a time, whatever started it: two overlapping runs could each find
+# no audit issue and each create one.
+concurrency:
+  group: dependency-audit
+  cancel-in-progress: false
+
 env:
   # Every PixlStash this workflow boots reports itself as ours, never as a real
   # install (Server.DEV_MACHINE_ENV_VAR; guarded by tests/test_install_type_buckets.py).
