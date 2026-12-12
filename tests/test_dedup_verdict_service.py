@@ -377,6 +377,38 @@ def test_a_refused_verdict_batch_leaves_no_member_waiting_for_a_rescore(server):
     assert server.vault.interactive_rescore_registry.snapshot() == {}
 
 
+def test_a_refused_stack_verdict_leaves_no_member_waiting_for_a_rescore(server):
+    """The verdict joins a batch that another change followed, so recording it
+    is refused (409) after the union ran. The rollback restores the member's
+    score, and the member is not left in the rescore registry either.
+    """
+    ids = _seed_a_pair_the_union_penalises(server)
+
+    def add_tag(session, tag):
+        session.add(Tag(picture_id=ids[0], tag=tag))
+        session.flush()
+
+    for tag, batch_id in (("earlier", "stale-batch"), ("newer", None)):
+        operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            add_tag,
+            tag,
+            op_type="test.tag",
+            picture_ids=[ids[0]],
+            batch_id=batch_id,
+        )
+    with pytest.raises(HTTPException) as refused:
+        verdicts.apply_stack_verdict(
+            server.vault,
+            _one_signature(server),
+            batch_id="stale-batch",
+            origin_client_id="tab-1",
+        )
+    assert refused.value.status_code == 409
+    assert _picture(server, ids[1]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {}
+
+
 def test_the_tag_union_skips_pipeline_sentinels(server):
     ids = _seed(
         server,

@@ -879,7 +879,9 @@ def apply_stack_verdict_in_session(
         source: WS-envelope source, likewise read from the request (§21 origin
             discipline: never from a contextvar, which is dead on this thread).
         origin_client_id: WS-envelope per-tab origin, likewise.
-        registry: Passed to :func:`apply_metadata_union_in_session`.
+        registry: Receives the members whose score
+            :func:`apply_metadata_union_in_session` clears, once the verdict
+            is recorded.
 
     Returns:
         The :class:`VerdictResult` behind the action receipt. ``skipped`` names
@@ -1000,8 +1002,12 @@ def apply_stack_verdict_in_session(
     undo_targets = _undo_targets(session, included)
     before = _capture_state(session, undo_targets)
     stack_id = _stack_members(session, included, cover_id)
+    # Recording the operation can still refuse the verdict (409, a stale batch
+    # id), and the rollback then restores the scores the union cleared, so its
+    # members reach `registry` only once the verdict is recorded.
+    staged = InteractiveRescoreRegistry()
     union = apply_metadata_union_in_session(
-        session, included, stack_id, registry, origin_client_id
+        session, included, stack_id, staged, origin_client_id
     )
     _upsert_verdict(
         session,
@@ -1032,6 +1038,8 @@ def apply_stack_verdict_in_session(
     )
     if commit:
         session.commit()
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
     logger.info(
         "[dedup-verdict] stacked %d picture(s) (%d named by the group) into "
         "stack %s (cover=%s, excluded=%s, signature=%s, batch=%s)",
@@ -1755,7 +1763,7 @@ def bulk_auto_stack_in_session(
         skip_signatures: Groups to leave out. A paged run passes the ones an
             earlier page failed on: a refused group stays unresolved, so it
             would otherwise head every later page.
-        registry: Passed to :func:`apply_metadata_union_in_session`.
+        registry: Passed to :func:`apply_stack_verdict_in_session`.
 
     Raises:
         HTTPException: ``409`` before anything is written when ``batch_id``
