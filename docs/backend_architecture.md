@@ -851,6 +851,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                           |
 | GET    | /api/v1/pictures/storyboards/{id}.webp                                        | pictures        | Get a video's storyboard                                      |
 | GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                    |
+| POST   | /api/v1/pictures/tags/bulk_add                                                | tags            | Add a tag to many pictures                                    |
 | POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                              |
 | POST   | /api/v1/pictures/tags/bulk_remove                                             | tags            | Remove a tag from many pictures                               |
 | POST   | /api/v1/pictures/tags/summary                                                 | tags            | Count tags over many pictures                                 |
@@ -5591,12 +5592,13 @@ bounded time for the old generation to drain, then re-resolves and validates the
 target fingerprint before any candidate migration. A second concurrent switch
 fails promptly with 409 rather than waiting behind the writer.
 
-When the drain times out (30 s), the switch is refused with 409 and, where it
-can, names the holder (`LibrarySwitchService._what_is_holding_the_library`): a
-folder-mapping commit, a one-shot import, or a committed upload import (its
-`PictureImportTask` holds a read lease from commit until it settles, so it holds
-the library while still queued). Otherwise the coordinator's own message is
-returned.
+A switch is refused with 409 before admission closes when
+`LibrarySwitchService._what_is_holding_the_library` names a holder that keeps
+its lease for minutes: a folder-mapping commit, a one-shot import, or a
+committed upload import (its `PictureImportTask` holds a read lease from commit
+until it settles, so it holds the library while still queued). When the drain
+times out (30 s), the switch is refused with 409, naming such a holder if one
+started meanwhile, otherwise with the coordinator's own message.
 
 While state is `SWITCHING`, new active-library requests receive 503 before auth;
 hub-only identity/registry routes remain available without guest-vault
@@ -7169,7 +7171,7 @@ The facet is captured for **every** recorded operation, not just these two, whic
 
 **Coalescing: one gesture, one undo step (`X-Operation-Batch-Id`).** These are single-picture ops, so a compound gesture used to be several history steps: removing a tag chip issued *two* requests (`tags/remove_all`, then `reject`; the rail now sends one `bulk_remove`, below) and took two `Ctrl+Z` presses, the first of which reverted only the ledger and looked like a no-op. A client that fans one gesture out over several requests now stamps them all with the same **`X-Operation-Batch-Id`** header; `OriginClientMiddleware` validates it onto `request.state.operation_batch_id`, `operation_log_service.request_context` returns it as `batch_id`, and the recorder stores it. The rows stay separate — the log remains a faithful record of what happened — but they are one batch, and since `undo_in_session` expands to the whole batch, one `Ctrl+Z` reverses the whole gesture (tag *and* ledger) and the receipt renders it as one entry with its `+N` count. Frontend: `newOperationBatchId()` in `utils/apiClient.js`, used by the selection gestures in `useSelectionTags`, which the grid rail and the lightbox's Info tab share (`RailTags`).
 
-**Removing a tag from a selection is one request (#3323).** The rail's × used to fan out `DELETE /pictures/{id}/tags/{tag_id}` plus a `reject` per picture, and only over the 100 pictures it had read, so a large selection silently kept the tag. `POST /pictures/tags/bulk_remove` (`services/bulk_tag_remove_service.py`) now removes it from every listed picture that carries it, records the human NEG for each with `record_human_labels` (unconditional, as the old remove-then-reject pair was, so a re-tag does not bring it back), and records **one** `pictures.tags.bulk_remove` operation. Its snapshot is narrowed with `resolve_picture_ids` to the pictures that carry the tag (`picture_ids=[]`), so a selection where few carry it captures only those. Pictures in a locked set are skipped and returned as `skipped_locked`; there is no cap on the ids. `POST /pictures/tags/summary` is its read side: per-tag counts (and how many of those are locked) over a selection of any size, on the read path, scope-filtered like `bulk_fetch` and in `READ_SAFE_POST_PATHS`. Tests: `tests/test_bulk_tag_remove.py`, and the API and undo cases in `tests/test_operation_log.py`.
+**Removing a tag from a selection is one request (#3323).** The rail's × used to fan out `DELETE /pictures/{id}/tags/{tag_id}` plus a `reject` per picture, and only over the 100 pictures it had read, so a large selection silently kept the tag. `POST /pictures/tags/bulk_remove` (`services/bulk_tag_remove_service.py`) now removes it from every listed picture that carries it, records the human NEG for each with `record_human_labels` (unconditional, as the old remove-then-reject pair was, so a re-tag does not bring it back), and records **one** `pictures.tags.bulk_remove` operation. Its snapshot is narrowed with `resolve_picture_ids` to the pictures that carry the tag (`picture_ids=[]`), so a selection where few carry it captures only those. Pictures in a locked set are skipped and returned as `skipped_locked`; there is no cap on the ids. `POST /pictures/tags/summary` is its read side: per-tag counts (and how many of those are locked) over a selection of any size, on the read path, scope-filtered like `bulk_fetch` and in `READ_SAFE_POST_PATHS`. `POST /pictures/tags/bulk_add` is the add side, in the same service: it adds the tag to every listed picture that lacks it with the single-picture add's steps (the pending-retag sentinel goes, and a human POS is recorded where the tag is an anomaly label or already has a prediction, as `record_human_label_if_relevant` does), records one `pictures.tags.bulk_add` operation whose snapshot is narrowed to the pictures that lack the tag, and skips and lists locked ones. Tests: `tests/test_bulk_tag_remove.py`, and the API and undo cases in `tests/test_operation_log.py`.
 
 The correlation id is a **client-trusted grouping hint, scoped to the caller's own history** — the CSO's accepted risk A2 (a caller can graft unrelated verdicts of its own into one undo unit), kept deliberately: grouping never widens what an operation may touch, and every `/operations*` route is `OWNER_ONLY`, so nobody can list or undo a batch that is not theirs. Two guards make that stance safe rather than merely accepted:
 
@@ -14534,14 +14536,15 @@ translates.
   is the grid filter's numbering (`person_cluster_ids`), which a leading
   seeded entry would shift. Nothing is stored.
 - **The grid filter.** `/pictures`, `/pictures/stream`, `/pictures/count`,
-  `/pictures/search` and `/pictures/likeness-groups` take `face_cluster=N`
-  (+ `face_cluster_threshold`, default `SAME_PERSON`) beside one
-  `character_id`: only that person's "Cluster N" as the view numbers it
+  `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
+  `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
+  one `character_id`: only that person's "Cluster N" as the view numbers it
   (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all five
+  two cannot order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
-  their candidate sets. Without a single
+  their candidate sets; the stats narrow their picture subquery
+  (`PictureStatsParams.face_cluster_ids`). Without a single
   `character_id` it is a 422. It is **owner only** (403 for any scoped token,
   `require_unscoped_owner`), as `/face-clusters` is: the grouping spans the
   person's whole library, so a token could otherwise read it through the
