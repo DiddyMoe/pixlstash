@@ -4,7 +4,9 @@ Every install's server-config carries ``log_file``, and the console must keep
 the log as well: ``docker logs`` and the desktop app's server log read stdout.
 """
 
+import io
 import logging
+import sys
 import threading
 
 import pytest
@@ -194,3 +196,62 @@ def test_a_token_in_a_logged_traceback_is_redacted(tmp_path, root_logging, capsy
         assert "test-secret-token" not in text
         assert "Traceback (most recent call last):" in text
         assert "RuntimeError: GET /x?share_token=ok&token=<redacted> failed" in text
+
+
+def _run_main(monkeypatch, tmp_path, vault, listening):
+    """Run ``app.main`` with ``vault`` behind a server whose ``run`` sets
+    ``listening`` where the real one opens the port."""
+
+    class _Server(app.Server):
+        def __init__(self, **_kwargs):
+            self.vault = vault
+
+        def run(self):
+            listening.set()
+
+    monkeypatch.setattr(app, "Server", _Server)
+    monkeypatch.setattr(app, "setup_logging", lambda **_kwargs: None)
+    monkeypatch.setattr(app, "_prepare_startup_permissions", lambda *_args: None)
+    config_path = str(tmp_path / "config" / "server-config.json")
+    monkeypatch.setattr(sys, "argv", ["pixlstash", "--server-config", config_path])
+    monkeypatch.setattr(app.sys, "stdin", io.StringIO())
+    return app.main()
+
+
+def test_the_port_opens_while_the_inference_engine_builds(monkeypatch, tmp_path):
+    """A first start downloads the taggers while it builds the engine, which
+    takes minutes on a slow link; the server listens meanwhile."""
+    listening = threading.Event()
+    built = threading.Event()
+    seen = []
+
+    class _Vault:
+        def ensure_ready(self):
+            seen.append(listening.wait(timeout=5))
+            built.set()
+
+    assert _run_main(monkeypatch, tmp_path, _Vault(), listening) == 0
+    assert built.wait(timeout=5), "the engine was never built"
+    assert seen == [True], "the port waited for the engine"
+
+
+def test_a_failed_engine_build_is_logged_and_the_server_keeps_serving(
+    monkeypatch, tmp_path, caplog
+):
+    listening = threading.Event()
+
+    class _Vault:
+        def ensure_ready(self):
+            raise RuntimeError("test-model-download-failed")
+
+    assert _run_main(monkeypatch, tmp_path, _Vault(), listening) == 0
+    for thread in threading.enumerate():
+        if thread.name == "inference-engine-build":
+            thread.join(timeout=5)
+    failures = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("Could not build the inference engine")
+    ]
+    assert len(failures) == 1, caplog.text
+    assert "test-model-download-failed" in caplog.text

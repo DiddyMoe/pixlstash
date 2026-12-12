@@ -5573,7 +5573,7 @@ heading, so it reads as a question rather than as one more line of start-up.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
     - Logs server readiness and serves requests.
-5. `InferenceEngine` is created lazily (first task flow that needs it, e.g. via `Vault.get_worker_future(...)`, or explicitly via `Vault.ensure_ready()`).
+5. `InferenceEngine` is built by `Vault.ensure_ready()`, which `app.py:main()` runs on a background thread (`inference-engine-build`) once `Server()` has migrated the databases, so the port opens while the models download and load. `Vault.get_worker_future(...)` builds it too, under the same lock, if it is called first. A failed build is logged and the server keeps serving without the engine; an import that brings in pictures, or the next start, tries the build again.
 6. On shutdown:
    - `Vault.close()` stops the planner and drains workers.
    - `VaultDatabase` flushes pending writes and closes connections.

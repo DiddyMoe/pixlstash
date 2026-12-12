@@ -669,8 +669,21 @@ class Vault:
             return
         with self._engine_build_lock:
             if not self._engine:
+                keep, max_vram_gb, tagger_settings = (
+                    self._keep_models_in_memory,
+                    self._max_vram_gb,
+                    self._tagger_settings,
+                )
                 self._engine = self._create_engine()
                 self._bind_engine_services()
+                # The server answers requests during the build, and a setting
+                # saved then found no engine to pass it to.
+                if self._keep_models_in_memory != keep:
+                    self._engine.set_keep_models_in_memory(self._keep_models_in_memory)
+                if self._max_vram_gb != max_vram_gb:
+                    self._engine.set_max_vram_usage_gb(self._max_vram_gb)
+                if self._tagger_settings is not tagger_settings:
+                    self._engine.set_tagger_settings(self._tagger_settings)
 
     def start(self) -> None:
         """Start background workers.

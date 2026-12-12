@@ -403,6 +403,38 @@ def test_two_lazy_engine_builds_never_run_at_once(monkeypatch, build, args):
     assert len(builds) == 1, "two engine builds ran at once"
 
 
+def test_a_setting_saved_during_the_engine_build_reaches_the_engine(monkeypatch):
+    """At boot the engine builds while the server already answers requests,
+    so a setting can be saved after the build has read it and before there is
+    an engine to pass it to."""
+    stand_in, _ = _stand_in_vault(monkeypatch, [])
+    stand_in._task_runner = None
+    monkeypatch.setattr(
+        vault_module,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(fill_defaults=dict),
+    )
+    received = {}
+    engine = types.SimpleNamespace(
+        set_keep_models_in_memory=lambda value: received.update(keep=value),
+        set_max_vram_usage_gb=lambda value: received.update(vram=value),
+        set_tagger_settings=lambda value: received.update(tagger=value),
+    )
+    saved = {"active_tag_plugin": "wd14", "plugins": {}}
+
+    def build_while_the_owner_saves():
+        Vault.set_keep_models_in_memory(stand_in, True)
+        Vault.set_max_vram_usage_gb(stand_in, 6.0)
+        Vault.set_tagger_settings(stand_in, saved)
+        return engine
+
+    stand_in._create_engine = build_while_the_owner_saves
+
+    Vault.ensure_ready(stand_in)
+
+    assert received == {"keep": True, "vram": 6.0, "tagger": saved}
+
+
 # ---------------------------------------------------------------------------
 # Released by the idle sweep, reloaded by the next search
 # ---------------------------------------------------------------------------
