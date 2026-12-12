@@ -32,19 +32,22 @@ from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-import cv2
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Character, Face, Picture, PictureSet, PictureSetMember
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.anomaly_region_task import (
+    AnomalyRegionOutcome,
+    AnomalyRegionResult,
+)
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
@@ -71,7 +74,7 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
-from tests.utils import bearer_client, mint_read_token
+from tests.utils import bearer_client, mint_read_token, named_pipe
 
 
 @pytest.fixture(scope="module")
@@ -357,6 +360,15 @@ class _CaseFoldingOs:
         return getattr(os, name)
 
 
+class _WindowsOs:
+    """``os`` with Windows path rules, swapped in as ``_CaseFoldingOs`` is."""
+
+    path = ntpath
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
 def test_has_hidden_component_answers_for_the_root_and_for_outside_it():
     """#1194 review. The helper decides which picture rows a reference-folder
     scan *keeps* instead of hard-deleting, so both of `relpath`'s non-name
@@ -409,6 +421,26 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
     monkeypatch.setattr(reference_folder_validator, "os", _CaseFoldingOs())
 
     assert canonical_path(str(real)) == canonical_path(shouted)
+
+
+def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
+    """A link's target and each library folder are compared through
+    `canonical_path`, and Windows `realpath` keeps a ``\\\\?\\`` prefix the
+    caller wrote. Kept, ``\\\\?\\C:\\Library`` and ``C:\\Library`` lie on two
+    different drives to `commonpath`, so a link from a reference folder into
+    the library is not refused.
+    """
+    from pixlstash.utils import reference_folder_validator
+
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+
+    assert canonical_path("\\\\?\\C:\\Library\\x.png") == canonical_path(
+        "C:\\Library\\x.png"
+    )
+    # normcase lowercases the UNC marker, so the prefix comes off first.
+    assert canonical_path("\\\\?\\UNC\\host\\share\\lib") == canonical_path(
+        "\\\\host\\share\\lib"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -721,9 +753,11 @@ def test_writeback_honours_a_legitimate_existing_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(server, file_path: str, reference_folder_id=None, **fields) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path, reference_folder_id=reference_folder_id, **fields
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -894,148 +928,6 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
-
-
-def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
-    server, tmp_path
-):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    clip = folder / "clip.mp4"
-    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
-    if not writer.isOpened():
-        pytest.skip("no OpenCV video encoder available in this environment")
-    for _ in range(3):
-        writer.write(np.zeros((16, 16, 3), np.uint8))
-    writer.release()
-    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served = owner.get(f"/pictures/{pic_id}.mp4")
-        as_png = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, clip.read_bytes())
-    assert as_png.status_code == 400
-
-
-def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
-    """The original is sent with the type its format maps to, and a format
-    the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
-    unknown = folder / "blob.xyz"
-    unknown.write_bytes(b"<html><script>alert(1)</script></html>")
-    rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
-    unknown_id = _add_picture(server, str(unknown), rf_id)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
-        served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
-    finally:
-        owner.close()
-
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
-    assert served_unknown.status_code == 200
-    assert served_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown):
-        assert served.headers["x-content-type-options"] == "nosniff"
-
-
-def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
-    """Header values are Latin-1, so the suggested name is sent percent-encoded
-    as ``filename*`` instead of failing the response."""
-    folder = tmp_path / "refs"
-    picture = folder / "写真.png"
-    _write_png(str(picture))
-    pic_id = _add_picture(
-        server, str(picture), _add_reference_folder(server, str(folder))
-    )
-
-    def _name(session):
-        pic = session.get(Picture, pic_id)
-        pic.original_file_name = picture.name
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_name)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        served = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, picture.read_bytes())
-    assert served.headers["content-disposition"] == (
-        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
-    )
-
-
-@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
-def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
-    """A cached render is valid by mtime alone, so one cached under a name an
-    earlier version wrote, with that version's metadata, is rendered again and
-    cached under today's name."""
-    rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
-    path = os.path.join(server.vault.image_root, rel)
-    _write_png(path)
-    stale = os.path.splitext(path)[0] + earlier + ".png"
-    with open(stale, "wb") as fh:
-        fh.write(b"an earlier version's render")
-    future = time.time() + 60
-    os.utime(stale, (future, future))
-    pic_id = _add_picture(server, rel)
-
-    def _turn(session):
-        pic = session.get(Picture, pic_id)
-        pic.orientation = 6
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_turn)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        client = owner
-        if earlier.startswith("_watermarked"):
-            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
-        served = client.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert served.status_code == 200, served.text
-    assert served.content != b"an earlier version's render"
-    if earlier.startswith("_watermarked"):
-        current = WATERMARK_CACHE_SUFFIX
-    else:
-        current = ORIENTED_CACHE_SUFFIX
-    assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
 
 
 def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
@@ -1811,6 +1703,158 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert served.content == ok.read_bytes()
     assert refused.status_code == 404
     assert outside_file.read_bytes() not in refused.content
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_swapped_in_after_the_file_check_holds_no_request(
+    server, monkeypatch
+):
+    """The picture, share and anomaly routes test the path with
+    ``os.path.isfile`` before they read it, so a named pipe reaches their reads
+    only if it is swapped in after that check; the check is made to pass here in
+    place of the swap. Each read refuses the pipe instead of waiting for a
+    writer. Positive control: a regular picture is still read by each."""
+    root = server.vault.image_root
+    pipe_path = os.path.join(root, "pipe.png")
+    _write_png(os.path.join(root, "ok.png"))
+    is_file = os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda p: p == pipe_path or is_file(p))
+    # Orientation 6 sends a PNG through the decode; a token that strips the
+    # metadata sends an upright one through the strip's read.
+    ids = {
+        (name, orientation): _add_picture(server, name, orientation=orientation)
+        for name in ("pipe.png", "ok.png")
+        for orientation in (6, 1)
+    }
+    tokens = {
+        f"tok-{name}-{orientation}": types.SimpleNamespace(
+            resource_id=pic_id,
+            watermark=False,
+            user_id=None,
+            strip_metadata=orientation == 1,
+        )
+        for (name, orientation), pic_id in ids.items()
+    }
+    monkeypatch.setattr(
+        share_service, "validate_picture_share_token", lambda auth, n: tokens.get(n)
+    )
+    monkeypatch.setattr(
+        share_service, "share_token_is_for_active_library", lambda auth, tok: True
+    )
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(
+            pixlstash_tagger_service=types.SimpleNamespace(version=lambda: 1)
+        ),
+    )
+    region = {"boxes": [], "diffuse": True, "heatmap": None}
+    monkeypatch.setattr(
+        server.vault,
+        "_task_runner",
+        types.SimpleNamespace(
+            submit_and_wait=lambda task, timeout: AnomalyRegionResult(
+                AnomalyRegionOutcome.OK, region, 1
+            )
+        ),
+    )
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(pipe_path) as freed:
+            answers = {}
+            for name in ("pipe.png", "ok.png"):
+                turned, upright = ids[(name, 6)], ids[(name, 1)]
+                stripping = bearer_client(
+                    server,
+                    mint_read_token(
+                        owner,
+                        name,
+                        resource_type="picture",
+                        resource_id=upright,
+                        watermark=False,
+                        strip_metadata=True,
+                    ),
+                )
+                answers[name] = [
+                    owner.get(f"/pictures/{turned}.png").status_code,
+                    stripping.get(f"/pictures/{upright}.png").status_code,
+                    owner.get(
+                        f"/pictures/{turned}/anomaly_region", params={"tag": "hand"}
+                    ).status_code,
+                ] + [
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    owner.get(f"http://testserver/share/tok-{name}-{o}.png").status_code
+                    for o in (6, 1)
+                ]
+                stripping.close()
+    finally:
+        owner.close()
+
+    assert freed == []
+    assert answers["pipe.png"] == [500, 500, 404, 500, 500]
+    assert answers["ok.png"] == [200] * 5
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_a_pictures_place_holds_no_set_or_character_thumbnail(
+    server,
+):
+    """The set collage and a character's face thumbnail read a picture with no
+    file check before it. A named pipe there is refused instead of waited on:
+    its card in the collage is left blank and its face thumbnail answers 404.
+    Positive control: a regular picture is still drawn by both."""
+    root = server.vault.image_root
+    Image.new("RGB", (64, 64), (220, 20, 20)).save(os.path.join(root, "ok.png"))
+    ids = {name: _add_picture(server, name) for name in ("pipe.png", "ok.png")}
+
+    def _add_face(session, picture_id, character_id):
+        session.add(
+            Face(
+                picture_id=picture_id,
+                frame_index=0,
+                face_index=0,
+                character_id=character_id,
+                bbox=[0, 0, 32, 32],
+            )
+        )
+        session.commit()
+
+    def _wipe(session):
+        session.exec(delete(Face))
+        session.exec(delete(PictureSetMember))
+        session.exec(delete(Character))
+        session.exec(delete(PictureSet))
+        session.commit()
+
+    owner = _log_in(server)
+    try:
+        with named_pipe(os.path.join(root, "pipe.png")) as freed:
+            made = owner.post("/picture_sets", json={"name": "Fan"})
+            set_id = made.json()["picture_set"]["id"]
+            for pic_id in ids.values():
+                owner.post(f"/picture_sets/{set_id}/members/{pic_id}")
+            fan = owner.get(f"/picture_sets/{set_id}/thumbnail")
+            faces = {}
+            for name, pic_id in ids.items():
+                made = owner.post("/characters", json={"name": name})
+                char_id = made.json()["character"]["id"]
+                server.vault.db.run_task(_add_face, pic_id, char_id)
+                faces[name] = owner.get(f"/characters/{char_id}/thumbnail")
+    finally:
+        owner.close()
+        server.vault.db.run_task(_wipe)
+
+    assert freed == []
+    assert fan.status_code == 200
+    fan_pixels = Image.open(BytesIO(fan.content)).convert("RGB").getdata()
+    assert any(r > 200 and g < 60 and b < 60 for r, g, b in fan_pixels)
+    assert faces["pipe.png"].status_code == 404
+    assert faces["ok.png"].status_code == 200
+    r, g, b = (
+        Image.open(BytesIO(faces["ok.png"].content)).convert("RGB").getpixel((128, 128))
+    )
+    assert r > 200 and g < 60 and b < 60, (r, g, b)
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):

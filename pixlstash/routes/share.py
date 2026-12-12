@@ -28,7 +28,7 @@ from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
 )
-from pixlstash.utils.watermark import apply_watermark
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL, apply_watermark
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,9 @@ def create_router(server) -> APIRouter:
         pic = share_service.get_shared_picture(server.vault, pic_id)
         if not pic:
             return _not_found
-        fmt_lower = pic.format.lower() if pic.format else ""
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
 
         if fmt_lower != ext:
             return _not_found
@@ -90,6 +92,9 @@ def create_router(server) -> APIRouter:
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
+        if apply_wm and pic.is_video:
+            logger.info("Refused shared video id=%s to a watermark link", pic_id)
+            return HTMLResponse(content=VIDEO_WATERMARK_REFUSAL, status_code=403)
         wm_bytes = (
             share_service.get_user_watermark_bytes(
                 server.hub_engine, matched_token.user_id
@@ -118,7 +123,10 @@ def create_router(server) -> APIRouter:
         # extension and Content-Type remain consistent.
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
+                with (
+                    server.vault.open_picture(file_path) as picture_file,
+                    Image.open(picture_file) as pil_img,
+                ):
                     pil_img.load()
                     source_info = pil_img.info
                     source_text = getattr(pil_img, "text", None) or {}
@@ -208,7 +216,7 @@ def create_router(server) -> APIRouter:
                             "Cache-Control": "no-cache, must-revalidate",
                         },
                     )
-                with open(file_path, "rb") as fh:
+                with server.vault.open_picture(file_path) as fh:
                     content = strip_shared_metadata(fh.read(), what)
             except (OSError, ValueError) as exc:
                 logger.error(
@@ -223,6 +231,7 @@ def create_router(server) -> APIRouter:
             response = Response(content=content, media_type=media_type)
         else:
             response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}'

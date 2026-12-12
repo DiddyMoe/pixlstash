@@ -14,6 +14,8 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.utils.win32_api import win32
+
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
@@ -270,22 +272,27 @@ def open_folder_nofollow(folder: str) -> int:
     return fd
 
 
+def _without_extended_prefix(path: str) -> str:
+    """*path* without a ``\\\\?\\`` or ``\\\\?\\UNC\\`` prefix.
+
+    ``GetFinalPathNameByHandleW`` always adds the prefix and ``realpath`` keeps
+    one the caller wrote, so two paths are compared in this spelling.
+    """
+    if path.startswith(_EXTENDED_UNC_PREFIX):
+        return "\\\\" + path[len(_EXTENDED_UNC_PREFIX) :]
+    if path.startswith(_EXTENDED_PREFIX):
+        return path[len(_EXTENDED_PREFIX) :]
+    return path
+
+
 def final_path_of_handle(handle: int) -> str:
     """The path Windows resolves an open *handle* to, spelled as ``realpath``
     spells it, so it compares with a path resolved that way."""
-    # Windows-only, and it would pull the database stack into every importer.
-    from pixlstash.trusted_sqlite import _win32
-
-    api = _win32()
+    api = win32()
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())
-    resolved = buffer.value
-    if resolved.startswith(_EXTENDED_UNC_PREFIX):
-        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
-    if resolved.startswith(_EXTENDED_PREFIX):
-        return resolved[len(_EXTENDED_PREFIX) :]
-    return resolved
+    return _without_extended_prefix(buffer.value)
 
 
 def open_within(path: str, folder: str) -> BinaryIO:
@@ -320,7 +327,7 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
-            if not is_within(resolved, folder):
+            if not is_within(resolved, _without_extended_prefix(folder)):
                 raise OSError(f"{path} leads to {resolved}, outside {folder}")
         except BaseException:
             handle.close()
