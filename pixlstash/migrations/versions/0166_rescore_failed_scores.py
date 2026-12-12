@@ -11,8 +11,8 @@ file is read once more.
 
 Data-only.
 
-Revision ID: 0165_rescore_failed_scores
-Revises: 0164_turn_segment_boxes_upright
+Revision ID: 0166_rescore_failed_scores
+Revises: 0165_reset_metadata_hash_derived
 Create Date: 2026-12-11
 """
 
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0165_rescore_failed_scores"
-down_revision: Union[str, None] = "0164_turn_segment_boxes_upright"
+revision: str = "0166_rescore_failed_scores"
+down_revision: Union[str, None] = "0165_reset_metadata_hash_derived"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
