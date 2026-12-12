@@ -69,6 +69,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
@@ -376,9 +377,12 @@ def _parse_scrapheap_ids(payload: dict | None) -> list[int] | None:
     if not isinstance(maybe_ids, list) or not maybe_ids:
         raise HTTPException(status_code=400, detail="ids must be a non-empty list")
     try:
-        return [int(pid) for pid in maybe_ids]
-    except (TypeError, ValueError):
+        ids = [int(pid) for pid in maybe_ids]
+        if any(abs(pid) > _SQLITE_MAX_INT for pid in ids):
+            raise OverflowError
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=400, detail="ids must contain valid integers")
+    return ids
 
 
 class PictureDeleteResponse(BaseModel):
@@ -1016,7 +1020,9 @@ def register_routes(router, server):
             picture_ids = sorted(
                 {int(pid) for pid in raw_ids if pid is not None and int(pid) > 0}
             )
-        except (TypeError, ValueError) as exc:
+            if any(pid > _SQLITE_MAX_INT for pid in picture_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError) as exc:
             raise HTTPException(
                 status_code=400,
                 detail="picture_ids must contain valid positive integers",
@@ -1525,7 +1531,9 @@ def register_routes(router, server):
                     )
                 try:
                     picture_ids = [int(pid) for pid in ids]
-                except (TypeError, ValueError):
+                    if any(abs(pid) > _SQLITE_MAX_INT for pid in picture_ids):
+                        raise OverflowError
+                except (TypeError, ValueError, OverflowError):
                     raise HTTPException(
                         status_code=400,
                         detail="picture_ids must contain valid integers",
@@ -1857,7 +1865,9 @@ def register_routes(router, server):
             )
         try:
             pic_ids = [int(pid) for pid in maybe_ids]
-        except (TypeError, ValueError):
+            if any(abs(pid) > _SQLITE_MAX_INT for pid in pic_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain valid integers"
             )
@@ -1907,7 +1917,9 @@ def register_routes(router, server):
             )
         try:
             pic_ids = [int(pid) for pid in maybe_ids]
-        except (TypeError, ValueError):
+            if any(abs(pid) > _SQLITE_MAX_INT for pid in pic_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain valid integers"
             )

@@ -86,7 +86,11 @@ from pixlstash.utils.service.smart_set_refresher import (
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter, numeric_id
+from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
+    PredicateFilter,
+    numeric_id,
+)
 
 logger = get_logger(__name__)
 
@@ -381,21 +385,27 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="project_ids must be a list"
                 )
             try:
-                return sorted({int(v) for v in raw_ids if v is not None}), True
-            except (TypeError, ValueError) as exc:
+                project_ids = sorted({int(v) for v in raw_ids if v is not None})
+                if any(abs(v) > _SQLITE_MAX_INT for v in project_ids):
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return project_ids, True
         if "project_id" in payload:
             raw = payload.get("project_id")
             if raw is None:
                 return [], True
             try:
-                return [int(raw)], True
-            except (TypeError, ValueError) as exc:
+                project_id = int(raw)
+                if abs(project_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return [project_id], True
         return (list(current) if current is not None else []), False
 
     def _project_membership_exists(project_id_value: int):
@@ -2164,7 +2174,9 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
             picture_ids = [int(i) for i in raw_ids]
-        except (TypeError, ValueError):
+            if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
             )
@@ -2270,7 +2282,9 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
             picture_ids = [int(i) for i in raw_ids]
-        except (TypeError, ValueError):
+            if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
+                raise OverflowError
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
             )
