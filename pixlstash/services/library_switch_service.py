@@ -23,6 +23,7 @@ worse, a plausible answer from the wrong library.
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import threading
@@ -419,6 +420,9 @@ class LibrarySwitchService:
             # release workers/DB resources and only then surface an exception.
             # Treat any exception from this point as a retired old handle.
             old_retirement_started = True
+            # Server.run froze the start-up heap, which may hold this vault.
+            # Unfrozen, its reference cycles are collected once it is closed.
+            gc.unfreeze()
             previous.close()
             _bring_up(incoming, "incoming")
 
@@ -579,6 +583,7 @@ class LibrarySwitchService:
                 # is what lets SQLite clear -wal and -shm. Renaming the main
                 # file out from under a live WAL would lose every transaction
                 # still in it, so the sidecars are checked, not assumed.
+                gc.unfreeze()  # As in _swap.
                 outgoing.close()
                 leftovers = [
                     name
@@ -771,6 +776,7 @@ class LibrarySwitchService:
             # No cache is cleared: nothing is served again on success, and a
             # failure reopens this same library, whose ids the caches hold.
             try:
+                gc.unfreeze()  # As in _swap.
                 self._server.vault.close()
                 backup = downgrade_vault_file(vault_path)
             except Exception as exc:
