@@ -415,6 +415,9 @@ class _HashHookStatementCounter:
       flush's own ``INSERT INTO tag`` and any ``UPDATE picture SET <other>`` are
       excluded, so what remains grows only if the hook goes back to per-picture
       work.
+
+    ``statements`` keeps a truncated copy for failure messages; ``full_statements``
+    keeps the whole SQL, for assertions on a statement's WHERE clause.
     """
 
     def __init__(self, server):
@@ -422,6 +425,7 @@ class _HashHookStatementCounter:
         self._thread_ident = None
         self.count = 0
         self.statements: list[str] = []
+        self.full_statements: list[str] = []
 
     def bind_current_thread(self) -> None:
         self._thread_ident = threading.get_ident()
@@ -437,6 +441,7 @@ class _HashHookStatementCounter:
         if is_hash_write or is_hash_read:
             self.count += 1
             self.statements.append(collapsed[:140])
+            self.full_statements.append(collapsed)
 
     def __enter__(self):
         event.listen(self._engine, "before_cursor_execute", self._on_execute)
@@ -588,3 +593,56 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
         assert response.status_code == 200, response.text
 
     assert _hash_writes_during(server, _add_to_set) == 1
+
+
+def test_deleting_a_project_re_homes_its_pictures_in_one_read(server):
+    """A deleted project's pictures move to the lowest project they keep.
+
+    A query per picture runs on the single writer thread, ahead of every
+    queued write, for each picture the project held.
+    """
+    picture_ids = _create_pictures(server, 5)
+    shared, alone = picture_ids[:4], picture_ids[4]
+
+    def _file(session):
+        deleted, low, high = (Project(name=f"re-home-{n}") for n in range(3))
+        session.add_all([deleted, low, high])
+        session.flush()
+        low_id, high_id = sorted([low.id, high.id])
+        for pid in picture_ids:
+            session.add(PictureProjectMember(picture_id=pid, project_id=deleted.id))
+            session.get(Picture, pid).project_id = deleted.id
+        for pid in shared:
+            # The higher id first, so the first row found is not the answer.
+            session.add(PictureProjectMember(picture_id=pid, project_id=high_id))
+            session.add(PictureProjectMember(picture_id=pid, project_id=low_id))
+        session.commit()
+        return deleted.id, low_id
+
+    deleted_id, low_id = server.vault.db.run_task(_file)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        response = client.delete(f"/projects/{deleted_id}")
+    assert response.status_code == 200, response.text
+    assert [
+        sql
+        for sql in counter.full_statements
+        if sql.startswith("select") and re.search(r"\.(picture_)?id = \?", sql)
+    ] == []
+
+    homes = server.vault.db.run_task(
+        lambda session: dict(
+            session.execute(
+                sa_select(Picture.id, Picture.project_id).where(
+                    Picture.id.in_(picture_ids)
+                )
+            ).all()
+        )
+    )
+    assert homes == {**dict.fromkeys(shared, low_id), alone: None}
