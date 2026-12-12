@@ -1798,7 +1798,8 @@ def _assign_outputs_to_stack_end(
             session.exec(select(Picture.id).where(Picture.stack_id == stack_id)).all()
         )
         for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, pic_id)
             if pic is None or pic.stack_id == stack_id:
                 continue
             pic.stack_id = stack_id
@@ -2079,7 +2080,8 @@ def _set_source_picture_id_on_pictures(
 
     def update(session):
         for pid in target_picture_ids:
-            pic = session.get(Picture, pid)
+            with session.no_autoflush:
+                pic = session.get(Picture, pid)
             if pic is not None:
                 pic.source_picture_id = source_picture_id
                 session.add(pic)
@@ -2107,7 +2109,8 @@ def _set_run_workflow_id(
 
     def update(session):
         for pid in picture_ids:
-            pic = session.get(Picture, pid)
+            with session.no_autoflush:
+                pic = session.get(Picture, pid)
             if pic is None:
                 continue
             # Written once: a saver can report a picture filed by another run.
