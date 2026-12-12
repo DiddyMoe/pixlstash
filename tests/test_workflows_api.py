@@ -27,6 +27,7 @@ refused credential is live.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 import ipaddress
@@ -30519,6 +30520,40 @@ def test_a_workflow_takes_an_uploaded_thumbnail_and_the_owner_unpins_it(
             conn.execute(
                 "DELETE FROM workflow_thumbnail WHERE workflow_id = ?", (BUSY_WF,)
             )
+
+
+def test_an_uploaded_thumbnail_reads_the_vault_off_the_event_loop(
+    workflow_env, monkeypatch
+):
+    """The answer reads the whole workflow grid from the vault, seconds on a
+    large library, so it runs on a worker thread rather than on the loop every
+    other request shares."""
+    db = workflow_env.server.vault.db
+    on_loop = []
+    real_read = db.run_immediate_read_task
+
+    def spy_read(func, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real_read(func, *args, **kwargs)
+
+    monkeypatch.setattr(db, "run_immediate_read_task", spy_read)
+    try:
+        r = workflow_env.owner.post(
+            f"{API}/workflows/{BUSY_WF}/thumbnail",
+            files={"file": ("cover.webp", _THUMBNAIL_WEBP, "image/webp")},
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        with workflow_env.server.hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_thumbnail WHERE workflow_id = ?", (BUSY_WF,)
+            )
+    assert on_loop, "the upload never read the vault"
+    assert not any(on_loop), "a vault read ran on the event loop"
 
 
 def test_a_listing_comfyui_shapes_otherwise_is_read_as_far_as_it_goes(
