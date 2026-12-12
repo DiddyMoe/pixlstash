@@ -23,7 +23,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 
 logger = get_logger(__name__)
@@ -149,6 +149,12 @@ class ImageEmbeddingTask(BaseTask):
                             full_path, count=3
                         )
                     ]
+                    if not images:
+                        # OpenCV answers a video it cannot open with no frames,
+                        # not an error. Raised here, it is judged below like a
+                        # load that raises, by the read error if there is one.
+                        ImageUtils.require_readable(full_path)
+                        raise ValueError("no frames could be read")
                 else:
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
@@ -297,10 +303,7 @@ class ImageEmbeddingTask(BaseTask):
                 Picture.aesthetic_score.is_(None),
             )
         stmt = select(func.count()).select_from(Picture).where(condition)
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, tuple):
             return result[0]
@@ -339,10 +342,7 @@ class ImageEmbeddingTask(BaseTask):
         stmt = select(
             Picture.id, Picture.file_path, Picture.width, Picture.height
         ).where(condition)
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         stmt = stmt.limit(int(limit or cls.BATCH_SIZE))
         return session.exec(stmt).all()
 
