@@ -1019,6 +1019,46 @@ function deviceFor(accel: Accel | null): string | undefined {
 }
 
 /**
+ * The server died after a healthy start, so the window is on a URL nothing
+ * answers. Restart launches the way the app does at start-up, with the splash
+ * showing progress and any failure. The box comes back after Open log, and
+ * closing it restarts too, rather than leaving the window on the dead server.
+ */
+async function offerServerRestart(code: number | null): Promise<void> {
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: 'error',
+      title: 'PixlStash backend stopped',
+      message: `The PixlStash server exited unexpectedly (code ${code}).`,
+      detail: `Full log: ${serverLogPath()}`,
+      buttons: ['Restart PixlStash server', 'Open log', 'Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response === 1) {
+      showServerLogs();
+      continue;
+    }
+    if (response === 2) {
+      app.quit();
+      return;
+    }
+    // Nothing answers at the old URL, so a window opened later boots instead of
+    // loading it. macOS keeps the app running with its window closed; then
+    // showWindow opens one and boots from its splash.
+    currentUrl = null;
+    if (!mainWindow) {
+      showWindow();
+      return;
+    }
+    await mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'));
+    await boot();
+    return;
+  }
+}
+
+/**
  * Spawn the backend (bundled env + optional GPU overlay), inject the loopback
  * session, load the UI.
  *
@@ -1037,12 +1077,7 @@ async function startAndLoad(
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
   serverProcess = new ServerProcess((code) => {
-    if (!quitting) {
-      dialog.showErrorBox(
-        'PixlStash backend stopped',
-        `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
-      );
-    }
+    if (!quitting) void offerServerRestart(code);
   });
   const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
   // Setup reads the library folder through this server after the launch
