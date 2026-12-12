@@ -197,11 +197,14 @@ class QualityTask(BaseTask):
                 if registry.hold_if_unreachable(pic.id, file_path):
                     continue
                 # A file the machine cannot open just now keeps its score unset
-                # for the same reason, until the registry stops retrying it.
+                # for the same reason, until the registry stops retrying it. Not
+                # once the registry holds it: the finder skips it from then on.
                 try:
                     ImageUtils.require_readable(file_path)
                 except OSError as exc:
-                    if registry.retry_after_read_error(pic.id, file_path, exc):
+                    if not registry.is_suppressed(
+                        pic.id
+                    ) and registry.retry_after_read_error(pic.id, file_path, exc):
                         continue
                 skipped_pics.append(pic)
             else:
