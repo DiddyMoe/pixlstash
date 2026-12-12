@@ -884,7 +884,7 @@ def register_routes(router, server):
                 try:
                     if json_id(raw_id) in scope_allowed:
                         filtered_ids.append(raw_id)
-                except (TypeError, ValueError, OverflowError):
+                except (TypeError, ValueError):
                     continue
             ids = filtered_ids
 
