@@ -43,6 +43,7 @@ from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
 from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
 from .tasks.missing_source_face_likeness_finder import (
     MissingSourceFaceLikenessCharacterFinder,
@@ -2720,6 +2721,15 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.FACE_MODEL_REFRESH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingFaceModelRefreshFinder.stale_pack_filter(
+                        self._insightface_model_pack
+                    ),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.DRAWN_FACES:
                 # A whole-library backfill; `planner_managed` would read finished.
                 missing = int(

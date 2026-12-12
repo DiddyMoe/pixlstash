@@ -1214,6 +1214,12 @@ def _await_a_source_face_match(session, picture_id):
     session.add(Face(picture_id=picture_id, face_index=0, features=b"\x00"))
 
 
+def _carry_a_face_from_another_pack(session, picture_id):
+    session.add(
+        Face(picture_id=picture_id, face_index=0, features=b"\x00", model_pack="other")
+    )
+
+
 # Rows counted with their finder's own selection, with what a picture needs to
 # be that finder's work (None: a seeded picture already is).
 _FINDER_COUNTED_ROWS = [
@@ -1224,6 +1230,11 @@ _FINDER_COUNTED_ROWS = [
         TaskType.SOURCE_FACE_LIKENESS,
         _await_a_source_face_match,
         id="source-face-likeness",
+    ),
+    pytest.param(
+        TaskType.FACE_MODEL_REFRESH,
+        _carry_a_face_from_another_pack,
+        id="face-model-refresh",
     ),
 ]
 
