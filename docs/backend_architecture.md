@@ -6729,7 +6729,7 @@ and updates `file_path` on the existing row instead.
   batches as it goes (`_INSERT_BATCH` pictures or `_INSERT_EVERY_S` seconds),
   not once after a run that can last an hour; while it runs the finders submit
   no new work (§7, `WorkPlanner.hold`). Every import insert (staged,
-  one-shot, watch folder, ComfyUI) goes through
+  one-shot, watch folder, image plugin, ComfyUI) goes through
   `import_dedup_service.insert_or_adopt_in_session`, which re-checks the paths
   the same way: a file the scan indexed first keeps the scan's row, and the
   import adopts that row's id for its project, set and character.
