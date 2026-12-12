@@ -658,9 +658,10 @@ class Florence2Service:
     ) -> dict:
         """Run one Florence-2 task over a batch of still images.
 
-        Returns ``{path: parse(generated text, original size, fed size)}``; a
-        path that fails to load is omitted, and a failed batch is ``{}`` after
-        one retry on CPU when the failure was the GPU's.
+        Returns ``{path: parse(generated text, original size, fed size)}``,
+        the original size being the picture's full size, turned with it under
+        *exif_transpose*; a path that fails to load is omitted, and a failed
+        batch is ``{}`` after one retry on CPU when the failure was the GPU's.
         """
         import torch
 
@@ -676,11 +677,18 @@ class Florence2Service:
                 for image_path in image_paths:
                     try:
                         image = Image.open(image_path)
+                        # Read before draft, which shrinks a JPEG's size to
+                        # the scale it decodes at.
+                        original = image.size
+                        image.draft("RGB", (max_dim, max_dim))
                         if exif_transpose:
+                            drafted = image.size
                             image = exif_transposed(image)
+                            if image.size != drafted:
+                                original = original[::-1]
                         image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
-                        valid_items.append((image_path, image.size, fed))
+                        valid_items.append((image_path, original, fed))
                     except Exception as image_error:
                         logger.error(
                             "Florence-2 failed to load image for %s %s: %s",
