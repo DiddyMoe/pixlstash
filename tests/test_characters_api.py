@@ -610,8 +610,8 @@ def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
 
 
 def test_a_rotate_turns_the_thumbnail_cut_from_that_picture():
-    """The crop cached before a rotate is not served after it, and is served
-    while its source cannot be reached."""
+    """The crop cached before a rotate is not served after it, also once the
+    picture has moved, and is served while its source cannot be reached."""
     temp_dir, client, server = _setup(workers=False)
     try:
         # The face box holds red on its left half and green on its right.
@@ -664,6 +664,23 @@ def test_a_rotate_turns_the_thumbnail_cut_from_that_picture():
         # Turned a quarter clockwise, the red half is on top.
         r, g, b = _top_right()
         assert r > 200 and g < 60, (r, g, b)
+
+        # Moved, as a layout move does, and turned back at its new path.
+        os.rename(source, os.path.join(server.vault.image_root, "moved.png"))
+
+        def _repoint(session):
+            picture = session.get(Picture, picture_id)
+            picture.file_path = "moved.png"
+            session.add(picture)
+            session.commit()
+
+        server.vault.db.run_task(_repoint)
+        resp = client.post(
+            "/pictures/rotate", json={"picture_ids": [picture_id], "direction": "ccw"}
+        )
+        assert resp.status_code == 200, resp.text
+        r, g, b = _top_right()
+        assert g > 200 and r < 60, (r, g, b)
     finally:
         server.close()
         temp_dir.cleanup()

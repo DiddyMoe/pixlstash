@@ -1604,6 +1604,12 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    cropped = server.vault.db.run_immediate_read_task(
+                        Picture.find,
+                        id=meta.get("cropped_picture_id"),
+                        select_fields=["file_path"],
+                        include_deleted=True,
+                    )
                     # The crop can come from a fallback picture rather than
                     # ``picture_id``, so a link also needs it still in its grant.
                     if (
@@ -1615,8 +1621,13 @@ def create_router(server) -> APIRouter:
                             scope_allowed is None
                             or meta.get("cropped_picture_id") in scope_allowed
                         )
-                        # A rotate rewrites that picture's file in place; a file
-                        # that cannot be reached (an offline drive) keeps the crop.
+                        # The recorded file is the one that picture still lives
+                        # at (a layout move repoints the row); a rotate rewrites
+                        # it in place, and one that cannot be reached (an
+                        # offline drive) keeps the crop.
+                        and cropped
+                        and server.vault.library_picture_path(cropped[0].file_path)
+                        == meta["crop_path"]
                         and (
                             not os.path.exists(meta["crop_path"])
                             or os.stat(meta["crop_path"]).st_mtime_ns

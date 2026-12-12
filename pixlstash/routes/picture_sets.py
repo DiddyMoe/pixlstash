@@ -1196,26 +1196,6 @@ def create_router(server) -> APIRouter:
         if not top_ids:
             raise HTTPException(status_code=404, detail="No pictures found for set")
 
-        if os.path.exists(cache_path) and os.path.exists(meta_path):
-            try:
-                with open(meta_path, "r", encoding="utf-8") as handle:
-                    meta = json.load(handle)
-                if (
-                    meta.get("version") == thumbnail_cache_version
-                    and meta.get("picture_ids") == top_ids
-                    and meta.get("hidden_key") == hidden_key
-                    # A rotate rewrites a picture's file in place; a file that
-                    # cannot be reached (an offline drive) keeps the cover.
-                    and all(
-                        not os.path.exists(path)
-                        or os.stat(path).st_mtime_ns == mtime_ns
-                        for path, mtime_ns in meta["sources"]
-                    )
-                ):
-                    return conditional_file_response(request, cache_path)
-            except Exception as exc:
-                logger.debug("Failed to read picture set thumbnail cache: %s", exc)
-
         def fetch_picture_paths(session: Session, picture_ids: list[int]):
             rows = session.exec(
                 select(Picture.id, Picture.file_path).where(Picture.id.in_(picture_ids))
@@ -1225,6 +1205,36 @@ def create_router(server) -> APIRouter:
         path_map = server.vault.db.run_immediate_read_task(
             fetch_picture_paths, picture_ids=top_ids
         )
+        resolved_paths = {
+            picture_id: server.vault.library_picture_path(file_path)
+            for picture_id, file_path in path_map.items()
+            if file_path
+        }
+
+        if os.path.exists(cache_path) and os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as handle:
+                    meta = json.load(handle)
+                if (
+                    meta.get("version") == thumbnail_cache_version
+                    and meta.get("picture_ids") == top_ids
+                    and meta.get("hidden_key") == hidden_key
+                    # A recorded file is one a member still lives at (a layout
+                    # move repoints the row); a rotate rewrites it in place, and
+                    # one that cannot be reached (an offline drive) keeps the cover.
+                    and all(
+                        path in resolved_paths.values()
+                        and (
+                            not os.path.exists(path)
+                            or os.stat(path).st_mtime_ns == mtime_ns
+                        )
+                        for path, mtime_ns in meta["sources"]
+                    )
+                ):
+                    return conditional_file_response(request, cache_path)
+            except Exception as exc:
+                logger.debug("Failed to read picture set thumbnail cache: %s", exc)
+
         # 256, not the 64 this fan was authored at: consumers outside the app
         # render it far larger than the in-app card. Every pixel constant below
         # is written as a multiple of `scale`, so the composite is *rendered*
@@ -1270,10 +1280,7 @@ def create_router(server) -> APIRouter:
         cards = []
         sources = []
         for picture_id in top_ids:
-            file_path = path_map.get(picture_id)
-            resolved_path = (
-                server.vault.library_picture_path(file_path) if file_path else None
-            )
+            resolved_path = resolved_paths.get(picture_id)
             if not resolved_path:
                 cards.append(build_card(None))
                 continue

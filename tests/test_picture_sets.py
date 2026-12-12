@@ -979,8 +979,9 @@ def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
 
 
 def test_a_rotate_turns_the_set_cover():
-    """The cover cached before a member's rotate is not served after it, and is
-    served while its source cannot be reached."""
+    """The cover cached before a member's rotate is not served after it, also
+    once the member has moved, and is served while its source cannot be
+    reached."""
     temp_dir, client, server = setup_server_with_temp_db(workers=False)
     try:
         shown = Image.new("RGB", (80, 120), (0, 0, 255))
@@ -1026,6 +1027,26 @@ def test_a_rotate_turns_the_set_cover():
         # Turned a quarter clockwise, the red half sits about 60 px right of the
         # blue; unturned, the card's tilt alone puts about 30 px between them.
         assert red[0] - blue[0] > 45, (red, blue)
+
+        # Moved, as a layout move does, and turned back at its new path.
+        os.rename(source, os.path.join(server.vault.image_root, "moved.png"))
+
+        def _repoint(session):
+            picture = session.get(Picture, picture_id)
+            picture.file_path = "moved.png"
+            session.add(picture)
+            session.commit()
+
+        server.vault.db.run_task(_repoint)
+        rotated = client.post(
+            "/pictures/rotate", json={"picture_ids": [picture_id], "direction": "ccw"}
+        )
+        assert rotated.status_code == 200, rotated.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        red, blue = _red_and_blue_centres(resp.content)
+        assert blue[1] - red[1] > 50, (red, blue)
     finally:
         server.close()
         temp_dir.cleanup()
