@@ -55,3 +55,33 @@ describe('pollHealth trusts only the backend it started', () => {
     });
   });
 });
+
+describe('pollHealth at the start deadline', () => {
+  const servers: Server[] = [];
+  after(() => servers.forEach((s) => s.close()));
+
+  it('keeps polling when told to keep waiting', async () => {
+    const body: { version: string; desktop_nonce?: string } = { version: '1' };
+    const { url, server } = await serve(body);
+    servers.push(server);
+    let asked = 0;
+    await pollHealth(url, 600, 'test-nonce', 'server.log', async () => {
+      asked += 1;
+      body.desktop_nonce = 'test-nonce'; // the upgrade finished while the question was up
+      return true;
+    });
+    assert.equal(asked, 1);
+  });
+
+  it('gives up at the deadline when told to quit', async () => {
+    const { url, server } = await serve({ version: '1' });
+    servers.push(server);
+    let asked = 0;
+    const quit = async () => {
+      asked += 1;
+      return false;
+    };
+    await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log', quit), StartupTimeoutError);
+    assert.equal(asked, 1, 'the deadline must ask before giving up');
+  });
+});
