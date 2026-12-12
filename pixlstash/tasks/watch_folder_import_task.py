@@ -13,6 +13,7 @@ except ImportError:  # POSIX
     msvcrt = None
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
@@ -385,6 +386,25 @@ class WatchFolderImportTask(BaseTask):
                         "as picture %s",
                         file_path,
                         existing.id,
+                    )
+                    self._processed_count += 1
+                    continue
+
+                def deleted_forever(session: Session, hash_value: str) -> bool:
+                    # The finder remembers the files it handed over only while the
+                    # server runs, so the ledger is what keeps a kept source of a
+                    # picture deleted forever out after a restart.
+                    deleted = session.exec(
+                        select(DeletedFileLog.id).where(
+                            DeletedFileLog.pixel_sha == hash_value
+                        )
+                    ).first()
+                    return deleted is not None
+
+                if self._db.run_task(deleted_forever, pixel_sha):
+                    logger.info(
+                        "Not importing watched file %s: its picture was deleted forever",
+                        file_path,
                     )
                     self._processed_count += 1
                     continue
