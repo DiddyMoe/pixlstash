@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import aliased, selectinload
 
 from pixlstash.db_models import Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .device_release_task import DeviceReleaseTask
@@ -136,7 +136,9 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         return engine is not None and getattr(engine, "keep_models_in_memory", False)
 
     @staticmethod
-    def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_features(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with no face rows yet, live ones before deleted
         ones and then by id, none of *suppressed_ids*. Returned in id order."""
         # The no-face check runs on an alias walked through a covering index.
@@ -146,14 +148,11 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         # sort and stops after *limit* ids when most pictures are faceless.
         candidate = aliased(Picture)
         faceless = select(candidate.id).where(~candidate.faces.any())
-        if suppressed_ids:
-            # At the query, not in `_filter_and_claim`: a run of undecodable
-            # pictures long enough to fill the window would otherwise hand back
-            # a candidate list that claims nothing, forever, and the work behind
-            # them would never be reached at all.
-            faceless = faceless.where(
-                candidate.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        # At the query, not in `_filter_and_claim`: a run of undecodable
+        # pictures long enough to fill the window would otherwise hand back
+        # a candidate list that claims nothing, forever, and the work behind
+        # them would never be reached at all.
+        faceless = without_ids(faceless, session, suppressed_ids, candidate.id)
         faceless = faceless.order_by(candidate.deleted, candidate.id).limit(limit)
         stmt = select(Picture).where(Picture.id.in_(faceless))
         return session.exec(
