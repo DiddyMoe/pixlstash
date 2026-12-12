@@ -1,0 +1,4 @@
+- Fixed: a watch-folder import that ran for over a minute could give a picture
+  two entries in the library when the library's own scan found the new file
+  first. Deleting either entry for good also deleted the file the other one
+  still showed.

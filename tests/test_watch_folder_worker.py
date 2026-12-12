@@ -897,6 +897,59 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
         assert os.path.exists(saved), "the saved picture's file was removed"
 
 
+def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
+    tmp_path, monkeypatch
+):
+    """A batch slower than the library scan's settle window can have a copy
+    indexed by that scan before the batch saves. Wrong if the save adds a
+    second picture for the same file."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    session.add(
+                        Picture(
+                            file_path=copy.file_path,
+                            pixel_sha=copy.pixel_sha,
+                            format=copy.format,
+                            width=copy.width,
+                            height=copy.height,
+                            size_bytes=copy.size_bytes,
+                            original_file_name=os.path.basename(copy.file_path),
+                            imported_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_a_copy_first)
+            task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert indexed, "the import never reached its save"
+    assert [pic.file_path for pic in pictures] == indexed
+
+
 def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):
     """A batch slower than the library scan's settle window can have its first
     copies indexed by that scan before the save fails. Wrong if the cleanup
