@@ -304,6 +304,7 @@ def register_routes(router, server):
             resp.headers["ETag"] = etag
             resp.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
             resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            resp.headers["X-Content-Type-Options"] = "nosniff"
             return resp
 
         # Browsers (Chrome, Firefox) cannot display HEIC/HEIF natively.
@@ -385,6 +386,7 @@ def register_routes(router, server):
                         # pixels after an in-place edit: the client cannot know
                         # a picture was rewritten, so it must be allowed to ask.
                         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+                        resp.headers["X-Content-Type-Options"] = "nosniff"
                         return resp
                 except OSError as exc:
                     logger.warning(
@@ -442,11 +444,13 @@ def register_routes(router, server):
             # token and the strip is the same last step as on a cache hit.
             if strip:
                 encoded_bytes = _stripped(encoded_bytes)
-            return Response(
+            response = Response(
                 content=encoded_bytes,
                 media_type=out_mime,
                 headers=headers,
             )
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         if strip:
