@@ -413,6 +413,15 @@ describe("the Downloads folder", () => {
     );
   });
 
+  it("says a folder the path rules refuse is not watched, and why", async () => {
+    const wrapper = await open([folder(), { ...WATCHED, refused: REFUSAL }]);
+    const pill = wrapper.find(".mf-dl");
+    expect(pill.find(".mf-dl__state").text()).toBe("not watched");
+    expect(pill.attributes("aria-label")).toContain("not watched");
+    // The tip describes the pill too, so the reason is read out as well.
+    expect(pill.find("tooltip-stub").attributes("text")).toContain(REFUSAL);
+  });
+
   it("stops watching through the pill's menu", async () => {
     const wrapper = await open([folder(), WATCHED]);
     await byText(wrapper, "Stop watching").trigger("click");
