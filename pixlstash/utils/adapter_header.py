@@ -48,9 +48,9 @@ logger = get_logger(__name__)
 # from the file, so an 8-byte field can otherwise ask us to allocate 16 EiB.
 _MAX_HEADER_BYTES = 16 * 1024 * 1024
 
-# The widest value SQLite's INTEGER holds. Parameter counts come from the
-# untrusted header and are stored in an INTEGER column; a count this large is
-# far past any real model.
+# The widest value SQLite's INTEGER holds. Parameter counts and training steps
+# come from the untrusted header and are stored in INTEGER columns; a parameter
+# count this large is far past any real model.
 _MAX_SQLITE_INTEGER = 2**63 - 1
 
 # Longest metadata string kept. Names and base-model declarations are tens of
@@ -764,7 +764,7 @@ def _trigger_words_from_tag_frequency(raw) -> list[str]:
                 continue
             try:
                 counts[tag] = counts.get(tag, 0) + int(count)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 counts.setdefault(tag, 0)
     return sorted(counts, key=lambda tag: (-counts[tag], tag))
 
@@ -810,11 +810,12 @@ def _metadata_text(metadata: dict, *keys: str) -> Optional[str]:
 
 
 def _coerce_int(value) -> Optional[int]:
-    """Return *value* as an int, or ``None`` if it is not one."""
+    """Return *value* as an int SQLite's INTEGER holds, or ``None``."""
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return number if abs(number) <= _MAX_SQLITE_INTEGER else None
 
 
 def describe_adapter(path: str) -> Optional[AdapterInfo]:
