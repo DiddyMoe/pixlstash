@@ -2,8 +2,9 @@
 
 import datetime
 import os
+import stat
 
-
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
@@ -115,6 +116,18 @@ class TestEnsureSslCertificates:
 
         assert os.path.exists(config["ssl_keyfile"])
         assert os.path.exists(config["ssl_certfile"])
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    def test_the_key_and_its_new_folder_are_private(self, tmp_path):
+        config = _make_ssl_config(str(tmp_path / "ssl"))
+        old_umask = os.umask(0o022)
+        try:
+            _call_ensure_ssl(config)
+        finally:
+            os.umask(old_umask)
+
+        assert stat.S_IMODE(os.stat(config["ssl_keyfile"]).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(tmp_path / "ssl").st_mode) == 0o700
 
     def test_key_matches_cert_public_key(self, tmp_path):
         config = _make_ssl_config(str(tmp_path))
