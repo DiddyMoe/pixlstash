@@ -44,6 +44,9 @@ from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from .tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from .tasks.ocr_task import OcrTask
 from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
@@ -2766,6 +2769,13 @@ class Vault:
                     or 0
                 )
                 label = "likeness_pairs"
+            elif worker_type == TaskType.SOURCE_FACE_LIKENESS:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingSourceFaceLikenessCharacterFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
                 active_wf_tasks = (

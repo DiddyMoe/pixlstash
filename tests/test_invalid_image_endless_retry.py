@@ -1209,12 +1209,22 @@ def _come_due_for_a_layout_check(session, picture_id):
     session.get(Picture, picture_id).layout_check_due_at = 1.0
 
 
+def _await_a_source_face_match(session, picture_id):
+    session.get(Picture, picture_id).source_picture_id = picture_id
+    session.add(Face(picture_id=picture_id, face_index=0, features=b"\x00"))
+
+
 # Rows counted with their finder's own selection, with what a picture needs to
 # be that finder's work (None: a seeded picture already is).
 _FINDER_COUNTED_ROWS = [
     pytest.param(TaskType.PIXEL_SHA, None, id="pixel-sha"),
     pytest.param(TaskType.PROMPT_MATCH, _await_a_prompt_match, id="prompt-match"),
     pytest.param(TaskType.LAYOUT_MOVE, _come_due_for_a_layout_check, id="layout-move"),
+    pytest.param(
+        TaskType.SOURCE_FACE_LIKENESS,
+        _await_a_source_face_match,
+        id="source-face-likeness",
+    ),
 ]
 
 
