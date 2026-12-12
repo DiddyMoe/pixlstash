@@ -18,11 +18,14 @@ import {
   sessionContext,
 } from "./utils/apiClient";
 import { getSessionContext } from "./api/session";
+import { noServerAnswer } from "./utils/apiError";
 import LoginScreen from "./components/views/LoginScreen.vue";
 import { markEnd, markStart } from "./utils/perfMarks";
 
 const isChecking = ref(true);
 const tokenError = ref(null);
+const UNREACHABLE =
+  "The server could not be reached. Reload the page to try again.";
 
 onMounted(async () => {
   // This gate blocks App.vue from rendering at all until it resolves, so its
@@ -38,9 +41,10 @@ onMounted(async () => {
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
       return;
-    } catch {
-      // Invalid token - show login screen with error
-      tokenError.value = "The share link is invalid or has expired.";
+    } catch (err) {
+      tokenError.value = noServerAnswer(err)
+        ? UNREACHABLE
+        : "The share link is invalid or has expired.";
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
       return;
@@ -51,6 +55,8 @@ onMounted(async () => {
     isAuthenticated.value = true;
   } else if (session?.status === "invalid") {
     isAuthenticated.value = false;
+  } else {
+    tokenError.value = UNREACHABLE;
   }
   isChecking.value = false;
   markEnd("pixlstash:auth-check");
