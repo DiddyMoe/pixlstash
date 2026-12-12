@@ -1325,6 +1325,7 @@ def select_pictures_for_listing(
                         candidate_ids=candidate_list,
                         deleted_only=only_deleted,
                         stack_leaders_only=stack_leaders_only,
+                        assignment_scope=assignment_scope,
                     )
                 )
             return count_pictures_by_character_likeness(
@@ -1333,6 +1334,7 @@ def select_pictures_for_listing(
                 candidate_ids=candidate_list,
                 deleted_only=only_deleted,
                 stack_leaders_only=stack_leaders_only,
+                assignment_scope=assignment_scope,
             )
         pics = find_pictures_by_character_likeness_sql(
             server,
@@ -1345,6 +1347,7 @@ def select_pictures_for_listing(
             deleted_only=only_deleted,
             stack_leaders_only=stack_leaders_only,
             use_cache=True,
+            assignment_scope=assignment_scope,
         )
         pics = _record_sql_count(pics)
         if return_ids_only:
