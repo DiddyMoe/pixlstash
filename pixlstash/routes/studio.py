@@ -496,7 +496,7 @@ def create_router(server) -> APIRouter:
                     .join(Picture, Picture.id == PictureSetMember.picture_id)
                     .where(
                         PictureSetMember.set_id.in_(set_ids),
-                        Picture.deleted.is_(False),
+                        Picture.deleted.is_not(True),
                     )
                     # Stills first, in angle order, then videos: a view number
                     # names the same picture here as in the shot's `angles`.

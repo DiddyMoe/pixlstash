@@ -303,7 +303,7 @@ def create_router(server) -> APIRouter:
                     .join(Picture, Picture.id == PictureProjectMember.picture_id)
                     .where(
                         PictureProjectMember.project_id.in_(listed_ids),
-                        Picture.deleted.is_(False),
+                        Picture.deleted.is_not(True),
                     )
                     .group_by(PictureProjectMember.project_id)
                 ).all():
