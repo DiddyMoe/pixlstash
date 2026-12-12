@@ -17852,6 +17852,52 @@ def test_a_held_run_stays_readable_as_it_is_sent(held):
     assert comfyui_service.run_outcome("run-send")["status"] == "running"
 
 
+def _stop_while_sent(held, path):
+    """Ask *path* to stop a held run while it is being sent: claimed from the
+    held runs, not yet named by ComfyUI. What the stop answered, and every
+    call made to ComfyUI."""
+    sent, answers = [], []
+    # Never the ComfyUI on the default address: a development box runs one.
+    held.runnable.monkeypatch.setattr(
+        comfyui_service.requests,
+        "post",
+        lambda url, json=None, **k: (
+            sent.append((urlsplit(url).path, json))
+            or SimpleNamespace(status_code=200, text="")
+        ),
+    )
+
+    def submit(base_url, workflow_instance, client_id=None):
+        answers.append(held.owner.post(API + path.format(run_id=run_id)).json())
+        return {"prompt_id": "prompt-sent"}
+
+    held.runnable.monkeypatch.setattr(
+        workflows_routes, "_submit_comfyui_prompt", submit
+    )
+    blocker = _hold_the_card(held.arbiter)
+    r = held.owner.post(f"{API}/workflows/run", json={"workflow_id": RUN_WF})
+    run_id = r.json()["prompts"][0]["run_id"]
+    blocker.release()
+    # Its poller starts once it is followed.
+    assert _until(lambda: held.polled)
+    return answers, sent
+
+
+def test_a_run_stopped_while_it_is_being_sent_is_taken_off_the_queue(held):
+    answers, sent = _stop_while_sent(held, "/workflows/runs/{run_id}/stop")
+    assert answers == [{"stopped": 1}]
+    assert sent == [("/queue", {"delete": ["prompt-sent"]})]
+
+
+def test_an_abort_while_a_run_is_being_sent_takes_it_off_the_queue(held):
+    _, sent = _stop_while_sent(held, "/comfyui/abort")
+    assert sent == [
+        ("/interrupt", None),
+        ("/queue", {"clear": True}),
+        ("/queue", {"delete": ["prompt-sent"]}),
+    ]
+
+
 def test_run_anyway_sends_a_waiting_run_past_what_holds_the_card(held):
     blocker = _hold_the_card(held.arbiter)
     r = held.owner.post(f"{API}/workflows/run", json={"workflow_id": RUN_WF})

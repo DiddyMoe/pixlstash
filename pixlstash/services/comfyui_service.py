@@ -372,7 +372,8 @@ def cancel_held_runs(run_id: str | None = None) -> list[str]:
 def cancel_runs(run_ids: list[str]) -> int:
     """Stop the runs *run_ids* name and no others; how many were still going.
 
-    By run id or prompt id. A held run is cancelled before it reaches ComfyUI;
+    By run id or prompt id. A held run is cancelled before it reaches ComfyUI,
+    and one being sent there is stopped once ComfyUI names it (``follow_run``);
     a queued one is taken off ComfyUI's queue; the running one is interrupted
     by its prompt id, which a ComfyUI that predates per-prompt interrupts reads
     as "interrupt whatever runs" (it is this run, by the listener's account).
@@ -391,6 +392,10 @@ def cancel_runs(run_ids: list[str]) -> int:
             run = _live_runs.get(_run_ids.get(rid, rid))
             if run is not None and run.get("prompt_id"):
                 in_flight.append(dict(run))
+            elif run is not None:
+                # Claimed from the held runs and not yet named by ComfyUI.
+                run["stop_requested"] = True
+                stopped += 1
     for run in in_flight:
         base_url, prompt_id = run["base_url"], run["prompt_id"]
         try:
@@ -439,12 +444,15 @@ def follow_run(
     Recorded as ``running`` for ``GET /workflows/runs/{id}`` and listed
     by ``live_runs`` as ``queued`` until ComfyUI speaks of it. *label* is what
     the Tasks tab calls it. *run_id* is PixlStash's id for the run, which a
-    run held for the GPU was known by until now. Starts the listener on
-    *base_url* if none is up.
+    run held for the GPU was known by until now; one stopped while it was
+    being sent (``cancel_runs``) is stopped here by its prompt id. Starts the
+    listener on *base_url* if none is up.
     """
+    stop = False
     with _run_outcomes_lock:
         if run_id is not None:
-            _live_runs.pop(run_id, None)
+            held = _live_runs.pop(run_id, None) or {}
+            stop = bool(held.get("stop_requested"))
             _held_cancels.pop(run_id, None)
             _run_outcomes.pop(run_id, None)
             _run_ids[run_id] = prompt_id
@@ -485,6 +493,8 @@ def follow_run(
         threading.Thread(
             target=_listen_for_progress, args=(base_url,), daemon=True
         ).start()
+    if stop:
+        cancel_runs([prompt_id])
 
 
 def live_runs(library_uuid: str | None) -> list[dict]:
@@ -2607,6 +2617,13 @@ def _comfyui_abort(base_url: str) -> dict:
     Returns a dict with ``interrupted`` and ``queue_cleared`` booleans.
     """
     global _queue_cleared
+    # A held run already claimed is in neither the queue cleared below nor the
+    # held runs cancelled after it. Marked first, so one ComfyUI names after
+    # the clear is stopped by ``follow_run``.
+    with _run_outcomes_lock:
+        for run in _live_runs.values():
+            if run["prompt_id"] is None:
+                run["stop_requested"] = True
     result = {"interrupted": False, "queue_cleared": False}
     try:
         resp = requests.post(f"{base_url}/interrupt", timeout=10)
