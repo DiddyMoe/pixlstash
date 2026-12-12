@@ -473,6 +473,8 @@ export class ServerProcess {
   private stopping = false;
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
+  /** Aborted when the start in flight ends, or by stop(); see `start`. */
+  private startSettled: AbortController | null = null;
 
   constructor(private readonly onExit?: (code: number | null) => void) {}
 
@@ -606,8 +608,10 @@ export class ServerProcess {
     });
 
     // A backend that crashed after the question went up must not be asked
-    // about again: the poll outlives a lost race.
+    // about again: the poll outlives a lost race. stop() aborts it too, since a
+    // stopped start's poll runs on to its deadline.
     const settled = new AbortController();
+    this.startSettled = settled;
     const askKeepWaiting = async () =>
       !settled.signal.aborted && (await keepWaiting(settled.signal));
     try {
@@ -640,6 +644,7 @@ export class ServerProcess {
    */
   async stop(): Promise<void> {
     this.stopping = true;
+    this.startSettled?.abort();
     const child = this.child;
     const stream = this.logStream;
     this.child = null;
