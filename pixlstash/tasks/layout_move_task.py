@@ -40,7 +40,7 @@ from pixlstash.services.operation_log_service import (
     record_operation_in_session,
 )
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
 
@@ -84,10 +84,7 @@ class LayoutMoveTask(BaseTask):
             # Not ``IS 0``, which would outrank ix_picture_layout_check_due_at.
             .where(Picture.deleted.is_not(True))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return list(
             session.exec(stmt.order_by(Picture.layout_check_due_at).limit(limit)).all()
         )
