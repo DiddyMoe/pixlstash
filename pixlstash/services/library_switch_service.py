@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from pixlstash.hub import training_runs
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -289,6 +290,13 @@ class LibrarySwitchService:
                 if busy:
                     raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
+            # Asked again now that admission is closed: a request the drain
+            # waited for may have queued a LoRA run, and none can be queued
+            # from here on.
+            busy = self._what_is_holding_the_library()
+            if busy:
+                self._server.library_coordinator.restore_ready()
+                raise _busy_error(busy)
             try:
                 return self._swap(target)
             except Exception:
@@ -363,6 +371,21 @@ class LibrarySwitchService:
             commit = self._server.folder_structure_commit
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
+        # A LoRA run holds no read lease, and closing the library only stops
+        # watching it: its trainer trains on, its GPU lease is given up to the
+        # other library's work, and its LoRA is not imported until this
+        # library opens again. A queued run counts too: the worker claims it
+        # while it is still "queued" and launches it after the close.
+        vault = self._server.vault
+        if vault is not None:
+            runs = training_runs.unfinished_runs(vault.hub, vault.library_uuid)
+            run = (
+                runs[0]
+                if runs
+                else training_runs.next_queued_run(vault.hub, vault.library_uuid)
+            )
+            if run is not None:
+                return f'LoRA training "{run["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"
