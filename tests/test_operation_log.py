@@ -31,7 +31,8 @@ import io
 import json
 import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -42,6 +43,7 @@ from PIL import Image
 from sqlalchemy import event
 from sqlmodel import delete, select, update
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Operation,
     Picture,
@@ -1323,6 +1325,71 @@ def test_recording_a_new_operation_invalidates_the_redo_stack(client, server):
 def test_undo_with_nothing_to_undo_is_409(client, server):
     assert client.post(f"{API}/operations/undo").status_code == 409
     assert client.post(f"{API}/operations/redo").status_code == 409
+
+
+def test_the_history_and_import_folders_answer_while_the_writer_is_held(client, server):
+    """The history, the undo state and the import folders read beside a write.
+
+    Every open tab re-reads them after each burst of picture events, and an
+    import or a tagging pass keeps the writer busy for its whole length.
+    """
+    picture_id = _upload(client)
+    added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "held"})
+    assert added.status_code == 200, added.text
+
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def held_write(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=30)
+
+    writer = server.vault.db.submit_task(held_write, priority=DBPriority.LOW)
+    pool = ThreadPoolExecutor(max_workers=3)
+    try:
+        assert writer_started.wait(timeout=20)
+        reads = {
+            path: pool.submit(client.get, f"{API}{path}")
+            for path in ("/operations", "/operations/undo-state", "/import-folders")
+        }
+        wait(reads.values(), timeout=5)
+        blocked = [path for path, read in reads.items() if not read.done()]
+        assert blocked == [], f"waited on the held writer: {blocked}"
+    finally:
+        release_writer.set()
+        pool.shutdown(wait=True)
+        writer.result(timeout=20)
+
+    responses = {path: read.result() for path, read in reads.items()}
+    for path, response in responses.items():
+        assert response.status_code == 200, f"{path}: {response.text}"
+    assert responses["/operations"].json(), "the history came back empty"
+    assert responses["/operations/undo-state"].json()["can_undo"] is True
+
+
+def test_the_undo_state_reads_one_state_of_the_log(client, server):
+    """An undo that commits between its two lookups is in neither or in both.
+
+    The undo state reads beside the writer, so a commit can land after the
+    lookup of the next undo and before that of the next redo.
+    """
+    picture_id = _upload(client)
+    added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "between"})
+    assert added.status_code == 200, added.text
+    reader = threading.get_ident()
+    undone = []
+
+    def _undo_after_the_first_lookup(_target, _context):
+        if threading.get_ident() == reader and not undone:
+            undone.append(client.post(f"{API}/operations/undo").status_code)
+
+    event.listen(Operation, "load", _undo_after_the_first_lookup)
+    try:
+        state = operation_log_service.undo_state(server.vault)
+    finally:
+        event.remove(Operation, "load", _undo_after_the_first_lookup)
+    assert undone == [200]
+    assert state["next_redo"] is None, f"two states of the log: {state}"
 
 
 @contextmanager
