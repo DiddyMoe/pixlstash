@@ -494,6 +494,8 @@ def follow_run(
             target=_listen_for_progress, args=(base_url,), daemon=True
         ).start()
     if stop:
+        # ComfyUI may have started it before this entry existed, unheard.
+        _note_running_prompts(base_url)
         cancel_runs([prompt_id])
 
 

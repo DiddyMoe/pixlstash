@@ -17852,11 +17852,19 @@ def test_a_held_run_stays_readable_as_it_is_sent(held):
     assert comfyui_service.run_outcome("run-send")["status"] == "running"
 
 
-def _stop_while_sent(held, path):
+def _stop_while_sent(held, path, running=()):
     """Ask *path* to stop a held run while it is being sent: claimed from the
-    held runs, not yet named by ComfyUI. What the stop answered, and every
-    call made to ComfyUI."""
+    held runs, not yet named by ComfyUI, whose queue lists *running* as
+    executing. What the stop answered, and every call made to ComfyUI."""
     sent, answers = [], []
+    queue = {"queue_running": [[0, pid, {}] for pid in running], "queue_pending": []}
+    held.runnable.monkeypatch.setattr(
+        comfyui_service.requests,
+        "get",
+        lambda url, **k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: queue
+        ),
+    )
     # Never the ComfyUI on the default address: a development box runs one.
     held.runnable.monkeypatch.setattr(
         comfyui_service.requests,
@@ -17887,6 +17895,21 @@ def test_a_run_stopped_while_it_is_being_sent_is_taken_off_the_queue(held):
     answers, sent = _stop_while_sent(held, "/workflows/runs/{run_id}/stop")
     assert answers == [{"stopped": 1}]
     assert sent == [("/queue", {"delete": ["prompt-sent"]})]
+
+
+def test_a_run_stopped_while_sent_that_comfyui_already_started_is_interrupted(
+    held,
+):
+    """ComfyUI began it before PixlStash was told its prompt id, so the
+    listener never heard it start."""
+    answers, sent = _stop_while_sent(
+        held, "/workflows/runs/{run_id}/stop", running=["prompt-sent"]
+    )
+    assert answers == [{"stopped": 1}]
+    assert sent == [
+        ("/interrupt", {"prompt_id": "prompt-sent"}),
+        ("/queue", {"delete": ["prompt-sent"]}),
+    ]
 
 
 def test_an_abort_while_a_run_is_being_sent_takes_it_off_the_queue(held):
