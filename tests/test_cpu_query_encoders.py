@@ -334,6 +334,8 @@ def _stand_in_vault(monkeypatch, seen):
     stand_in = types.SimpleNamespace(
         _engine=None,
         _engine_build_lock=threading.Lock(),
+        _engine_publish_lock=threading.Lock(),
+        _closed=False,
         _disable_background_workers=False,
         _planner_finders=None,
         image_root="unused",
@@ -357,6 +359,9 @@ def _stand_in_vault(monkeypatch, seen):
         types.SimpleNamespace(create=lambda **_: engine),
     )
     stand_in._create_engine = lambda: Vault._create_engine(stand_in)
+    stand_in._build_and_publish_engine = lambda: Vault._build_and_publish_engine(
+        stand_in
+    )
     return stand_in, engine
 
 
@@ -460,6 +465,47 @@ def test_a_setting_saved_during_the_engine_build_reaches_the_engine(monkeypatch)
     Vault.ensure_ready(stand_in)
 
     assert received == {"keep": True, "vram": 6.0, "tagger": saved}
+
+
+def test_an_engine_built_across_close_is_released_not_published(monkeypatch, tmp_path):
+    """The boot build runs on its own thread, and a library switch can close
+    the vault before it ends. Published, the engine would keep its models in
+    the closed vault and bind its services over the next library's."""
+    vault = Vault(image_root=str(tmp_path))
+    bound = []
+    monkeypatch.setattr(
+        vault_module,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(
+            get_plugin=lambda _name: types.SimpleNamespace(bind_service=bound.append)
+        ),
+    )
+    closed = []
+    engine = types.SimpleNamespace(
+        wd14_service=object(),
+        pixlstash_tagger_service=object(),
+        florence_service=object(),
+        close=lambda: closed.append(True),
+    )
+    building = threading.Event()
+    release = threading.Event()
+
+    def create_engine():
+        building.set()
+        release.wait(5)
+        return engine
+
+    monkeypatch.setattr(vault, "_create_engine", create_engine)
+    build = threading.Thread(target=vault.ensure_ready)
+    build.start()
+    assert building.wait(5), "the engine build never started"
+    vault.close()
+    release.set()
+    build.join(5)
+
+    assert vault._engine is None, "the engine was published into a closed vault"
+    assert closed == [True], "the engine built across close() was not released"
+    assert bound == [], "the closed vault bound its services into the plugins"
 
 
 # ---------------------------------------------------------------------------
