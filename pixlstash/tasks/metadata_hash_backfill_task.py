@@ -2,8 +2,9 @@
 
 A row's hash is NULL when it was reset (a migration that changes what the hash
 covers resets the whole column) and no write has stamped it since. A snapshot
-hashes such rows for its manifest but never writes them, being read-only on the
-live database; storing them here spares each later snapshot that work.
+stores such rows' hashes too, but all of them in its one writer transaction;
+storing them here, a batch at a time at low priority, keeps that work out of
+the first snapshot after an upgrade.
 
 The hashes are computed inside the write transaction, on the writer thread, so
 they are of the rows as stored when they land: one computed in a read session

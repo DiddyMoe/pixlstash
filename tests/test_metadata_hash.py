@@ -339,10 +339,9 @@ def _backfill_finder(server):
 
 
 def test_a_reset_hash_is_stored_again_batch_after_batch(server, monkeypatch):
-    """A migration that changes what the hash covers resets it to NULL, and a
-    snapshot hashes such rows without storing them. The planner's backfill
-    stores the digest the hook writes, and follows a full batch with the next
-    one at once."""
+    """A migration that changes what the hash covers resets it to NULL. The
+    planner's backfill stores the digest the hook writes, and follows a full
+    batch with the next one at once."""
     monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
     pics = [_add_picture(server, f"reset-{index}.jpg") for index in range(3)]
     expected = {pic.id: _hash_of(server, pic.id) for pic in pics}

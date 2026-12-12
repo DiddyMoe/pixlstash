@@ -6514,7 +6514,7 @@ The hash is used to:
 - Power the snapshot **identical-state detection** in the UI (a snapshot whose pictures all match the live state is grayed out in the restore menu).
 - Drive the **per-picture hash-compare** preview that highlights which pictures will and won't actually change on restore.
 
-**A NULL hash is stored by a background task, not by a snapshot.** A migration that changes what the hash covers resets the column, and a restore can bring back rows that have none. A snapshot hashes those rows for its sidecar but never writes to the live database; `MissingMetadataHashFinder` hands them to `MetadataHashBackfillTask`, which stores them, so only the snapshots taken before it is done hash them again.
+**A NULL hash is stored by a background task before a snapshot needs it.** A migration that changes what the hash covers resets the column, and a restore can bring back rows that have none. `MissingMetadataHashFinder` hands those rows to `MetadataHashBackfillTask`, which stores their hashes in low-priority batches of 500. A snapshot taken before it is done computes and stores the rows that are left (`SnapshotService._build_manifest`), all in its one writer transaction.
 
 For new (compressed) snapshots the per-picture hashes are captured into the `<uuid>.hashes.json` sidecar at creation time, so `compare_hashes` reads them directly (`load_picture_hashes`) without decompressing the archive. The in-place file backfill (`_backfill_snapshot`) remains only for legacy uncompressed snapshots that predate the sidecar.
 
