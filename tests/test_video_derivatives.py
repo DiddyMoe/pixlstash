@@ -1370,6 +1370,18 @@ def test_no_env_and_nothing_on_path_is_none(fresh_resolver, monkeypatch):
     assert ffmpeg_utils.h264_encoder() is None
 
 
+def test_a_failed_encoder_listing_is_not_read(
+    fresh_resolver, tmp_path, monkeypatch, caplog
+):
+    failing = tmp_path / "ffmpeg"
+    failing.write_text("#!/bin/sh\nprintf ' V....D libx264  H.264\\n'\nexit 1\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv(ffmpeg_utils.FFMPEG_ENV, str(failing))
+    with caplog.at_level(logging.WARNING):
+        assert ffmpeg_utils.h264_encoder() is None
+    assert "Could not list the encoders" in caplog.text
+
+
 def _encoders(*names) -> str:
     rows = "".join(f" V....D {name:<20} some encoder\n" for name in names)
     return "Encoders:\n V..... = Video\n ------\n" + rows + " A....D aac  AAC\n"

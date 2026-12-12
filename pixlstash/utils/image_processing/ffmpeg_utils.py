@@ -140,6 +140,7 @@ def h264_encoder() -> Optional[str]:
             capture_output=True,
             text=True,
             timeout=30,
+            check=True,
             creationflags=_NO_WINDOW,
             env=child_process_env(),
         ).stdout
