@@ -2594,14 +2594,25 @@ never on the read path:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, not where a link points.** The
+- **For the owner, containment judges the stored path, not where a link
+  points; for a share link's recipient, it judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link. The serve
+  made, inside or outside the library, is served to the owner through the link.
+  A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
+  set, character or project: `filter_helpers.is_resource_scoped_request`) is
+  sent an original only through `Vault.open_contained_picture`: with every link
+  in it resolved, the path must lie inside one of those roots, each resolved
+  too, and `path_utils.open_within` opens it, so a link swapped in after the
+  check fails the open. The bytes sent come from that handle: on
+  `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
+  in the zip export, which copies each picture from it into the export's
+  private folder and leaves out one it refuses. A link that stays inside the
+  library is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
@@ -2613,7 +2624,15 @@ never on the read path:
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, and the zip and
   folder export. The original-file route keeps its own 503 for an unreadable
-  list.
+  list. The routes a share link's recipient can reach that build something
+  from the file (thumbnail, storyboard, waveform, video copy, set card,
+  character face crop, anomaly crop, picture metadata, ComfyUI workflow and
+  recipe, and the LoRA list of `/pictures/workflows`) take the path from
+  `routes/_helpers.picture_path_for`. For the recipient it answers
+  `Vault.contained_picture_path`, which is also `None` when a link in the path
+  leads outside every resolved root. Those routes then read the file by path,
+  so the check and the read are two steps; what they send is built from the
+  file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
