@@ -472,6 +472,16 @@ class ReferenceFolderScanTask(BaseTask):
         # the stored absolute path as-is; for the root the stored path is
         # relative, so it is resolved here and a row whose path escapes the
         # root is left out - not in disk_paths either, so never "removed".
+        # A key spelled under the root needs no containment call. Only for a
+        # root with one separator after its drive: under a bare UNC share or a
+        # `//` POSIX root, path_is_within answers otherwise for such a key.
+        root = os.path.normpath(resolved)
+        below_drive = os.path.splitdrive(root)[1]
+        root_prefix = (
+            os.path.join(root, "")
+            if below_drive[:1] == os.sep and below_drive[1:2] != os.sep
+            else None
+        )
         existing_by_path: dict[str, Picture] = {}
         for p in existing_pictures:
             if not p.file_path:
@@ -479,7 +489,8 @@ class ReferenceFolderScanTask(BaseTask):
             key = p.file_path
             if self._is_root:
                 key = os.path.normpath(os.path.join(resolved, p.file_path))
-                if not path_is_within(key, resolved):
+                under_root = root_prefix is not None and key.startswith(root_prefix)
+                if not under_root and not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
 
