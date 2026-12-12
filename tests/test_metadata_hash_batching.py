@@ -588,3 +588,39 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
         assert response.status_code == 200, response.text
 
     assert _hash_writes_during(server, _add_to_set) == 1
+
+
+def test_assigning_unscanned_pictures_rehashes_them_in_one_flush(server):
+    """A picture with no face rows yet is marked to join the person later.
+
+    The next picture's face lookup must not flush that mark, or the hook runs
+    once per picture of the selection.
+    """
+    picture_ids = _create_pictures(server, 5)
+
+    def _create_character(session):
+        character = Character(name="pending batch")
+        session.add(character)
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_create_character)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+
+    def _assign():
+        response = client.post(
+            f"/characters/{character_id}/faces", json={"picture_ids": picture_ids}
+        )
+        assert response.status_code == 200, response.text
+
+    assert _hash_writes_during(server, _assign) == 1
+    pending = server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).pending_character_id for pid in picture_ids
+        }
+    )
+    assert pending == dict.fromkeys(picture_ids, character_id)
