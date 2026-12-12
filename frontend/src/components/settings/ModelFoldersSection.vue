@@ -38,18 +38,30 @@
                 type="button"
                 class="mf-dl"
                 aria-haspopup="menu"
-                :aria-label="`Downloads folder, watching ${store.downloadsFolder.path}`"
+                :aria-label="`Downloads folder, ${store.downloadsFolder.refused ? 'not watched' : 'watching'} ${store.downloadsFolder.path}`"
               >
+                <!-- The tip also describes the pill, so a refused folder's
+                     reason is read out without repeating it in the label. -->
                 <Tooltip
-                  :text="store.downloadsFolder.path"
+                  :text="
+                    store.downloadsFolder.refused
+                      ? `${store.downloadsFolder.path}\n${store.downloadsFolder.refused}`
+                      : store.downloadsFolder.path
+                  "
                   activator="parent"
                 />
                 <v-icon size="16">mdi-tray-arrow-down</v-icon>
                 <span class="mf-dl__name">{{
                   basename(store.downloadsFolder.path)
                 }}</span>
-                <span class="mf-dl__dot" aria-hidden="true" />
-                <span class="mf-dl__state">watching</span>
+                <span
+                  class="mf-dl__dot"
+                  :class="{ 'mf-dl__dot--off': store.downloadsFolder.refused }"
+                  aria-hidden="true"
+                />
+                <span class="mf-dl__state">{{
+                  store.downloadsFolder.refused ? "not watched" : "watching"
+                }}</span>
                 <v-icon size="12">mdi-chevron-down</v-icon>
               </button>
             </template>
@@ -685,6 +697,10 @@ watch(
   height: 7px;
   border-radius: 50%;
   background: rgb(var(--v-theme-success));
+}
+
+.mf-dl__dot--off {
+  background: rgb(var(--v-theme-error));
 }
 
 .mf-dl__state {
