@@ -281,6 +281,35 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("declares the bytes it will send when it opens the session", async () => {
+    api.stageFiles.mockImplementation(({ signal }) => hanging(signal));
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([
+      new File(["abc"], "a.png"),
+      new File(["de"], "album.zip"),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.openStagingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ totalBytes: 5 }),
+    );
+  });
+
+  it("ends on an open refused for disk space with the server's reason", async () => {
+    const reason =
+      "Not enough disk space for this import: it needs 2.20 GB on the " +
+      "library volume and 1.00 GB is free.";
+    api.openStagingSession.mockRejectedValueOnce(
+      answered(507, {
+        detail: { code: "insufficient_storage", message: reason, free_bytes: 1 },
+      }),
+    );
+    await startImport();
+
+    expect(api.stageFiles).not.toHaveBeenCalled();
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(reason);
+  });
+
   it("waits out a server import that runs past ten minutes", async () => {
     api.stageFiles.mockImplementation(({ onUploadProgress }) => {
       onUploadProgress({ loaded: 100, total: 100 });
