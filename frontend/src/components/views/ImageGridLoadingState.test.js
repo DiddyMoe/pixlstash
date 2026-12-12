@@ -369,3 +369,49 @@ describe("clearing a search", () => {
     }
   });
 });
+
+// Show all pictures writes the view, resets every filter and bumps
+// gridVersion, all in one turn.
+describe("show all pictures", () => {
+  async function loadsForShowAll(narrow) {
+    answer({
+      count: COUNT_FIVE,
+      stream: () => Promise.resolve({ data: { pictures: [] } }),
+    });
+    const scope = effectScope();
+    const { handleResetToAll } = scope.run(() =>
+      useAppEntityActions({ gridContainer: ref(null) }),
+    );
+    const wrapper = await settle();
+    try {
+      narrow();
+      // Past the 1200 ms the grid ignores gridVersion for after mounting.
+      await wait(500);
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      apiGet.mockClear();
+      handleResetToAll();
+      // Past the grid's 1 s debounce, where a later load would start.
+      await wait(1500);
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      return loadsStarted();
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+    }
+  }
+
+  it("loads the grid once from a filtered view", async () => {
+    const loads = await loadsForShowAll(() => {
+      useFilterStore().tagFilter = ["cat"];
+    });
+    expect(loads).toBe(1);
+  });
+
+  it("loads the grid once from a person's filtered view", async () => {
+    const loads = await loadsForShowAll(() => {
+      useSelectionStore().selectedCharacter = "7";
+      useFilterStore().tagFilter = ["cat"];
+    });
+    expect(loads).toBe(1);
+  });
+});
