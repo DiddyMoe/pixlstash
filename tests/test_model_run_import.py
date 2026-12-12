@@ -280,6 +280,33 @@ def test_re_importing_a_run_keeps_the_cover_its_owner_chose(shelf):
     assert after["Clementine_000000250.safetensors"]["stack_position"] == 2
 
 
+def test_a_run_whose_files_are_all_in_another_stack_leaves_no_empty_stack(shelf):
+    first = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=False
+    )
+    # A second folder: the same bytes there are the upsert path, and every
+    # row keeps the stack it is in.
+    second = shelf["destination_dir"].parent / "loras-2"
+    second.mkdir()
+    with shelf["hub"].transaction() as conn:
+        second_id = int(
+            conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-16T00:00:00+00:00')",
+                (str(second),),
+            ).lastrowid
+        )
+
+    again = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), second_id, delete_source=False
+    )
+
+    assert again.stack_id is None
+    assert [
+        row["id"] for row in shelf["hub"].fetchall("SELECT id FROM adapter_stack")
+    ] == [first.stack_id]
+
+
 def test_an_import_records_trained_provenance_and_the_config_base_model(shelf):
     """``trained`` is the one provenance the scanner never writes, and the run's
     config names a base model the header does not carry - 37 % of real adapters

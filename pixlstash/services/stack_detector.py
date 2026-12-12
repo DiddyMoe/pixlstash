@@ -722,13 +722,14 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
 
     So this is the repair, and it is the one statement of the rule: renumber
     the survivors contiguously from 0 keeping their order, and dissolve any
-    stack left with fewer than two members.
+    stack left with fewer than two members, a stack whose last member is gone
+    included.
 
-    Empty ``adapter_stack`` rows are deliberately **left alone**. An interrupted
-    import leaves one and :mod:`pixlstash.services.run_importer` documents it as
-    inert; more to the point, that module inserts the stack row before its
-    members, so deleting empty ones here would race a live import into removing
-    the row it is about to point at.
+    :mod:`pixlstash.services.run_importer` inserts a stack's row before its
+    members, so a live import whose only member so far leaves its stack (a
+    duplicate merge, a removed member) loses the row here, as one with two
+    members does; its next file then fails on the foreign key and stays in the
+    run.
 
     Args:
         conn: An open hub connection, inside the caller's transaction - the
@@ -745,8 +746,6 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
                 (stack_id,),
             ).fetchall()
         ]
-        if not members:
-            continue
         if len(members) < MIN_GROUP_SIZE:
             conn.execute(
                 "UPDATE model SET stack_id = NULL, stack_position = NULL "
@@ -755,7 +754,9 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
             )
             conn.execute("DELETE FROM adapter_stack WHERE id = ?", (stack_id,))
             logger.info(
-                "adapter_stack %d was left with one member and is gone.", stack_id
+                "adapter_stack %d was left with %d member(s) and is gone.",
+                stack_id,
+                len(members),
             )
             continue
         changed = False

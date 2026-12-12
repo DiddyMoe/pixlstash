@@ -1225,24 +1225,17 @@ def test_repairing_dissolves_a_stack_left_with_one_member(hub, tmp_path):
     )
 
 
-def test_repairing_leaves_an_empty_stack_row_alone(hub, tmp_path):
-    """An import inserts its `adapter_stack` row BEFORE its members.
-
-    Deleting empty rows here would therefore race a live import into removing
-    the row it is about to point at. The interrupted-import leftover is inert
-    and documented as such; this is the assertion that keeps it that way.
-    """
+def test_repairing_deletes_a_stack_whose_last_member_is_gone(hub, tmp_path):
+    """Deleting a whole run takes every member at once, as `_purge` does."""
+    folder = _folder(hub, str(tmp_path / "loras"))
+    one = _adapter(hub, folder, "Foxglove.safetensors")
+    two = _adapter(hub, folder, "Foxglove_000001000.safetensors")
+    stack_id = apply_stack(hub, [one, two], "Foxglove")
     with hub.transaction() as conn:
-        stack_id = int(
-            conn.execute(
-                "INSERT INTO adapter_stack (name, created_at, updated_at) "
-                "VALUES ('Mid-import', '2026-08-16T00:00:00Z', "
-                "'2026-08-16T00:00:00Z')"
-            ).lastrowid
-        )
+        conn.execute("DELETE FROM model_file WHERE model_id IN (?, ?)", (one, two))
+        conn.execute("DELETE FROM model WHERE id IN (?, ?)", (one, two))
         repair_stacks(conn, [stack_id])
 
     assert (
-        hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,))
-        is not None
+        hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,)) is None
     )
