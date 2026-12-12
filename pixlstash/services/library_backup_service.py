@@ -256,7 +256,7 @@ def _reference_folders(connection: sqlite3.Connection) -> list[str]:
     archive. Users assume otherwise unless told, so the caller names them.
     """
     try:
-        rows = connection.execute("SELECT folder FROM referencefolder").fetchall()
+        rows = connection.execute("SELECT folder FROM reference_folder").fetchall()
         return [row[0] for row in rows if row[0]]
     except sqlite3.Error:
         # The table's name or absence is not worth failing a backup over.

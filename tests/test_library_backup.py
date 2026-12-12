@@ -32,9 +32,9 @@ def make_vault(folder, *, pictures=3, reference_folders=()):
     conn.execute("CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)")
     for index in range(pictures):
         conn.execute("INSERT INTO picture (file_path) VALUES (?)", (f"{index}.png",))
-    conn.execute("CREATE TABLE referencefolder (id INTEGER PRIMARY KEY, folder TEXT)")
+    conn.execute("CREATE TABLE reference_folder (id INTEGER PRIMARY KEY, folder TEXT)")
     for path in reference_folders:
-        conn.execute("INSERT INTO referencefolder (folder) VALUES (?)", (path,))
+        conn.execute("INSERT INTO reference_folder (folder) VALUES (?)", (path,))
     conn.commit()
     conn.close()
 
