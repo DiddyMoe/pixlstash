@@ -708,19 +708,22 @@ class ImageUtils:
 
         try:
             # Opening reads only the header, where Pillow refuses a picture
-            # past its pixel limit. OpenCV's own limit is far higher.
+            # past its pixel limit, so the picture is decoded from this same
+            # image: another parser could read the file as a larger one.
             with Image.open(file_path) as pil_img:
-                img = cv2.imread(file_path)
-                if img is not None:
-                    return img
                 pil_img = exif_transposed(pil_img)
-                if pil_img.mode not in ("RGB", "L"):
+                if pil_img.mode.startswith("I;16"):
+                    # Pillow's convert clips 16-bit values at 255, which turns
+                    # all but the darkest tones white; keep the high byte.
+                    high_bytes = (np.asarray(pil_img) >> 8).astype(np.uint8)
+                    pil_img = Image.fromarray(high_bytes)
+                if pil_img.mode != "RGB":
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Exception as exc:
             logger.debug(
-                "Could not load image %s via PIL fallback (%s); returning None.",
+                "Could not load image %s with Pillow (%s); returning None.",
                 file_path,
                 exc,
             )

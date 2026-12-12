@@ -68,8 +68,8 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
-# Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
-# the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
+# Bytes that exist on disk as a ``.jpg`` but are not a decodable image. Pillow,
+# which ``load_image_or_video_bgr`` decodes with, refuses them.
 _CORRUPT_JPEG_BYTES = b"this is not a real JPEG, just some garbage bytes \xff\xd8\x00"
 
 
