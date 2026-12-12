@@ -53,11 +53,19 @@ class TextScoreTask(BaseTask):
             img = ImageUtils.load_image_or_video(str(file_path))
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
-                # looks only for a missing score.
-                if self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, str(file_path)
-                ):
+                # looks only for a missing score. A file the machine cannot
+                # open just now is left unscored too, until the registry stops
+                # retrying it or holds it, after which the finder skips it.
+                registry = self._db.unprocessable_images
+                if registry.hold_if_unreachable(pic.id, str(file_path)):
                     continue
+                try:
+                    ImageUtils.require_readable(str(file_path))
+                except OSError as exc:
+                    if not registry.is_suppressed(
+                        pic.id
+                    ) and registry.retry_after_read_error(pic.id, str(file_path), exc):
+                        continue
                 score = -1.0
             else:
                 try:

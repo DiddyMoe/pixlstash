@@ -193,10 +193,20 @@ class QualityTask(BaseTask):
                 # A picture on an unplugged drive is held, not scored: the finder
                 # looks only for a missing score, so a sentinel would stay after
                 # the drive is back. Another stage may have held it first.
-                if not self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, file_path
-                ):
-                    skipped_pics.append(pic)
+                registry = self._db.unprocessable_images
+                if registry.hold_if_unreachable(pic.id, file_path):
+                    continue
+                # A file the machine cannot open just now keeps its score unset
+                # for the same reason, until the registry stops retrying it. Not
+                # once the registry holds it: the finder skips it from then on.
+                try:
+                    ImageUtils.require_readable(file_path)
+                except OSError as exc:
+                    if not registry.is_suppressed(
+                        pic.id
+                    ) and registry.retry_after_read_error(pic.id, file_path, exc):
+                        continue
+                skipped_pics.append(pic)
             else:
                 shape_groups[img.shape].append((pic, img))
 

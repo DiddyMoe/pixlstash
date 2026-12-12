@@ -186,7 +186,7 @@ class UnprocessableImageRegistry:
         Only an error that can clear by itself (:func:`read_error_is_transient`)
         is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
         picture have failed that way. After that the answer is ``False`` and the
-        caller holds the picture.
+        caller treats the failure as lasting.
         """
         if not read_error_is_transient(error):
             return False

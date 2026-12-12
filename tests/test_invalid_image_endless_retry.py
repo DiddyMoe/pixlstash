@@ -66,6 +66,7 @@ from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -652,6 +653,109 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                 ).all(),
             )
         ) == (-1.0, -1.0, "", 1, [(-1, None)])
+
+
+_score_steps = pytest.mark.parametrize(
+    ("score", "read_score"),
+    [
+        (
+            QualityTask,
+            lambda session, pic_id: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pic_id)
+            ).first(),
+        ),
+        (
+            TextScoreTask,
+            lambda session, pic_id: session.get(Picture, pic_id).text_score,
+        ),
+    ],
+    ids=["quality", "text-score"],
+)
+
+
+@_score_steps
+def test_a_score_read_that_fails_for_want_of_file_handles_is_retried(
+    tmp_path, monkeypatch, score, read_score
+):
+    """A file the machine cannot open just now keeps its score unset, so the
+    finder picks it again. Once the reads have failed the limit's number of
+    times, it gets -1.0 like any file that will not load."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        # Format and size known, so the quality pass's size backfill does
+        # not read the file as well.
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        scores = []
+        for _ in range(limit):
+            score(vault.db, [pic])._run_task()
+            scores.append(
+                vault.db.run_task(lambda session: read_score(session, pic_id))
+            )
+
+        assert scores == [None] * (limit - 1) + [-1.0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@_score_steps
+def test_a_score_step_does_not_read_a_named_pipe(tmp_path, score, read_score):
+    """The loaders refuse a named pipe unread; the check for a read that can
+    clear by itself must too, or it waits for a writer."""
+    path = str(tmp_path / "pipe.jpg")
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+
+        score(vault.db, [pic])._run_task()
+
+        assert freed == [], "the score step opened the named pipe"
+
+
+@_score_steps
+def test_a_score_read_that_fails_once_the_picture_is_held_stores_minus_one(
+    tmp_path, monkeypatch, score, read_score
+):
+    """Once a stage has held the picture (the quality pass's size backfill
+    can, in the same pass), the finder skips it, so a failed read then
+    stores -1.0 instead of starting the count again."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        registry = vault.db.unprocessable_images
+        assert registry.mark_unprocessable(
+            pic_id, path, error=OSError(errno.EIO, "Input/output error")
+        )
+
+        score(vault.db, [pic])._run_task()
+
+        assert vault.db.run_task(lambda session: read_score(session, pic_id)) == -1.0
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
