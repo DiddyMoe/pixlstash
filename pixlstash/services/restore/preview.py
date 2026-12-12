@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 
 from pixlstash.database import (
+    _HASH_SKIP_COLS,
     _compute_picture_metadata_hashes,
 )
 from pixlstash.db_models import (
@@ -32,7 +33,6 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import picture_file_is_gone
-from pixlstash.services.snapshot_service import _NULL_HASH_BATCH
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -624,6 +624,8 @@ class PreviewMixin:
         counted but never fill the resource table, so the cap is spent on the
         rows the user cares about. Only id/path/hash columns are scanned - the
         now-retained embeddings are never pulled into memory for the full set.
+        A live picture with no stored hash is the exception: it is loaded
+        whole, in chunks, to compute one.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot.
@@ -641,23 +643,18 @@ class PreviewMixin:
         ).all()
         snap_ids = {r[0] for r in snap_rows}
 
-        # A NULL live hash is computed here, in batches, the way the snapshot
-        # manifest computes it, so an unchanged picture is not a revert.
-        def _live_hashes(s: Session) -> list[tuple[int, "str | None"]]:
-            rows = s.exec(select(Picture.id, Picture.metadata_hash)).all()
-            null_ids = [pid for pid, h in rows if h is None]
-            computed: dict[int, str] = {}
-            for start in range(0, len(null_ids), _NULL_HASH_BATCH):
-                computed.update(
-                    _compute_picture_metadata_hashes(
-                        s, null_ids[start : start + _NULL_HASH_BATCH]
-                    )
-                )
-            return [(pid, computed.get(pid) if h is None else h) for pid, h in rows]
+        def _live_hashes(session: Session) -> dict[int, str | None]:
+            hashes = dict(session.exec(select(Picture.id, Picture.metadata_hash)).all())
+            # A NULL stored hash means "not computed yet", and capture computes
+            # such a row for the sidecar: compute it here the same way, so an
+            # untouched picture matches.
+            missing = [pid for pid, h in hashes.items() if h is None]
+            for chunk in chunked(missing):
+                hashes.update(_compute_picture_metadata_hashes(session, chunk))
+            return hashes
 
-        live_rows = self._vault.db.run_immediate_read_task(_live_hashes)
-        live_ids = {r[0] for r in live_rows}
-        live_hash = {pid: h for pid, h in live_rows}
+        live_hash = self._vault.db.run_immediate_read_task(_live_hashes)
+        live_ids = set(live_hash)
 
         # Snapshot hashes: prefer the complete sidecar (legacy snapshots fall
         # back to the per-row metadata_hash scanned above).
@@ -1016,28 +1013,11 @@ class PreviewMixin:
         if live_pic is None:
             return ["(new)"]
 
-        _SKIP = {
-            "text_embedding",
-            "image_embedding",
-            "id",
-            "file_path",
-            "created_at",
-            # Derived/regenerable scores and internal hash - not user-controlled
-            # metadata, so they should not surface as differences in the preview.
-            "aesthetic_score",
-            "smart_score",
-            "text_score",
-            "ocr_text",
-            "ocr_words",
-            "colour_shares",
-            "full_sha",
-            "full_sha_stat",
-            "drawn_faces_checked",
-            "metadata_hash",
-        }
+        # The metadata hash's skip set, so the preview lists a field as changed
+        # exactly when the hash compare can see it change.
         changed: list[str] = []
         for col in type(snap_pic).model_fields:
-            if col in _SKIP:
+            if col in _HASH_SKIP_COLS:
                 continue
             snap_val = getattr(snap_pic, col, None)
             live_val = getattr(live_pic, col, None)
