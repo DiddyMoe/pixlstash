@@ -362,6 +362,9 @@ class Vault:
         self._engine: InferenceEngine | None = None
         # Two imports can both find no engine; one builds it, the other waits.
         self._engine_build_lock = threading.Lock()
+        # Held only to publish or take ``_engine``, so stop() never waits for a
+        # build, which can spend minutes downloading models.
+        self._engine_publish_lock = threading.Lock()
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
@@ -669,8 +672,39 @@ class Vault:
             return
         with self._engine_build_lock:
             if not self._engine:
-                self._engine = self._create_engine()
+                self._build_and_publish_engine()
+
+    def _build_and_publish_engine(self) -> None:
+        """Build the inference engine and publish it, unless the vault closes first.
+
+        The caller holds ``_engine_build_lock``. An engine finished after
+        ``close()`` began is closed here: published, it would keep its models
+        in a closed vault and bind its services over those of the library that
+        replaced this one.
+        """
+        if self._closed:
+            return
+        keep, max_vram_gb, tagger_settings = (
+            self._keep_models_in_memory,
+            self._max_vram_gb,
+            self._tagger_settings,
+        )
+        engine = self._create_engine()
+        with self._engine_publish_lock:
+            closed = self._closed
+            if not closed:
+                self._engine = engine
                 self._bind_engine_services()
+                # The server answers requests during the build, and a setting
+                # saved then found no engine to pass it to.
+                if self._keep_models_in_memory != keep:
+                    engine.set_keep_models_in_memory(self._keep_models_in_memory)
+                if self._max_vram_gb != max_vram_gb:
+                    engine.set_max_vram_usage_gb(self._max_vram_gb)
+                if self._tagger_settings is not tagger_settings:
+                    engine.set_tagger_settings(self._tagger_settings)
+        if closed:
+            engine.close()
 
     def start(self) -> None:
         """Start background workers.
@@ -1239,11 +1273,10 @@ class Vault:
         if not self._disable_background_workers and not keep_off_device:
             FaceExtractionTask.release_detection_models()
             ImageEmbeddingTask.release_models()
-        if self._engine:
-            if not keep_off_device:
-                self._engine.close()
-            del self._engine
-            self._engine = None
+        with self._engine_publish_lock:
+            engine, self._engine = self._engine, None
+        if engine is not None and not keep_off_device:
+            engine.close()
         if self.db:
             self.db.close()
             del self.db
@@ -2593,8 +2626,7 @@ class Vault:
         if not self._engine and self._planner_finders is None:
             with self._engine_build_lock:
                 if not self._engine:
-                    self._engine = self._create_engine()
-                    self._bind_engine_services()
+                    self._build_and_publish_engine()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap

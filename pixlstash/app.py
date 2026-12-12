@@ -5,6 +5,7 @@ import sys
 import json
 import getpass
 import shlex
+import threading
 import time
 
 from platformdirs import user_config_dir
@@ -779,14 +780,28 @@ def main():
         vault.db.run_task(clear_embeddings, priority=1)
         return None
 
-    _t_engine = time.perf_counter()
-    server.vault.ensure_ready()
+    def build_engine() -> None:
+        started = time.perf_counter()
+        try:
+            server.vault.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not build the inference engine; PixlStash serves without "
+                "tagging, descriptions, face extraction or embeddings"
+            )
+            return
+        logger.info(
+            "[boot] inference engine ready (models loaded): %.3fs",
+            time.perf_counter() - started,
+        )
+
+    # Server() has already migrated the databases, so the port can open while
+    # the models download and load.
+    threading.Thread(
+        target=build_engine, name="inference-engine-build", daemon=True
+    ).start()
     logger.info(
-        "[boot] inference engine ready (models loaded): %.3fs",
-        time.perf_counter() - _t_engine,
-    )
-    logger.info(
-        "[boot] total before serving (config + Server() + engine warm-up): %.3fs",
+        "[boot] total before serving (config + Server()): %.3fs",
         time.perf_counter() - _boot_t0,
     )
     server.run()

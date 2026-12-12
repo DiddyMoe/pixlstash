@@ -229,6 +229,33 @@ def test_create_gives_the_engine_copies_only_on_metal(device, monkeypatch):
         assert engine.query_encoders is None
 
 
+def test_create_fetches_only_the_enabled_taggers(monkeypatch):
+    """WD14 is off by default. A tagger made active later fetches its model on
+    first use, so the engine build, which the first start waits for, fetches
+    only the enabled ones."""
+    from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    fetched = []
+    for service_class, name in (
+        (WD14Service, "wd14"),
+        (PixlStashTaggerService, "pixlstash_tagger"),
+    ):
+        monkeypatch.setattr(service_class, "needs_download", lambda self: True)
+        monkeypatch.setattr(
+            service_class, "download", lambda self, _name=name: fetched.append(_name)
+        )
+
+    InferenceEngine.create(
+        force_cpu=True,
+        fast_captions=True,
+        wd14_enabled=False,
+        pixlstash_tagger_enabled=True,
+    )
+
+    assert fetched == ["pixlstash_tagger"]
+
+
 @pytest.mark.parametrize(
     "clip_loads,sbert_loads",
     [(False, True), (True, False)],
@@ -307,6 +334,8 @@ def _stand_in_vault(monkeypatch, seen):
     stand_in = types.SimpleNamespace(
         _engine=None,
         _engine_build_lock=threading.Lock(),
+        _engine_publish_lock=threading.Lock(),
+        _closed=False,
         _disable_background_workers=False,
         _planner_finders=None,
         image_root="unused",
@@ -330,6 +359,9 @@ def _stand_in_vault(monkeypatch, seen):
         types.SimpleNamespace(create=lambda **_: engine),
     )
     stand_in._create_engine = lambda: Vault._create_engine(stand_in)
+    stand_in._build_and_publish_engine = lambda: Vault._build_and_publish_engine(
+        stand_in
+    )
     return stand_in, engine
 
 
@@ -401,6 +433,79 @@ def test_two_lazy_engine_builds_never_run_at_once(monkeypatch, build, args):
         thread.join(5)
 
     assert len(builds) == 1, "two engine builds ran at once"
+
+
+def test_a_setting_saved_during_the_engine_build_reaches_the_engine(monkeypatch):
+    """At boot the engine builds while the server already answers requests,
+    so a setting can be saved after the build has read it and before there is
+    an engine to pass it to."""
+    stand_in, _ = _stand_in_vault(monkeypatch, [])
+    stand_in._task_runner = None
+    monkeypatch.setattr(
+        vault_module,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(fill_defaults=dict),
+    )
+    received = {}
+    engine = types.SimpleNamespace(
+        set_keep_models_in_memory=lambda value: received.update(keep=value),
+        set_max_vram_usage_gb=lambda value: received.update(vram=value),
+        set_tagger_settings=lambda value: received.update(tagger=value),
+    )
+    saved = {"active_tag_plugin": "wd14", "plugins": {}}
+
+    def build_while_the_owner_saves():
+        Vault.set_keep_models_in_memory(stand_in, True)
+        Vault.set_max_vram_usage_gb(stand_in, 6.0)
+        Vault.set_tagger_settings(stand_in, saved)
+        return engine
+
+    stand_in._create_engine = build_while_the_owner_saves
+
+    Vault.ensure_ready(stand_in)
+
+    assert received == {"keep": True, "vram": 6.0, "tagger": saved}
+
+
+def test_an_engine_built_across_close_is_released_not_published(monkeypatch, tmp_path):
+    """The boot build runs on its own thread, and a library switch can close
+    the vault before it ends. Published, the engine would keep its models in
+    the closed vault and bind its services over the next library's."""
+    vault = Vault(image_root=str(tmp_path))
+    bound = []
+    monkeypatch.setattr(
+        vault_module,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(
+            get_plugin=lambda _name: types.SimpleNamespace(bind_service=bound.append)
+        ),
+    )
+    closed = []
+    engine = types.SimpleNamespace(
+        wd14_service=object(),
+        pixlstash_tagger_service=object(),
+        florence_service=object(),
+        close=lambda: closed.append(True),
+    )
+    building = threading.Event()
+    release = threading.Event()
+
+    def create_engine():
+        building.set()
+        release.wait(5)
+        return engine
+
+    monkeypatch.setattr(vault, "_create_engine", create_engine)
+    build = threading.Thread(target=vault.ensure_ready)
+    build.start()
+    assert building.wait(5), "the engine build never started"
+    vault.close()
+    release.set()
+    build.join(5)
+
+    assert vault._engine is None, "the engine was published into a closed vault"
+    assert closed == [True], "the engine built across close() was not released"
+    assert bound == [], "the closed vault bound its services into the plugins"
 
 
 # ---------------------------------------------------------------------------
