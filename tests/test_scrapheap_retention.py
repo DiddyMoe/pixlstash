@@ -1835,7 +1835,8 @@ def test_delete_forever_keeps_a_file_a_live_picture_still_names(server, tmp_path
     """Destroying one of two rows for a file leaves the file to the other.
 
     The ledger records it as kept, so a snapshot restore does not drop the
-    surviving picture. A file only the purge names is still removed.
+    surviving picture. The destroyed picture's playable copy, and a file only
+    the purge names, are still removed.
     """
     client = _client(server)
     binned_id, shared_path = _make_reference_picture(
@@ -1848,12 +1849,19 @@ def test_delete_forever_keeps_a_file_a_live_picture_still_names(server, tmp_path
     for pid in (binned_id, other_id):
         delete_resp = client.delete(f"/pictures/{pid}")
         assert delete_resp.status_code == 200, delete_resp.text
+    image_root = server.vault.image_root
+    for pid in (binned_id, live_id):
+        copy_path = ImageUtils.video_copy_path(image_root, pid)
+        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+        open(copy_path, "wb").close()
 
     assert _delete_forever(client, False)["deleted_count"] == 2
     assert _get_picture(server, binned_id) is None
     assert _get_picture(server, live_id) is not None
     assert os.path.isfile(shared_path), "the live picture lost its file"
     assert _ledger_flags_for(server, shared_path) == [False]
+    assert not os.path.exists(ImageUtils.video_copy_path(image_root, binned_id))
+    assert os.path.isfile(ImageUtils.video_copy_path(image_root, live_id))
     assert _get_picture(server, other_id) is None
     assert not os.path.isfile(other_path)
 

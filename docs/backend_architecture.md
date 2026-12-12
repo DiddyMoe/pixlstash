@@ -5527,7 +5527,8 @@ switch and, through `_close_active_vault`, on shutdown (Python's executor exit
 hook would otherwise still run queued jobs). A failed job is reported once as `failed`, then
 forgotten. Where the files go: the Scrapheap keeps a copy; the permanent purge
 (`scrapheap_service.remove_picture_files`) deletes the file where it deletes the
-thumbnail. Every other path that deletes a picture row (start-up missing-file
+thumbnail, or, when another picture still names the original,
+`purge_scrapheap_pictures` deletes it alone. Every other path that deletes a picture row (start-up missing-file
 cleanup, removing a reference folder, its scan, a full restore) drops the row
 by cascade and leaves the file, and the start-up
 `_sweep_video_copies` (`maintenance.py`) removes every `<id>.mp4` no row owns

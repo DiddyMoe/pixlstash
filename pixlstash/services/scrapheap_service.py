@@ -2019,6 +2019,12 @@ def purge_scrapheap_pictures(
                 if candidate.picture_id in purged
             ],
         )
+    # A purged picture whose file another row still names has no removal
+    # target, but its playable copy is its own, so it goes here.
+    target_ids = {int(target[0]) for target in removal_targets}
+    for picture_id in purged_ids:
+        if picture_id not in target_ids:
+            ImageUtils.remove_video_copy(vault.image_root, picture_id)
     # Always the removal+reconcile pair, never the bare removal: the ledger rows
     # were committed above and assert file_removed=True, which stays a PREDICTION
     # until the files are actually gone. ``owned_path_shas`` scopes any later
