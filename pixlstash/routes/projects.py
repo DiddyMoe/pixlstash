@@ -662,18 +662,18 @@ def create_router(server) -> APIRouter:
             )
             session.flush()
 
-            for picture in session.exec(
-                select(Picture).where(Picture.project_id == pid)
+            # The picture's own memberships are gone for this project; fall
+            # back to any project it still belongs to, mirroring the
+            # reconciliation service's repoint rule.
+            next_project_id = (
+                select(func.min(PictureProjectMember.project_id))
+                .where(PictureProjectMember.picture_id == Picture.id)
+                .scalar_subquery()
+            )
+            for picture, project_id in session.exec(
+                select(Picture, next_project_id).where(Picture.project_id == pid)
             ).all():
-                # The picture's own memberships are gone for this project; fall
-                # back to any project it still belongs to, mirroring the
-                # reconciliation service's repoint rule.
-                picture.project_id = session.exec(
-                    select(PictureProjectMember.project_id)
-                    .where(PictureProjectMember.picture_id == picture.id)
-                    .order_by(PictureProjectMember.project_id.asc())
-                    .limit(1)
-                ).first()
+                picture.project_id = project_id
                 session.add(picture)
 
             session.delete(project)  # cascade-deletes ProjectAttachment rows
