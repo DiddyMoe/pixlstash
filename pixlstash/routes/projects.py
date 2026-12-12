@@ -39,6 +39,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
@@ -46,17 +47,17 @@ from pixlstash.services.project_membership_service import (
     character_project_ids,
     picture_set_project_ids,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_project_assignments,
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.export_utils import (
+    _StripGenerationDataSink,
     _WatermarkSink,
     safe_archive_stem,
 )
@@ -360,11 +361,14 @@ def create_router(server) -> APIRouter:
         visible_projects = visible_project_ids(server, request)
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_project_membership_ids"
+            )
             rows = session.exec(
                 select(
                     PictureProjectMember.project_id, PictureProjectMember.picture_id
                 ).where(
-                    PictureProjectMember.picture_id.in_(ids),
+                    PictureProjectMember.picture_id.in_(id_scope),
                 )
             ).all()
             assignments: dict[int, list[int]] = {}
@@ -756,16 +760,7 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="Invalid project_id"
                 ) from exc
 
-        hidden_tags = []
-        if is_truthy_flag(request.query_params.get("apply_tag_filter")):
-            try:
-                user = server.auth.get_user_for_request(request)
-            except HTTPException:
-                user = server.auth.get_user()
-            if user:
-                hidden_tags = (
-                    normalize_hidden_tags(getattr(user, "hidden_tags", None)) or []
-                )
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(t).strip().lower() for t in hidden_tags if t}
         hidden_tag_filter = None
         if hidden_tag_set:
@@ -971,9 +966,13 @@ def create_router(server) -> APIRouter:
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            pictures_sink = (
-                _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
-            )
+            pictures_sink = zf
+            # A share link that removes metadata (#3143) holds its export to
+            # the same. Wrapped first, so a watermarked render is stripped too.
+            if token_scope is not None and token_scope.strip_metadata:
+                pictures_sink = _StripGenerationDataSink(pictures_sink)
+            if watermark_required:
+                pictures_sink = _WatermarkSink(pictures_sink, watermark_bytes)
             # project.json
             zf.writestr(
                 f"{root}/project.json",
