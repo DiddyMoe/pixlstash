@@ -761,6 +761,30 @@ def test_an_archive_with_a_malformed_header_is_refused(
     assert not os.path.exists(destination)
 
 
+def test_an_archive_naming_a_file_twice_is_refused(temp_root, capsys):
+    """The prompt describes the first hub.db in the archive, and unpacking
+    every member would install the last, so a second copy is refused."""
+    source = _install(temp_root, "twice")
+    backup = os.path.join(temp_root, "twice-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+
+    archive = os.path.join(temp_root, "twice.tar")
+    with tarfile.open(backup) as good, tarfile.open(archive, "w") as tar:
+        members = good.getmembers()
+        hub = next(member for member in members if member.name == "hub.db")
+        for member in [*members, hub]:
+            tar.addfile(member, good.extractfile(member))
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "twice-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "appears twice" in capsys.readouterr().err
+    assert not os.path.exists(destination)
+    active = _active_library(source["hub_path"])
+    assert active.path == os.path.realpath(source["library_dir"])
+
+
 def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
     """sqlite3 raises UnicodeDecodeError, not a DatabaseError, when its message
     quotes schema text that is not UTF-8, so such a hub escaped as a traceback."""
