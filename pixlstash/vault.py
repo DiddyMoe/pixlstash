@@ -86,6 +86,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.services import mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -2954,6 +2955,11 @@ class Vault:
                     total = 0
                     missing = 0
                     worker_active_override = False
+            elif worker_type == TaskType.STACK_COHESION:
+                total, missing = self.db.run_immediate_read_task(
+                    self._count_stack_cohesion
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.CHECKPOINT_HASH:
                 # The one worker here whose denominator is the model shelf and
                 # not the picture library. Left in the `planner_managed` default
@@ -3060,6 +3066,16 @@ class Vault:
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
+
+    @staticmethod
+    def _count_stack_cohesion(session: Session) -> tuple[int, int]:
+        """Live stacks, and those the cohesion finder still owes a cached row;
+        its unit is a stack, not a picture."""
+        total = len(mixed_stack_service.live_stack_ids_in_session(session))
+        missing = len(
+            mixed_stack_service.stale_cohesion_stack_ids_in_session(session, total)
+        )
+        return total, missing
 
     @staticmethod
     def _count_pictures_where(
