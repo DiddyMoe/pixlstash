@@ -55,6 +55,7 @@ from pixlstash.utils.image_processing.orientation import (
     rotate_orientation,
     supports_in_place_rotation,
 )
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.caption_utils import (
     read_in_outside_description,
     serialize_tag_objects,
@@ -73,6 +74,7 @@ from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -376,7 +378,7 @@ def _parse_scrapheap_ids(payload: dict | None) -> list[int] | None:
     if not isinstance(maybe_ids, list) or not maybe_ids:
         raise HTTPException(status_code=400, detail="ids must be a non-empty list")
     try:
-        ids = [int(pid) for pid in maybe_ids]
+        ids = [json_id(pid) for pid in maybe_ids]
         if any(abs(pid) > _SQLITE_MAX_INT for pid in ids):
             raise OverflowError
     except (TypeError, ValueError, OverflowError):
@@ -521,9 +523,9 @@ def register_routes(router, server):
         try:
             picture_ids = sorted(
                 {
-                    int(pid)
+                    json_id(pid)
                     for pid in picture_ids_raw
-                    if pid is not None and int(pid) > 0
+                    if pid is not None and json_id(pid) > 0
                 }
             )
         except Exception as exc:
@@ -1017,7 +1019,11 @@ def register_routes(router, server):
             )
         try:
             picture_ids = sorted(
-                {int(pid) for pid in raw_ids if pid is not None and int(pid) > 0}
+                {
+                    json_id(pid)
+                    for pid in raw_ids
+                    if pid is not None and json_id(pid) > 0
+                }
             )
             if any(pid > _SQLITE_MAX_INT for pid in picture_ids):
                 raise OverflowError
@@ -1412,9 +1418,14 @@ def register_routes(router, server):
                         old_tags = session.exec(
                             select(Tag.tag).where(Tag.picture_id == pid)
                         ).all()
-                        session.exec(delete(Tag).where(Tag.picture_id == pid))
-                        session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
-                        session.flush()
+                        with invalidate_on_anomaly_change(
+                            session, [pid], context="replace picture tags"
+                        ):
+                            session.exec(delete(Tag).where(Tag.picture_id == pid))
+                            session.add_all(
+                                [Tag(picture_id=pid, tag=t) for t in new_tags]
+                            )
+                            session.flush()
                         return list(old_tags)
 
                     old_tags, _ = operation_log_service.run_recorded_metadata_task(
@@ -1524,7 +1535,7 @@ def register_routes(router, server):
                         detail="picture_ids must be a non-empty list",
                     )
                 try:
-                    picture_ids = [int(pid) for pid in ids]
+                    picture_ids = [json_id(pid) for pid in ids]
                     if any(abs(pid) > _SQLITE_MAX_INT for pid in picture_ids):
                         raise OverflowError
                 except (TypeError, ValueError, OverflowError):
@@ -1858,7 +1869,7 @@ def register_routes(router, server):
                 ),
             )
         try:
-            pic_ids = [int(pid) for pid in maybe_ids]
+            pic_ids = [json_id(pid) for pid in maybe_ids]
             if any(abs(pid) > _SQLITE_MAX_INT for pid in pic_ids):
                 raise OverflowError
         except (TypeError, ValueError, OverflowError):
@@ -1910,7 +1921,7 @@ def register_routes(router, server):
                 ),
             )
         try:
-            pic_ids = [int(pid) for pid in maybe_ids]
+            pic_ids = [json_id(pid) for pid in maybe_ids]
             if any(abs(pid) > _SQLITE_MAX_INT for pid in pic_ids):
                 raise OverflowError
         except (TypeError, ValueError, OverflowError):

@@ -89,6 +89,7 @@ from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
     _SQLITE_MAX_INT,
     PredicateFilter,
+    json_id,
     numeric_id,
 )
 
@@ -326,6 +327,25 @@ def _in_scope_stack_mates(
 
 def create_router(server) -> APIRouter:
     router = APIRouter()
+
+    def _announce_set_ids(picture_ids, origin_client_id) -> None:
+        """Name the pictures whose sets changed.
+
+        A card's set tabs read ``set_ids``, a listing-only value that the
+        blanket ``updated`` event does not lead the grid to re-read.
+        """
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": list(picture_ids),
+                "source": "ui",
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+                "fields": ["set_ids"],
+            },
+        )
 
     def _ensure_unique_set_name(session, name: str, project_ids, exclude_set_id=None):
         """Raises 409 if a set with the same name (case-insensitive) already
@@ -1914,7 +1934,9 @@ def create_router(server) -> APIRouter:
         ),
         response_model=PictureSetDeleteResponse,
     )
-    def delete_picture_set(id: int):
+    def delete_picture_set(id: int, request: Request):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+
         def delete_set(session, id):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
@@ -1923,16 +1945,21 @@ def create_router(server) -> APIRouter:
             # friction so a misclick can't destroy a frozen eval set).
             enforce_set_not_locked(session, picture_set, "delete a locked set")
             run_keys = _building_run_keys(picture_set.building)
+            member_ids = session.exec(
+                select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
+            ).all()
             lift_children(session, set_id=id)
             session.delete(picture_set)
             session.commit()
-            return run_keys
+            return run_keys, member_ids
 
-        run_keys = server.vault.db.run_task(
+        deleted = server.vault.db.run_task(
             delete_set, id, priority=DBPriority.IMMEDIATE
         )
-        if run_keys is None:
+        if deleted is None:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        run_keys, member_ids = deleted
+        _announce_set_ids(member_ids, origin_client_id)
         server.vault.revoke_share_links("picture_set", [id])
         # A training set still being built takes its sheet runs with it. The
         # sheets they already drew stay in the Scrapheap, where they were filed.
@@ -2058,7 +2085,7 @@ def create_router(server) -> APIRouter:
 
         # Set membership is stack-atomic, so the snapshot expands to the whole
         # stack - otherwise undo would leave the stack siblings in the set.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             add_member,
             id,
@@ -2080,6 +2107,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2136,7 +2165,7 @@ def create_router(server) -> APIRouter:
 
         # Stack-atomic like the add above: the removal takes the whole stack out,
         # so the snapshot has to cover the whole stack too.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             remove_member,
             id,
@@ -2149,6 +2178,8 @@ def create_router(server) -> APIRouter:
             **operation_log_service.request_context(request),
         )
         if success:
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2173,7 +2204,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
             if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
                 raise OverflowError
         except (TypeError, ValueError, OverflowError):
@@ -2226,7 +2257,7 @@ def create_router(server) -> APIRouter:
             session.flush()
             return added
 
-        added, _operation = operation_log_service.run_recorded_metadata_task(
+        added, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_add,
             id,
@@ -2249,6 +2280,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             # Same as the single-picture add: a character's reference set
             # changing changes that character.
             if _find_reference_character_id_for_set(id) is not None:
@@ -2281,7 +2314,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
             if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
                 raise OverflowError
         except (TypeError, ValueError, OverflowError):
@@ -2362,7 +2395,7 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
 
-        result, _operation = operation_log_service.run_recorded_metadata_task(
+        result, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_replace,
             id,
@@ -2385,6 +2418,8 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
+        if operation is not None:
+            _announce_set_ids(operation["target_ids"], origin_client_id)
         return {"status": "success", **result}
 
     return router
