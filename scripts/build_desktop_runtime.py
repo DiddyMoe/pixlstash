@@ -36,8 +36,8 @@ from pathlib import Path
 
 # A pinned python-build-standalone release. Bump deliberately; the tag and the
 # CPython version must both exist as a published asset.
-PBS_RELEASE = "20250106"
-PYTHON_VERSION = "3.12.8"
+PBS_RELEASE = "20261211"
+PYTHON_VERSION = "3.12.16"
 
 # (os, arch) -> python-build-standalone target triple for the install_only build.
 PBS_TRIPLES = {
