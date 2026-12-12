@@ -1347,6 +1347,13 @@ def register_routes(router, server):
         logger.debug(f"Updating picture id={id}")
         if json_body and isinstance(json_body, dict):
             params.update(json_body)
+        # Checked before anything is written: the loop below commits a tags
+        # value in its own task as it reaches it, ahead of the description.
+        description = params.get("description")
+        if description is not None and not isinstance(description, str):
+            raise HTTPException(
+                status_code=400, detail="description must be a string or null"
+            )
 
         if "description" in params and read_in_outside_description(server, picture_id):
             server.vault.notify(
