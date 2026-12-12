@@ -150,14 +150,14 @@ def list_tag_groups(db) -> dict[str, Any]:
 
 
 def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None):
-    """A subquery of (tag, pictures) for library tags, optionally narrowed.
+    """A subquery of (tag, pictures): the one count ``GET /tags`` and the board read.
 
-    The one count of pictures per tag: ``GET /tags`` and the Tags board both
-    read it. *within* limits it to the tags of a select; *unfiled_only* to tags
-    no member row names; *pictures* to the pictures a select of ids names.
-    Pending-retag sentinels and pictures in the Scrapheap never count, and a tag
-    only binned pictures carry is left out. Without *pictures* it reads the
-    counts ``tag_count`` keeps; with it, the tag rows of those pictures.
+    *within* limits it to the tags of a select; *unfiled_only* to tags no
+    member row names; *pictures* to the pictures a select of ids names.
+    Pending-retag sentinels and pictures in the Scrapheap never count, and a
+    tag only binned pictures carry is left out.
+    Without *pictures* it reads the counts ``tag_count`` keeps; with it, the tag
+    rows of those pictures.
     """
     if pictures is None:
         stored = select(
@@ -168,32 +168,21 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
         if unfiled_only:
             stored = stored.where(~TagCount.tag.in_(select(TagGroupMember.tag)))
         return stored.subquery()
+    # A list of ids, not a join: joined, SQLite starts from the pictures even
+    # when *within* names a few tags, and probes every picture for each of them.
+    # *pictures* narrows the list itself, so a small scope drives the read.
+    counted = select(Picture.id).where(Picture.deleted.is_(False))
+    if pictures is not None:
+        counted = counted.where(Picture.id.in_(pictures))
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
+        Tag.picture_id.in_(counted),
         ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
-        Tag.picture_id.in_(pictures),
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    # The rows on pictures in the Scrapheap are subtracted from the tag index's
-    # counts, so only the binned pictures among *pictures* are looked up. They
-    # are not narrowed by *within*: a tag outside it has no positive count and
-    # the sum drops it, while narrowed, SQLite probes each binned picture for
-    # every tag *within* names.
-    binned = (
-        select(Tag.tag, -func.count())
-        .join(Picture, Picture.id == Tag.picture_id)
-        .where(Picture.deleted.is_(True), Tag.picture_id.in_(pictures))
-    )
-    counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
-    total = func.sum(counted.c.pictures)
-    return (
-        select(counted.c.tag, total.label("pictures"))
-        .group_by(counted.c.tag)
-        .having(total > 0)
-        .subquery()
-    )
+    return stmt.group_by(Tag.tag).subquery()
 
 
 def list_tags_in_session(
