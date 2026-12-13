@@ -18,6 +18,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
+    REQUEST_BODY_MAX_BYTES,
     SEARCH_UPLOAD_MAX_BYTES,
     SEARCH_UPLOAD_MAX_FILES,
     SearchUploadLengthMiddleware,
@@ -1694,20 +1695,20 @@ def _status(sent):
 @pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
 def test_search_upload_refuses_missing_or_oversize_content_length(path):
     """N3. A search upload must declare a length, and the declared length must fit
-    the count and per-file caps, before the multipart body is parsed. Refused
-    requests never reach the app."""
+    the server-wide request body limit, before the multipart body is parsed.
+    Refused requests never reach the app; a length of exactly the limit does."""
     full = f"/api/v1{path}"
     reached, sent = _run_upload_middleware(full, [])
     assert not reached and _status(sent) == 411
-    limit = SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
+    limit = REQUEST_BODY_MAX_BYTES
     reached, sent = _run_upload_middleware(
-        full, [(b"content-length", str(limit + 10_000_000).encode())]
+        full, [(b"content-length", str(limit + 1).encode())]
     )
     assert not reached and _status(sent) == 413
     reached, sent = _run_upload_middleware(full, [(b"content-length", b"abc")])
     assert not reached and _status(sent) == 400
     reached, sent = _run_upload_middleware(
-        full, [(b"content-length", str(limit // 2).encode())]
+        full, [(b"content-length", str(limit).encode())]
     )
     assert reached and not sent
 

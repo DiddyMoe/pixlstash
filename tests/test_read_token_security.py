@@ -6320,6 +6320,17 @@ class TestRequestBodyLimit(_SharedPictureLibrary):
         assert r.status_code == 200, r.text
         assert r.json()["total"] == len(library_env.picture_ids)
 
+        path = f"{API}/pictures/face-search"
+        assert_real_route(library_env.server.api, "POST", path, template=path)
+        params = {"source_character_id": 0}
+        big = _multipart_file(_TEST_BODY_LIMIT * 4)["file"]
+        r = client.post(path, params=params, files={"files": big})
+        assert r.status_code == 413, r.text
+
+        small = _multipart_file(_TEST_BODY_LIMIT // 2)["file"]
+        r = client.post(path, params=params, files={"files": small})
+        assert r.status_code == 422, r.text
+
     def test_routes_with_their_own_caps_read_past_the_limit(self, library_env):
         """FastAPI parses a form or file body in full before it validates the
         fields or runs the handler, so each answer here comes after the whole
@@ -6342,15 +6353,6 @@ class TestRequestBodyLimit(_SharedPictureLibrary):
         )
         r = owner.post(path, files=big)
         assert r.status_code == 404, r.text
-
-        path = f"{API}/pictures/face-search"
-        assert_real_route(api, "POST", path, template=path)
-        r = bearer_client(library_env.server, library_env.read_token).post(
-            path,
-            params={"source_character_id": 0},
-            files={"files": big["file"]},
-        )
-        assert r.status_code == 422, r.text
 
     def test_a_route_beside_the_exempt_ones_is_still_limited(self, library_env):
         path = f"{API}/pictures/import/staging"
