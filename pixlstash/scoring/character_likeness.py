@@ -720,8 +720,11 @@ def find_pictures_by_character_likeness_sql(
     if use_cache:
         # Keyed on every ranking input; the reference blob stands in for the
         # reference faces, so a changed reference set is a different key.
+        # Their pack and the active pack decide which faces run_query scores.
         key = (
             refs_blob,
+            reference_faces[0].model_pack,
+            active_pack,
             character_id,
             bool(descending),
             bool(deleted_only),

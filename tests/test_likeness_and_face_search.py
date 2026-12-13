@@ -2181,6 +2181,56 @@ def test_person_search_finds_a_person_whose_faces_record_no_pack(
     assert found.get(person) == 1.0
 
 
+def test_grid_ranking_cache_keeps_reference_packs_apart(pack_env, legacy_person):
+    """Two people whose reference faces have equal embeddings, one recording
+    no pack and one the active pack, rank the grid differently: the ``legacy``
+    face scores against the first and 0.0 against the second. The ranking
+    cached for one does not answer for the other."""
+    client, server, _ids, _person = pack_env
+    ids, legacy = legacy_person
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "Active e5"})
+    assert resp.status_code == 200, resp.text
+    active = resp.json()["character"]["id"]
+
+    def _name_active_face(session, character_id):
+        face = session.exec(
+            select(Face).where(
+                Face.picture_id == ids["active"], Face.features.is_not(None)
+            )
+        ).one()
+        face.character_id = character_id
+        session.commit()
+
+    def legacy_score(person):
+        r = client.get(
+            f"{API_PREFIX}/pictures/stream",
+            params={
+                "reference_character_id": person,
+                "sort": "CHARACTER_LIKENESS",
+                "descending": "true",
+                "fields": "grid",
+                "batch_limit": 1000,
+            },
+        )
+        assert r.status_code == 200, r.text
+        grid = {row["id"]: row["character_likeness"] for row in r.json()["pictures"]}
+        return round(grid[ids["legacy"]], 1)
+
+    cache = server.vault.likeness_rankings
+    server.vault.db.run_task(_name_active_face, active)
+    try:
+        cache.clear()
+        first, warm = legacy_score(legacy), legacy_score(active)
+        cache.clear()
+        cold = legacy_score(active)
+        assert (first, warm, cold) == (1.0, 0.0, 0.0)
+    finally:
+        # legacy_person is shared by the module: its ``active`` face is
+        # unnamed. The write sends no event, so the cache is cleared by hand.
+        server.vault.db.run_task(_name_active_face, None)
+        cache.clear()
+
+
 def test_source_face_likeness_assigns_within_one_pack(tmp_path):
     """A generated picture's face takes a person only from a source face of its
     own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's
