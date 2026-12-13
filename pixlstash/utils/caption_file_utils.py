@@ -447,17 +447,67 @@ def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str 
     leads outside *folder*, the folder being read, or into a restricted system
     directory *folder* is not in. *resolved*: *folder* is already resolved.
     """
+    raw = _read_caption_bytes(path, folder, resolved)
+    return None if raw is None else _decode_caption(raw, path)
+
+
+def _read_caption_bytes(path: str, folder: str, resolved: bool) -> bytes | None:
+    """The bytes of caption file *path*, read within the bounds
+    `read_caption_text` describes, or ``None``."""
     if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
         # Checked on the handle as well, so a link swapped in since the check
         # above is not read through.
         with open_within(path, _bound(folder, resolved)) as handle:
-            raw = handle.read()
+            return handle.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
-    return _decode_caption(raw, path)
+
+
+def reread_misread_caption(
+    path: str, folder: str, sidecar_type: str, library_text: str
+) -> str | None:
+    """The text of caption file *path*, when *library_text* is an earlier
+    misreading of it; else ``None``.
+
+    Captions were once read as UTF-8 with each byte that did not decode
+    turned into U+FFFD. *library_text* is the library's caption of
+    *sidecar_type* as the scan exports it. The text is returned only when
+    the file is not UTF-8, that reading of its bytes decoded no non-ASCII
+    character, and it gives *library_text* (tags compared as
+    `parse_caption_tags` lists, descriptions stripped), so the library holds
+    nothing an edit in PixlStash added. Read within the bounds
+    `read_caption_text` describes.
+    """
+    raw = _read_caption_bytes(path, folder, False)
+    if raw is None:
+        return None
+    text = _decode_caption(raw, path)
+    misread = raw.decode("utf-8-sig", errors="replace")
+    misread = misread.replace("\r\n", "\n").replace("\r", "\n")
+    if misread == text:
+        return None
+    if any(c >= "\x80" and c != "\ufffd" for c in misread):
+        # Some bytes were valid UTF-8 and read right; as Windows-1252 each
+        # such character would become two.
+        return None
+    if sidecar_type == SIDECAR_TYPE_TAGS:
+        same = sorted(parse_caption_tags(misread)) == sorted(
+            parse_caption_tags(library_text)
+        )
+    else:
+        same = misread.strip() == library_text.strip()
+    if not same:
+        return None
+    logger.info(
+        "Reading caption file %s again: the library holds it with %d U+FFFD "
+        "where an earlier read could not decode a character.",
+        path,
+        misread.count("\ufffd"),
+    )
+    return text
 
 
 def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:

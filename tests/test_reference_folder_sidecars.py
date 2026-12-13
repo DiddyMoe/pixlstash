@@ -46,6 +46,7 @@ from pixlstash.utils.caption_file_utils import (
     detect_folder_suffixes,
     is_safe_sidecar_suffix,
     read_caption_text,
+    reread_misread_caption,
     resolve_typed_sidecar,
     sidecar_path,
     sniff_caption,
@@ -404,6 +405,43 @@ def test_a_caption_linked_out_of_its_folder_is_not_read(tmp_path):
         "cat, whiskers",
     )
     assert read_caption_text(str(folder / "dog_tags.txt"), refs) == "dog"
+
+
+def test_a_misread_caption_linked_out_of_its_folder_is_not_read_again(tmp_path):
+    """A caption file the library holds misread is read again only within
+    the folder: not through a link out of it, but through a link inside it."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    for target in (tmp_path / "secret.txt", folder / "cat.txt"):
+        target.write_bytes("café".encode("cp1252"))
+    os.symlink(tmp_path / "secret.txt", folder / "out_tags.txt")
+    os.symlink(folder / "cat.txt", folder / "in_tags.txt")
+
+    def reread(name):
+        return reread_misread_caption(
+            str(folder / name), str(folder), SIDECAR_TYPE_TAGS, "caf\ufffd"
+        )
+
+    assert reread("out_tags.txt") is None
+    assert reread("in_tags.txt") == "café"
+
+
+def test_a_misread_caption_that_also_holds_utf8_is_not_read_again(tmp_path):
+    """A caption file holding both UTF-8 and Windows-1252 bytes kept its UTF-8
+    characters right in the library; read again as Windows-1252, each would
+    become two characters, so the library's text is left."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    raw = "café, ".encode("utf-8") + "crème".encode("cp1252")
+    (folder / "cake_tags.txt").write_bytes(raw)
+    library_text = raw.decode("utf-8", errors="replace")
+
+    assert (
+        reread_misread_caption(
+            str(folder / "cake_tags.txt"), str(folder), SIDECAR_TYPE_TAGS, library_text
+        )
+        is None
+    )
 
 
 def test_a_caption_linked_out_of_its_folder_is_logged_once(tmp_path, caplog):
@@ -959,6 +997,95 @@ def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
 
     with open(tags_path, "rb") as fh:
         assert fh.read() == "café, crème brûlée, dog, cat".encode("utf-8")
+
+
+def _misread(text):
+    """*text* saved as Windows-1252 and read as captions once were: as UTF-8,
+    with U+FFFD for each byte that did not decode."""
+    return text.encode("cp1252").decode("utf-8", errors="replace")
+
+
+def _misread_captions(server, tmp_path, tags, description):
+    """A picture of a tag-syncing folder whose Windows-1252 caption files are
+    recorded as read, while the library holds *tags* and *description*."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cake.png")
+    stem = os.path.splitext(img)[0]
+    paths = {"tags": stem + "_tags.txt", "description": stem + "_description.txt"}
+    with open(paths["tags"], "wb") as fh:
+        fh.write("café, crème brûlée".encode("cp1252"))
+    with open(paths["description"], "wb") as fh:
+        fh.write("A café crème.".encode("cp1252"))
+    pic_id = _index_picture(server, folder_id, img, tags=tags, description=description)
+    _set_picture_sidecars(
+        server, pic_id, tags_file=paths["tags"], description_file=paths["description"]
+    )
+    return folder_id, folder_dir, pic_id, paths
+
+
+def test_a_scan_reads_again_captions_the_library_holds_misread(server, tmp_path):
+    """Captions read in as U+FFFD where their files hold accents are read
+    again from the unchanged files at the next scan; the files stay as they
+    are."""
+    folder_id, folder_dir, pic_id, paths = _misread_captions(
+        server,
+        tmp_path,
+        [_misread("café"), _misread("crème brûlée")],
+        _misread("A café crème."),
+    )
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture_tags(server, pic_id) == ["café", "crème brûlée"]
+    assert _picture(server, pic_id).description == "A café crème."
+    with open(paths["tags"], "rb") as fh:
+        assert fh.read() == "café, crème brûlée".encode("cp1252")
+
+
+def test_a_scan_keeps_misread_captions_edited_in_pixlstash_since(server, tmp_path):
+    """Captions that still hold U+FFFD but were edited in PixlStash since are
+    not what their files read as, and the scan leaves the edits."""
+    tags = [_misread("café"), _misread("crème brûlée"), "dog"]
+    description = _misread("A café crème.") + " On a table."
+    folder_id, folder_dir, pic_id, _paths = _misread_captions(
+        server, tmp_path, tags, description
+    )
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture_tags(server, pic_id) == sorted(tags)
+    assert _picture(server, pic_id).description == description
+
+
+def test_a_description_edit_made_while_a_scan_reads_a_misread_caption_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A description edit commits between the scan's read of a misread
+    caption and its apply. The apply leaves the edit."""
+    folder_id, folder_dir, pic_id, _paths = _misread_captions(
+        server, tmp_path, [], _misread("A café crème.")
+    )
+    edited = _misread("A café crème.") + " On a table."
+
+    def edit(session: Session):
+        pic = session.get(Picture, pic_id)
+        pic.description = edited
+        session.add(pic)
+        session.commit()
+
+    def read_then_edit(*args):
+        text = caption_file_utils.reread_misread_caption(*args)
+        server.vault.db.run_task(edit)
+        return text
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.reread_misread_caption",
+        read_then_edit,
+    )
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == edited
 
 
 def _changed_outside(server, folder_id, folder_dir, tags, description):

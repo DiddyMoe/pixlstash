@@ -43,6 +43,7 @@ from pixlstash.utils.caption_file_utils import (
     parse_caption_tags,
     read_caption_text,
     recorded_sidecar,
+    reread_misread_caption,
     resolve_typed_sidecar,
     suffixes_collide,
     write_sidecar,
@@ -102,8 +103,8 @@ def _is_supported_file(file_path: str) -> bool:
 
 
 def _changed_since_read(session: Session, update: dict) -> bool:
-    """Whether the picture's recorded sidecars or compared tags differ from
-    what the scan read for *update*."""
+    """Whether the picture's recorded sidecars or compared tags or
+    description differ from what the scan read for *update*."""
     pic = session.get(Picture, update["pic_id"])
     if pic is None:
         return False
@@ -114,6 +115,10 @@ def _changed_since_read(session: Session, update: dict) -> bool:
         pic.description_file_mtime,
     )
     if recorded != update["read"]:
+        return True
+    if "read_description" in update and (
+        description_caption_content(pic.description) != update["read_description"]
+    ):
         return True
     if "read_tags" not in update:
         return False
@@ -1238,7 +1243,10 @@ class ReferenceFolderScanTask(BaseTask):
         """Reconcile one sidecar type for one picture, mutating *update* in place.
 
         Read direction: when the file exists and its (path, mtime) differs from
-        what was last recorded, queue an import of its content.  Write direction:
+        what was last recorded, queue an import of its content; when it is
+        unchanged but *export_content* holds U+FFFD, queue its content only if
+        that text is an earlier misreading of the file
+        (`reread_misread_caption`).  Write direction:
         when *sync* is on, the file is missing, and *export_content* is non-empty,
         create the file on disk now and record its new path/mtime.  A vanished
         file only clears the stored reference (the database data is kept).
@@ -1262,8 +1270,15 @@ class ReferenceFolderScanTask(BaseTask):
         ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
-            if current_path != stored_path or current_mtime != stored_mtime:
-                raw = read_caption_text(current_path, self._resolved_path)
+            changed = current_path != stored_path or current_mtime != stored_mtime
+            if changed or "\ufffd" in export_content:
+                raw = (
+                    read_caption_text(current_path, self._resolved_path)
+                    if changed
+                    else reread_misread_caption(
+                        current_path, self._resolved_path, sidecar_type, export_content
+                    )
+                )
                 if raw is None:
                     return
                 content = raw.strip()
@@ -1275,6 +1290,8 @@ class ReferenceFolderScanTask(BaseTask):
                     update["new_tags"] = parse_caption_tags(raw)
                 else:
                     update["new_description"] = content or None
+                    if not changed:
+                        update["read_description"] = export_content
             return
 
         # No sidecar on disk. Drop a stale stored reference (keep the DB data).
