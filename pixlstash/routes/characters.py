@@ -85,6 +85,7 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_FORMAT,
     THUMBNAIL_QUALITY,
     THUMBNAIL_WEBP_METHOD,
+    ImageUtils,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -1516,11 +1517,11 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 12: a photo stored on its side is cut as shown. (11 made the
-            # automatic crop the best-ranked picture's face; 10 tightened it to
-            # the detector's face box; 9 made it WebP; 8 added
-            # ``pinned_picture_id``.)
-            thumbnail_cache_version = 12
+            # 13: keeps the picture's colour profile. (12 cut a photo stored
+            # on its side as shown; 11 made the automatic crop the best-ranked
+            # picture's face; 10 tightened it to the detector's face box; 9
+            # made it WebP; 8 added ``pinned_picture_id``.)
+            thumbnail_cache_version = 13
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1759,6 +1760,7 @@ def create_router(server) -> APIRouter:
                 "format": THUMBNAIL_FORMAT,
                 "quality": THUMBNAIL_QUALITY,
                 "method": THUMBNAIL_WEBP_METHOD,
+                "icc_profile": ImageUtils.rgb_icc_profile(crop),
             }
             try:
                 crop.save(cache_path, **save_kwargs)
