@@ -13267,8 +13267,8 @@ returns every value with its source (`model`, `subject`, `effort`, `pictures`,
 `captions`, `gpu`, `pinned`) for the dialog's "Comes from" column. Steps are
 `steps_per_picture × pictures`, clamped. Pins win over every derived value;
 alpha follows a pinned rank unless pinned itself. A Prodigy run has no
-learning rate in its values (a pinned one is dropped unchecked), since Prodigy
-sets its own. The profile is the first one
+learning rate in its values (a pinned one is dropped unchecked, or refused if
+the recipe locks it), since Prodigy sets its own. The profile is the first one
 in the fit choice whose `max_bucket`, `max_rank` and `max_batch` cover the run
 and whose VRAM and RAM needs fit. A pinned memory setting (say 8-bit off)
 widens the search to every profile and keeps only those with that setting, so

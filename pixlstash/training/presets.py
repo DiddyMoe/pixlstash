@@ -534,7 +534,8 @@ def validate_pins(preset: dict, pins: dict | None) -> dict:
 
     A learning rate beside the Prodigy optimizer (pinned, or the recipe's) is
     dropped unchecked: the run renders with
-    :data:`~pixlstash.training.config_render.PRODIGY_LR`.
+    :data:`~pixlstash.training.config_render.PRODIGY_LR`. One the recipe locks
+    is refused like any locked key.
 
     Raises:
         TunableOverrideError: A locked key (named as the preset's), a key that
@@ -545,7 +546,7 @@ def validate_pins(preset: dict, pins: dict | None) -> dict:
     if not isinstance(pins, dict):
         raise TunableOverrideError("pins must be an object of setting: value.")
     optimizer = pins.get("train.optimizer", preset["defaults"].get("train.optimizer"))
-    if optimizer == "prodigy":
+    if optimizer == "prodigy" and "train.lr" not in preset["locked"]:
         pins = {key: value for key, value in pins.items() if key != "train.lr"}
     for key, value in pins.items():
         if key in preset["locked"]:

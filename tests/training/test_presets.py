@@ -527,6 +527,14 @@ def test_a_prodigy_run_drops_the_learning_rate_it_sets_itself():
         presets.validate_pins(_ZIT, {"train.optimizer": "adamw", "train.lr": 0.5})
 
 
+def test_a_pin_of_a_learning_rate_the_recipe_locks_is_refused_beside_prodigy():
+    recipe = copy.deepcopy(_ZIT)
+    recipe["defaults"]["train.optimizer"] = "prodigy"
+    recipe["locked"]["train.lr"] = 2e-4
+    with pytest.raises(TunableOverrideError, match="'train.lr' is fixed"):
+        presets.validate_pins(recipe, {"train.lr": 0.5})
+
+
 def test_to_patch_nests_flat_keys_under_process_zero():
     patch = presets.to_patch(
         {
