@@ -1918,3 +1918,47 @@ def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_
     )
     assert orientations == {ok_id: 6, new_id: None, known_id: 6}
     assert read == [str(ok)]
+
+
+def test_the_lora_list_is_read_from_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture's LoRA list is read only from a file the library holds.
+    Positive control: a reference picture's LoRAs are listed."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.routes.pictures._misc import _embedded_loras
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps(
+            {
+                "1": {
+                    "class_type": "CheckpointLoaderSimple",
+                    "inputs": {"ckpt_name": "model.safetensors"},
+                },
+                "2": {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "lora_name": "style.safetensors",
+                        "strength_model": 1.0,
+                        "strength_clip": 1.0,
+                        "model": ["1", 0],
+                        "clip": ["1", 1],
+                    },
+                },
+            }
+        ),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8)).save(path, pnginfo=graph)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    assert _embedded_loras(server, ok_id) == [{"node_id": "2", "name": "style"}]
+    assert _embedded_loras(server, outside_id) is None

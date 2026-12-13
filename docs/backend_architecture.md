@@ -2711,9 +2711,10 @@ never on the read path:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
   runs on, the location views' reads, the import's duplicate check (a
-  candidate it refuses is not a match), the seed a retained ghost keeps and
-  the caption workflow's reads (a refused picture gets no caption). The
-  original-file route keeps its own 503 for an unreadable list.
+  candidate it refuses is not a match), the seed a retained ghost keeps, the
+  caption workflow's reads (a refused picture gets no caption) and the LoRA
+  list of a picture's workflow. The original-file route keeps its own 503 for
+  an unreadable list.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
