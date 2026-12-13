@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 import numpy as np
 from sqlalchemy import asc, desc, exists, func, text
 from sqlalchemy.orm import aliased
-from sqlmodel import Session, select
+from sqlmodel import Session, case, select
 
 from pixlstash.db_models import (
     DEFAULT_SMART_SCORE_PENALIZED_TAGS,
@@ -25,6 +25,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.services.face_clusters import reference_cluster_faces
+from pixlstash.services.face_clusters import comparable_faces, model_pack_of
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
@@ -353,10 +354,13 @@ def find_pictures_by_character_likeness(
 
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_immediate_read_task(
-        select_reference_faces_for_character,
-        reference_character_id,
-        10,
+    reference_faces = comparable_faces(
+        server.vault.db.run_immediate_read_task(
+            select_reference_faces_for_character,
+            reference_character_id,
+            10,
+        ),
+        model_pack_of(server.vault),
     )
     timing_after_refs = time.perf_counter()
 
@@ -391,7 +395,11 @@ def find_pictures_by_character_likeness(
 
     character_likeness_map = compute_character_likeness_for_faces(
         reference_faces,
-        candidate_faces,
+        [
+            face
+            for face in candidate_faces
+            if face.model_pack == reference_faces[0].model_pack
+        ],
     )
     if not character_likeness_map:
         logger.warning(
@@ -617,10 +625,13 @@ def find_pictures_by_character_likeness_sql(
     reference_character_id = int(reference_character_id)
     timing_start = time.perf_counter()
 
-    reference_faces = server.vault.db.run_immediate_read_task(
-        select_reference_faces_for_character,
-        reference_character_id,
-        10,
+    reference_faces = comparable_faces(
+        server.vault.db.run_immediate_read_task(
+            select_reference_faces_for_character,
+            reference_character_id,
+            10,
+        ),
+        model_pack_of(server.vault),
     )
     if not reference_faces:
         logger.warning(
@@ -638,9 +649,13 @@ def find_pictures_by_character_likeness_sql(
 
     timing_after_refs = time.perf_counter()
 
+    # A face of another pack scores as a face without features does:
+    # embeddings of two packs are not comparable.
+    features = case((Face.model_pack == reference_faces[0].model_pack, Face.features))
+
     def run_query(session: Session):
         max_likeness = func.max(
-            func.character_face_likeness(Face.features, refs_blob)
+            func.character_face_likeness(features, refs_blob)
         ).label("likeness_score")
         order_expr = (
             desc(text("likeness_score")) if descending else asc(text("likeness_score"))

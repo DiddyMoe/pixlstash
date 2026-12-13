@@ -345,15 +345,19 @@ def register_routes(router, server):
             return session.exec(select(Face).where(Face.id.in_(ids))).all()
 
         candidate_faces = server.vault.db.run_task(fetch_faces, face_ids)
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            model_pack_of(server.vault),
         )
+        pack = reference_faces[0].model_pack if reference_faces else None
         likeness_map = compute_character_likeness_for_faces(
             reference_faces,
-            candidate_faces,
+            [face for face in candidate_faces if face.model_pack == pack],
         )
         if not likeness_map:
             # No reference faces for the reference character: a real 0.0. The
@@ -453,6 +457,25 @@ def register_routes(router, server):
         else:
             scoped_ids = unique_ids
 
+        # Determine whether the reference character has any usable reference
+        # faces at all. When it does not, the single-id endpoint reports an
+        # eligible picture's faces as ready with a real 0.0 score, and reports
+        # `eligible: false` only once a score "would have" been computed (its
+        # likeness_map is empty). We mirror that below.
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            model_pack_of(server.vault),
+        )
+        has_reference = bool(reference_faces) and (
+            pack_reference_blobs(reference_faces) is not None
+        )
+        pack = reference_faces[0].model_pack if reference_faces else None
+
         def deny_result(picture_id: int) -> dict:
             # Deny-by-default: indistinguishable from an out-of-scope/ineligible
             # picture, so the response never leaks whether the id exists.
@@ -535,7 +558,7 @@ def register_routes(router, server):
                 row
                 for row in session.exec(
                     _match_query()
-                    .where(Face.features.is_not(None))
+                    .where(Face.features.is_not(None), Face.model_pack == pack)
                     .group_by(Face.picture_id)
                 ).all()
                 if row is not None
@@ -557,21 +580,6 @@ def register_routes(router, server):
             matched_ids,
             scorable_match_ids,
         ) = server.vault.db.run_task(gather_signals, scoped_ids)
-
-        # Determine whether the reference character has any usable reference
-        # faces at all. When it does not, the single-id endpoint reports an
-        # eligible picture's faces as ready with a real 0.0 score, and reports
-        # `eligible: false` only once a score "would have" been computed (its
-        # likeness_map is empty). We mirror that below.
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
-        )
-        has_reference = bool(reference_faces) and (
-            pack_reference_blobs(reference_faces) is not None
-        )
 
         # Single SQL scoring pass over the live candidate ids that have a
         # matching face with usable features. Reuses the registered

@@ -1842,3 +1842,55 @@ def test_photo_likeness_compares_only_faces_of_the_active_pack(pack_env, monkeyp
         return round(found.get(person, 0.0), 1), round(frame["character_likeness"], 1)
 
     assert (likeness(_E1), likeness(_E2)) == ((1.0, 1.0), (0.0, 0.0))
+
+
+def test_stored_likeness_scores_no_face_across_packs(pack_env):
+    """Stored faces compare within one pack: the person's references are their
+    active-pack faces, and a candidate face of another pack scores as a face
+    with no embedding does. The grid sort, the set sort, the single route and
+    the batch agree, the batch id for id with the single route."""
+    client, _server, ids, person = pack_env
+    keys = ("same", "cross", "via_stale")
+    reference = {"reference_character_id": person}
+    r = client.get(
+        f"{API_PREFIX}/pictures/stream",
+        params={
+            **reference,
+            "sort": "CHARACTER_LIKENESS",
+            "descending": "true",
+            "fields": "grid",
+            "batch_limit": 1000,
+        },
+    )
+    assert r.status_code == 200, r.text
+    grid = {row["id"]: row["character_likeness"] for row in r.json()["pictures"]}
+    set_id = _create_set(client, "Two packs", [ids[key] for key in keys])
+    r = client.get(
+        f"{API_PREFIX}/picture_sets/{set_id}",
+        params={**reference, "sort": "CHARACTER_LIKENESS"},
+    )
+    assert r.status_code == 200, r.text
+    in_set = {row["id"]: row["character_likeness"] for row in r.json()["pictures"]}
+    r = client.post(
+        f"{API_PREFIX}/pictures/character_likeness/batch",
+        json={**reference, "picture_ids": [ids[key] for key in keys]},
+    )
+    assert r.status_code == 200, r.text
+    batch = {row["picture_id"]: row for row in r.json()["results"]}
+
+    def answers(key):
+        r = client.get(
+            f"{API_PREFIX}/pictures/{ids[key]}/character_likeness", params=reference
+        )
+        assert r.status_code == 200, r.text
+        single, many = r.json(), batch[ids[key]]
+        return [round(grid[ids[key]], 1), round(in_set[ids[key]], 1)] + [
+            (round(row["character_likeness"], 1), row["eligible"])
+            for row in (single, many)
+        ]
+
+    assert {key: answers(key) for key in keys} == {
+        "same": [1.0, 1.0, (1.0, True), (1.0, True)],
+        "cross": [0.0, 0.0, (0.0, False), (0.0, False)],
+        "via_stale": [0.0, 0.0, (0.0, True), (0.0, True)],
+    }
