@@ -1145,6 +1145,40 @@ def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, pat
     assert on_disk == {written[0]: (True, True), written[1]: (False, False)}
 
 
+def test_a_comfy_output_that_cannot_be_stored_leaves_the_others_in(
+    owner_server, monkeypatch
+):
+    """An output that cannot be stored is left out of the run's import; the
+    outputs around it still become pictures, so no file the import wrote is
+    left in the library without a row."""
+    srv, _client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    written: list[str] = []
+
+    def record(*args, **kwargs):
+        picture = real(*args, **kwargs)
+        written.append(picture.file_path)
+        return picture
+
+    monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(record))
+
+    new_ids, duplicate_ids = _import_comfyui_outputs(
+        srv,
+        [
+            (_png_bytes((7, 8, 9)), ".png"),
+            (b"not a picture", ".png"),
+            (_png_bytes((10, 11, 12)), ".png"),
+        ],
+    )
+
+    assert duplicate_ids == []
+    assert len(written) == 2
+    saved = srv.vault.db.run_immediate_read_task(
+        lambda session: [session.get(Picture, pid).file_path for pid in new_ids]
+    )
+    assert sorted(saved) == sorted(written)
+
+
 # ---------------------------------------------------------------------------
 # What an import leaves behind for the background workers
 # ---------------------------------------------------------------------------
