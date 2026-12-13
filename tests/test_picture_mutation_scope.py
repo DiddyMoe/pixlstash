@@ -753,6 +753,8 @@ _IDS_PAST_64_BITS = ("1e999", str(2**63))
             "/pictures/project",
             '{"picture_ids": [$picture], "project_id": $id}',
         ),
+        ("POST", "/pictures/apply-scores", '{"scores": {"$id": 3}}'),
+        ("POST", "/pictures/favourite", '{"picture_ids": [$id], "favourite": true}'),
     ],
 )
 def test_a_json_id_past_64_bits_is_refused(env, method, path, body):

@@ -748,7 +748,7 @@ def register_routes(router, server):
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
                 ) from exc
-            if picture_id <= 0:
+            if not 0 < picture_id <= _SQLITE_MAX_INT:
                 raise HTTPException(
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
@@ -914,7 +914,7 @@ def register_routes(router, server):
         if not isinstance(favourite, bool):
             raise HTTPException(status_code=400, detail="favourite must be a boolean")
         # Strict: int() would read `true` and `1.9` as picture 1.
-        if not all(type(pid) is int for pid in raw_ids):
+        if not all(type(pid) is int and abs(pid) <= _SQLITE_MAX_INT for pid in raw_ids):
             raise HTTPException(
                 status_code=400, detail="picture_ids must be integer picture ids"
             )
