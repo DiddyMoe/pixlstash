@@ -2056,6 +2056,106 @@ def test_set_sort_keeps_pictures_whose_faces_are_of_another_pack(pack_env):
     assert listed == {ids["cross"]: 0.0}
 
 
+_E5 = [0, 0, 0, 0, 1, 0, 0, 0]
+
+
+@pytest.fixture(scope="module")
+def legacy_person(pack_env):
+    """A person whose one face (e5) records no pack, and two e5 faces nobody
+    named: ``legacy``, which records no pack either, and ``active``, of the
+    active pack."""
+    client, server, _ids, _person = pack_env
+    seeds = {
+        "ref": (True, None),
+        "legacy": (False, None),
+        "active": (False, model_pack_of(server.vault)),
+    }
+    import_status = upload_pictures_and_wait(
+        client,
+        [
+            ("file", (f"legacy-{key}.png", random_png(40 + i), "image/png"))
+            for i, key in enumerate(seeds)
+        ],
+    )
+    assert import_status["status"] == "completed"
+    ids = dict(zip(seeds, [r["picture_id"] for r in import_status["results"]]))
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "No pack"})
+    assert resp.status_code == 200, resp.text
+    person = resp.json()["character"]["id"]
+
+    def _seed(session):
+        for key, (named, pack) in seeds.items():
+            session.add(
+                Face(
+                    picture_id=ids[key],
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person if named else None,
+                    bbox=[0, 0, 10, 10],
+                    features=_unit(_E5),
+                    model_pack=pack,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    return ids, person
+
+
+def test_references_with_no_pack_score_faces_of_the_active_pack(
+    pack_env, legacy_person
+):
+    """A person whose faces record no pack is compared with faces of the
+    active pack, as an uploaded photo is: the active e5 face scores as the
+    legacy e5 face does on the grid sort, the set sort, the single route and
+    the batch."""
+    client = pack_env[0]
+    ids, person = legacy_person
+    keys = ("legacy", "active")
+    reference = {"reference_character_id": person}
+    r = client.get(
+        f"{API_PREFIX}/pictures/stream",
+        params={
+            **reference,
+            "sort": "CHARACTER_LIKENESS",
+            "descending": "true",
+            "fields": "grid",
+            "batch_limit": 1000,
+        },
+    )
+    assert r.status_code == 200, r.text
+    grid = {row["id"]: row["character_likeness"] for row in r.json()["pictures"]}
+    set_id = _create_set(client, "No pack", [ids[key] for key in keys])
+    r = client.get(
+        f"{API_PREFIX}/picture_sets/{set_id}",
+        params={**reference, "sort": "CHARACTER_LIKENESS"},
+    )
+    assert r.status_code == 200, r.text
+    in_set = {row["id"]: row["character_likeness"] for row in r.json()["pictures"]}
+    r = client.post(
+        f"{API_PREFIX}/pictures/character_likeness/batch",
+        json={**reference, "picture_ids": [ids[key] for key in keys]},
+    )
+    assert r.status_code == 200, r.text
+    batch = {row["picture_id"]: row for row in r.json()["results"]}
+
+    def answers(key):
+        r = client.get(
+            f"{API_PREFIX}/pictures/{ids[key]}/character_likeness", params=reference
+        )
+        assert r.status_code == 200, r.text
+        single, many = r.json(), batch[ids[key]]
+        return [round(grid[ids[key]], 1), round(in_set[ids[key]], 1)] + [
+            (round(row["character_likeness"], 1), row["eligible"])
+            for row in (single, many)
+        ]
+
+    assert {key: answers(key) for key in keys} == {
+        "legacy": [1.0, 1.0, (1.0, True), (1.0, True)],
+        "active": [1.0, 1.0, (1.0, True), (1.0, True)],
+    }
+
+
 def test_source_face_likeness_assigns_within_one_pack(tmp_path):
     """A generated picture's face takes a person only from a source face of its
     own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's

@@ -413,7 +413,7 @@ def find_pictures_by_character_likeness(
         [
             face
             for face in candidate_faces
-            if face.model_pack == reference_faces[0].model_pack
+            if face.model_pack in (reference_faces[0].model_pack, active_pack)
         ],
     )
     timing_after_likeness = time.perf_counter()
@@ -662,8 +662,17 @@ def find_pictures_by_character_likeness_sql(
     timing_after_refs = time.perf_counter()
 
     # A face of another pack scores as a face without features does:
-    # embeddings of two packs are not comparable.
-    features = case((Face.model_pack == reference_faces[0].model_pack, Face.features))
+    # embeddings of two packs are not comparable. References that record
+    # no pack are compared with faces of the active pack too.
+    features = case(
+        (
+            or_(
+                Face.model_pack == reference_faces[0].model_pack,
+                Face.model_pack == active_pack,
+            ),
+            Face.features,
+        )
+    )
 
     def run_query(session: Session):
         max_likeness = func.max(

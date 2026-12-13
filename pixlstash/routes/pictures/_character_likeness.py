@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image
 from fastapi import Body, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -359,7 +360,11 @@ def register_routes(router, server):
         pack = reference_faces[0].model_pack if reference_faces else None
         likeness_map = compute_character_likeness_for_faces(
             reference_faces,
-            [face for face in candidate_faces if face.model_pack == pack],
+            [
+                face
+                for face in candidate_faces
+                if face.model_pack in (pack, active_pack)
+            ],
         )
         if not likeness_map:
             # No reference faces for the reference character: a real 0.0. The
@@ -562,7 +567,10 @@ def register_routes(router, server):
                 row
                 for row in session.exec(
                     _match_query()
-                    .where(Face.features.is_not(None), Face.model_pack == pack)
+                    .where(
+                        Face.features.is_not(None),
+                        or_(Face.model_pack == pack, Face.model_pack == active_pack),
+                    )
                     .group_by(Face.picture_id)
                 ).all()
                 if row is not None
