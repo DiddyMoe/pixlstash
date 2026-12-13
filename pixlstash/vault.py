@@ -931,8 +931,10 @@ class Vault:
                 self.image_root,
                 exc,
             )
+            # The caught text stays in the log above: this message reaches
+            # clients, and a database error's text quotes its SQL statement.
             raise LibraryRootsUnavailable(
-                f"Could not read the reference folders of {self.image_root}: {exc}"
+                f"Could not read the reference folders of {self.image_root}"
             ) from exc
 
         roots: list[str] = []
@@ -990,7 +992,7 @@ class Vault:
                 exc,
             )
             raise LibraryRootsUnavailable(
-                f"Could not read the reference folders of {self.image_root}: {exc}"
+                f"Could not read the reference folders of {self.image_root}"
             ) from exc
 
         mounts: list[str] = []
