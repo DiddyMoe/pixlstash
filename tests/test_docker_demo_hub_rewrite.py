@@ -166,3 +166,18 @@ def test_rewrite_fails_without_an_active_library(tmp_path):
 
     with pytest.raises(AssertionError, match="no active library"):
         _run_rewrite(hub, str(tmp_path / "images"))
+
+
+def test_the_image_has_no_layer_with_the_raw_hub():
+    """Only the scrubbed hub and config reach a layer of the pushed image."""
+
+    lines = DOCKERFILE.read_text(encoding="utf-8").splitlines()
+    last_from = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
+    last_stage = lines[last_from:]
+
+    assert [
+        line for line in last_stage if line.startswith("COPY") and "demo-data/" in line
+    ] == ["COPY --chown=pixlstash:pixlstash demo-data/images/ \\"]
+    assert [
+        line for line in last_stage if line.startswith('RUN python3 -c "import')
+    ] == []
