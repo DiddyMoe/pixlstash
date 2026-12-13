@@ -17942,6 +17942,42 @@ def test_an_abort_leaves_a_run_being_sent_to_another_comfyui_alone(monkeypatch):
     assert [url for url in called if url.startswith("http://b.invalid")] == []
 
 
+def test_a_run_stopped_while_sent_is_let_go_at_once(monkeypatch):
+    """Its poller starts after ``follow_run`` took it off ComfyUI's queue, and
+    asks the queue on its first pass rather than at its next check."""
+    for name in ("_run_outcomes", "_run_ids", "_live_runs", "_held_cancels"):
+        monkeypatch.setattr(comfyui_service, name, {})
+    empty = {"queue_running": [], "queue_pending": []}
+    monkeypatch.setattr(
+        comfyui_service.requests,
+        "get",
+        lambda url, **k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: empty
+        ),
+    )
+    monkeypatch.setattr(
+        comfyui_service.requests,
+        "post",
+        lambda url, **k: SimpleNamespace(status_code=200, text=""),
+    )
+    comfyui_service.hold_run("run-stop", "http://comfy.invalid")
+    assert comfyui_service.claim_held_run("run-stop") is True
+    assert comfyui_service.cancel_runs(["run-stop"]) == 1
+    comfyui_service.follow_run("prompt-stop", "http://comfy.invalid", run_id="run-stop")
+    passes = []
+
+    def history(*a):
+        assert not passes, "kept waiting for a run already stopped"
+        passes.append(1)
+        return {}
+
+    monkeypatch.setattr(comfyui_service, "_fetch_comfyui_history", history)
+    with pytest.raises(comfyui_service.ComfyUIRunStopped):
+        comfyui_service._wait_for_comfyui_outputs(
+            "http://comfy.invalid", "prompt-stop", None, timeout_s=3600, poll_s=0
+        )
+
+
 def test_run_anyway_sends_a_waiting_run_past_what_holds_the_card(held):
     blocker = _hold_the_card(held.arbiter)
     r = held.owner.post(f"{API}/workflows/run", json={"workflow_id": RUN_WF})

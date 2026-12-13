@@ -485,6 +485,8 @@ def follow_run(
             "percent": 0.0,
             "library_uuid": library_uuid,
             "base_url": base_url,
+            # Its poller counts queue clears from here, not from its own start.
+            "queue_cleared": _queue_cleared,
         }
         listen = base_url not in _listening
         if listen:
@@ -1489,7 +1491,10 @@ def _wait_for_comfyui_outputs(
     batch wants one shared queue read instead of one per poller.
     """
     deadline = time.time() + timeout_s
-    cleared = _queue_cleared
+    with _run_outcomes_lock:
+        run = _live_runs.get(prompt_id) or {}
+    # A stop ``follow_run`` sent before this thread began is news to it too.
+    cleared = run.get("queue_cleared", _queue_cleared)
     while True:
         # Asked BEFORE the history read, so a prompt that finishes in between
         # is still collected by this pass rather than given up on.
