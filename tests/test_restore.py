@@ -726,6 +726,31 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_the_missing_file_scan_reads_only_ids_and_paths(server, monkeypatch):
+    """The scan holds every picture of the snapshot at once; whole rows would
+    bring each picture's embeddings along."""
+    _add_picture(server, filename="ghost.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    statements: list[str] = []
+    real_engine = full_restore_module.snapshot_engine
+
+    def recording_engine(db_path):
+        engine = real_engine(db_path)
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        return engine
+
+    monkeypatch.setattr(full_restore_module, "snapshot_engine", recording_engine)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 1
+    assert statements
+    assert [s for s in statements if "embedding" in s] == []
+
+
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     """A locked set's membership cannot change, so restore keeps the row of a
     picture it holds though the file is missing; a loose one is still dropped."""
