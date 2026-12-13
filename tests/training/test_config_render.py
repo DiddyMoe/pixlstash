@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 import re
 
@@ -40,7 +41,7 @@ def _render(**overrides):
 
     Args:
         **overrides: ``overrides`` is merged over the resolved values, as a
-            run's tunable patch.
+            run's tunable patch; ``locked`` over the recipe's locked keys.
 
     Returns:
         The rendered config dict.
@@ -53,7 +54,9 @@ def _render(**overrides):
         trigger_word="ohwx_person",
         dataset_dir="/work/dataset",
         overrides=deep_merge(_RESOLVED, overrides.get("overrides") or {}),
-        locked=presets.to_patch(_PRESET["locked"]),
+        locked=deep_merge(
+            presets.to_patch(_PRESET["locked"]), overrides.get("locked") or {}
+        ),
     )
 
 
@@ -383,6 +386,18 @@ def test_a_prodigy_run_renders_with_the_learning_rate_prodigy_expects():
     ]["process"][0]["train"]
     assert train["optimizer"] == "prodigy"
     assert train["lr"] == 1.0
+
+
+def test_a_locked_learning_rate_that_prodigy_replaces_is_logged(caplog):
+    caplog.set_level(logging.WARNING, logger="pixlstash.training.config_render")
+    train = _render(
+        locked=presets.to_patch({"train.optimizer": "prodigy", "train.lr": 2e-4})
+    )["config"]["process"][0]["train"]
+    assert train["lr"] == 1.0
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "Training job job-abc: the recipe locks train.lr at 0.0002, but a Prodigy "
+        "run trains at 1.0."
+    ]
 
 
 def test_tunable_value_out_of_range_or_wrong_type_is_refused():

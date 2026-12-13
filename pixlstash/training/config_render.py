@@ -510,6 +510,14 @@ def render_job_config(
         template = deep_merge(template, locked)
     train = template["config"]["process"][0]["train"]
     if train.get("optimizer") == "prodigy":
+        if locked and "lr" in locked["config"]["process"][0].get("train", {}):
+            logger.warning(
+                "Training job %s: the recipe locks train.lr at %s, but a Prodigy "
+                "run trains at %s.",
+                job_name,
+                train["lr"],
+                PRODIGY_LR,
+            )
         train["lr"] = PRODIGY_LR
 
     return _substitute_placeholders(template, replacements, prompt_replacements)
