@@ -10,6 +10,7 @@ import os
 
 from pixlstash.listeners import _get_lan_ip
 from pixlstash.pixl_logging import get_logger
+from pixlstash.startup_permissions import makedirs_private
 
 logger = get_logger(__name__)
 
@@ -30,7 +31,7 @@ class SslSetupMixin:
         certfile = self._server_config.get("ssl_certfile")
         # If either file is missing, generate self-signed cert
         if not (os.path.exists(keyfile) and os.path.exists(certfile)):
-            os.makedirs(os.path.dirname(keyfile), exist_ok=True)
+            makedirs_private(os.path.dirname(keyfile))
             os.makedirs(os.path.dirname(certfile), exist_ok=True)
             print(f"[SSL] Generating self-signed certificate: {certfile}, {keyfile}")
             try:
@@ -68,7 +69,13 @@ class SslSetupMixin:
                     )
                     .sign(private_key, hashes.SHA256())
                 )
-                with open(keyfile, "wb") as f:
+                # 0600: whoever reads the key can impersonate this server.
+                key_fd = os.open(
+                    keyfile,
+                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+                    0o600,
+                )
+                with os.fdopen(key_fd, "wb") as f:
                     f.write(
                         private_key.private_bytes(
                             serialization.Encoding.PEM,
