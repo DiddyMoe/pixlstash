@@ -276,18 +276,21 @@ def _fetch_character_candidate_embeddings(
                 return []
             query = query.where(Face.character_id.in_(scope_allowed))
 
-        rows = comparable_faces(
-            session.execute(query).all(), model_pack_of(server.vault)
-        )
+        # The pack rule is applied to each person's faces on their own, so a
+        # person whose faces record no pack is compared whatever the others'.
+        rows_by_char: dict[int, list] = {}
+        for row in session.execute(query).all():
+            rows_by_char.setdefault(int(row.character_id), []).append(row)
+        model_pack = model_pack_of(server.vault)
 
         char_embs: dict[int, list[np.ndarray]] = {}
-        for char_id, features, _pack in rows:
-            char_id = int(char_id)
-            if len(char_embs.get(char_id, [])) >= _MAX_REFS_PER_CHARACTER:
-                continue
-            emb = np.frombuffer(features, dtype=np.float32).copy()
-            if emb.size > 0:
-                char_embs.setdefault(char_id, []).append(emb)
+        for char_id, char_rows in rows_by_char.items():
+            for _char_id, features, _pack in comparable_faces(char_rows, model_pack):
+                if len(char_embs.get(char_id, [])) >= _MAX_REFS_PER_CHARACTER:
+                    break
+                emb = np.frombuffer(features, dtype=np.float32).copy()
+                if emb.size > 0:
+                    char_embs.setdefault(char_id, []).append(emb)
 
         return list(char_embs.items())
 

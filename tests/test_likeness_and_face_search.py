@@ -2156,6 +2156,31 @@ def test_references_with_no_pack_score_faces_of_the_active_pack(
     }
 
 
+def test_person_search_finds_a_person_whose_faces_record_no_pack(
+    pack_env, legacy_person, monkeypatch
+):
+    """The person search keeps a person whose faces all record no pack while
+    another person has faces of the active pack, as it does when the search is
+    scoped to that person alone."""
+    client, server, _ids, _person = pack_env
+    _legacy_ids, person = legacy_person
+    face = SimpleNamespace(
+        bbox=[0, 0, 10, 10], embedding=np.asarray(_E5, dtype=np.float32)
+    )
+    monkeypatch.setattr(
+        server.vault._task_runner,
+        "submit_and_wait",
+        lambda task, _timeout: [[face] for _ in task._bgr_images],
+    )
+    r = client.post(
+        f"{API_PREFIX}/characters/likeness-search",
+        files=[("files", ("q.png", random_png(9), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    found = {row["character_id"]: round(row["likeness"], 1) for row in r.json()}
+    assert found.get(person) == 1.0
+
+
 def test_source_face_likeness_assigns_within_one_pack(tmp_path):
     """A generated picture's face takes a person only from a source face of its
     own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's
