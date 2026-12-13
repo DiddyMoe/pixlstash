@@ -345,14 +345,16 @@ def register_routes(router, server):
             return session.exec(select(Face).where(Face.id.in_(ids))).all()
 
         candidate_faces = server.vault.db.run_task(fetch_faces, face_ids)
+        active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
             server.vault.db.run_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
+                model_pack=active_pack,
                 priority=DBPriority.IMMEDIATE,
             ),
-            model_pack_of(server.vault),
+            active_pack,
         )
         pack = reference_faces[0].model_pack if reference_faces else None
         likeness_map = compute_character_likeness_for_faces(
@@ -462,14 +464,16 @@ def register_routes(router, server):
         # eligible picture's faces as ready with a real 0.0 score, and reports
         # `eligible: false` only once a score "would have" been computed (its
         # likeness_map is empty). We mirror that below.
+        active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
             server.vault.db.run_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
+                model_pack=active_pack,
                 priority=DBPriority.IMMEDIATE,
             ),
-            model_pack_of(server.vault),
+            active_pack,
         )
         has_reference = bool(reference_faces) and (
             pack_reference_blobs(reference_faces) is not None
@@ -775,14 +779,16 @@ def register_routes(router, server):
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────
+        active_pack = model_pack_of(server.vault)
         reference_faces = comparable_faces(
             server.vault.db.run_task(
                 select_reference_faces_for_character,
                 int(reference_character_id),
                 10,
+                model_pack=active_pack,
                 priority=DBPriority.IMMEDIATE,
             ),
-            model_pack_of(server.vault),
+            active_pack,
         )
 
         # No reference faces → nothing is scorable regardless of what the

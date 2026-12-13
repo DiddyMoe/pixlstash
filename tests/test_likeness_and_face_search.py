@@ -1749,6 +1749,8 @@ def test_search_upload_gate_ignores_a_trailing_slash():
 
 _E1 = [1, 0, 0, 0, 0, 0, 0, 0]
 _E2 = [0, 1, 0, 0, 0, 0, 0, 0]
+_E3 = [0, 0, 1, 0, 0, 0, 0, 0]
+_E4 = [0, 0, 0, 1, 0, 0, 0, 0]
 _STALE_PACK = "auraface"
 
 
@@ -1895,6 +1897,128 @@ def test_stored_likeness_scores_no_face_across_packs(pack_env):
         "same": [1.0, 1.0, (1.0, True), (1.0, True)],
         "cross": [0.0, 0.0, (0.0, False), (0.0, False)],
         "via_stale": [0.0, 0.0, (0.0, True), (0.0, True)],
+    }
+
+
+def test_stale_faces_take_no_reference_slot(pack_env, monkeypatch):
+    """A person with more stale-pack faces than the reference limit is still
+    compared through their one active-pack face: the stale faces, rated five
+    stars and more central to the reference cluster, take no reference slot.
+    The grid, the set sort, the single route, the batch, the photo score and
+    face search all find the active face's picture, and so does the single
+    route once the person has a reference cluster."""
+    client, server, _ids, _person = pack_env
+    import_status = upload_pictures_and_wait(
+        client,
+        [("file", (f"c{i}.png", random_png(20 + i), "image/png")) for i in range(12)],
+    )
+    assert import_status["status"] == "completed"
+    *stale, fresh = [r["picture_id"] for r in import_status["results"]]
+    resp = client.post(f"{API_PREFIX}/characters", json={"name": "Crowded"})
+    assert resp.status_code == 200, resp.text
+    person = resp.json()["character"]["id"]
+    active = model_pack_of(server.vault)
+
+    def _seed(session):
+        for picture_id in stale:
+            session.get(Picture, picture_id).score = 5
+        for picture_id, vec, pack in [(p, _E3, _STALE_PACK) for p in stale] + [
+            (fresh, _E4, active)
+        ]:
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person,
+                    bbox=[0, 0, 10, 10],
+                    features=_unit(vec),
+                    model_pack=pack,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    reference = {"reference_character_id": person}
+
+    def score(row):
+        value = row.get("character_likeness")
+        return None if value is None else round(value, 1)
+
+    def single():
+        r = client.get(
+            f"{API_PREFIX}/pictures/{fresh}/character_likeness", params=reference
+        )
+        assert r.status_code == 200, r.text
+        return score(r.json()), r.json()["eligible"]
+
+    answers = {}
+    r = client.get(
+        f"{API_PREFIX}/pictures/stream",
+        params={
+            **reference,
+            "sort": "CHARACTER_LIKENESS",
+            "descending": "true",
+            "fields": "grid",
+            "batch_limit": 1000,
+        },
+    )
+    assert r.status_code == 200, r.text
+    answers["grid"] = {row["id"]: score(row) for row in r.json()["pictures"]}.get(fresh)
+    set_id = _create_set(client, "Crowded", stale + [fresh])
+    r = client.get(
+        f"{API_PREFIX}/picture_sets/{set_id}",
+        params={**reference, "sort": "CHARACTER_LIKENESS"},
+    )
+    assert r.status_code == 200, r.text
+    answers["set"] = {row["id"]: score(row) for row in r.json()["pictures"]}.get(fresh)
+    answers["single"] = single()
+    r = client.post(
+        f"{API_PREFIX}/pictures/character_likeness/batch",
+        json={**reference, "picture_ids": [fresh]},
+    )
+    assert r.status_code == 200, r.text
+    (row,) = r.json()["results"]
+    answers["batch"] = score(row), row["eligible"]
+    face = SimpleNamespace(
+        bbox=[0, 0, 10, 10], embedding=np.asarray(_E4, dtype=np.float32)
+    )
+    monkeypatch.setattr(
+        server.vault._task_runner,
+        "submit_and_wait",
+        lambda task, _timeout: [[face] for _ in task._bgr_images],
+    )
+    r = client.post(
+        f"{API_PREFIX}/pictures/score_character_likeness",
+        files=[("files", ("q.png", random_png(9), "image/png"))],
+        data=reference,
+    )
+    assert r.status_code == 200, r.text
+    (frame,) = r.json()["results"]
+    answers["photo"] = score(frame), frame["eligible"]
+    r = client.post(
+        f"{API_PREFIX}/pictures/face-search",
+        params={"source_character_id": person, "top_n": 500, "threshold": 0.5},
+    )
+    answers["face search"] = (
+        r.status_code,
+        [row["picture_id"] for row in r.json()] if r.status_code == 200 else None,
+    )
+    r = client.put(
+        f"{API_PREFIX}/characters/{person}/reference-cluster",
+        json={"picture_ids": stale + [fresh]},
+    )
+    assert r.status_code == 200, r.text
+    answers["cluster"] = single()
+
+    assert answers == {
+        "grid": 1.0,
+        "set": 1.0,
+        "single": (1.0, True),
+        "batch": (1.0, True),
+        "photo": (1.0, True),
+        "face search": (200, [fresh]),
+        "cluster": (1.0, True),
     }
 
 
