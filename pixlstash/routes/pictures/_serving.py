@@ -32,6 +32,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
+    exif_transposed_frames,
     png_text_after_turn,
 )
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
@@ -108,7 +109,12 @@ def derived_render(
         # Turned FIRST, so anything composited below lands the right
         # way up. `exif_transposed` also drops the orientation tag it
         # has just applied, so the result cannot be turned twice.
-        if turn:
+        # One frame for a HEIC sent as a JPEG, and for a watermark,
+        # which is drawn on the first frame only.
+        later_frames = {}
+        if turn and not (is_heic or watermark):
+            pil_img, later_frames = exif_transposed_frames(pil_img)
+        elif turn:
             pil_img = exif_transposed(pil_img)
         # The text chunks are the str values of the image's info,
         # taken after the turn, which removes an orientation kept
@@ -152,7 +158,7 @@ def derived_render(
                     save_kwargs["exif"] = png_exif
             out_mime = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         buf = BytesIO()
-        pil_img.save(buf, format=out_fmt, **save_kwargs)
+        pil_img.save(buf, format=out_fmt, **save_kwargs, **later_frames)
         return buf.getvalue(), out_mime
 
 
