@@ -4,6 +4,7 @@
 These tests never load a model: they exercise the variant plumbing only -
 the service's variant switch, the VRAM figure the gate charges, the plugin
 parameter schema, and the engine property that reads the user's setting.
+One test pins that the engine also applies the "Max new tokens" setting.
 """
 
 from types import SimpleNamespace
@@ -276,6 +277,61 @@ class TestEngineReadsTheSetting:
         return InferenceEngine.florence_model_variant.fget(
             SimpleNamespace(_tagger_settings=settings)
         )
+
+    def test_captioning_applies_the_configured_max_new_tokens(self):
+        service = _service()
+        engine = SimpleNamespace(
+            _tagger_settings={
+                "plugins": {"florence2": {"params": {"max_new_tokens": 200}}}
+            },
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 200
+
+        # The settings panel saves a cleared number box as "".
+        engine._tagger_settings["plugins"]["florence2"]["params"]["max_new_tokens"] = ""
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
+
+    def test_captioning_uses_the_default_for_a_max_new_tokens_that_is_not_a_number(
+        self,
+    ):
+        """The settings API stores a plugin parameter without checking its type."""
+        service = _service()
+        engine = SimpleNamespace(
+            _tagger_settings={
+                "plugins": {"florence2": {"params": {"max_new_tokens": "many"}}}
+            },
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
+
+    def test_captioning_uses_the_default_for_a_max_new_tokens_below_one(self):
+        """generate() refuses a cap below one, so every caption would fail."""
+        service = _service()
+        engine = SimpleNamespace(
+            _tagger_settings={
+                "plugins": {"florence2": {"params": {"max_new_tokens": -5}}}
+            },
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
 
     def test_reads_the_configured_variant(self):
         settings = {"plugins": {"florence2": {"params": {"model_variant": "large-ft"}}}}
