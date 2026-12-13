@@ -166,3 +166,42 @@ def test_rewrite_fails_without_an_active_library(tmp_path):
 
     with pytest.raises(AssertionError, match="no active library"):
         _run_rewrite(hub, str(tmp_path / "images"))
+
+
+def test_the_image_has_no_layer_with_the_raw_hub():
+    """Only the scrubbed hub and config reach a layer of the pushed image."""
+
+    lines = DOCKERFILE.read_text(encoding="utf-8").splitlines()
+    last_from = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
+    last_stage = lines[last_from:]
+
+    assert [
+        line for line in last_stage if line.startswith("COPY") and "demo-data/" in line
+    ] == ["COPY --chown=pixlstash:pixlstash demo-data/images/ \\"]
+    assert [
+        line for line in last_stage if line.startswith('RUN python3 -c "import')
+    ] == []
+
+
+def test_rewrite_leaves_no_deleted_row_in_the_file(tmp_path):
+    """A row deleted from the hub before the build does not ship in its free space."""
+
+    hub = tmp_path / "hub.db"
+    _build_hub(hub, [("uuid-demo", "/home/me/demo", 1)])
+    conn = sqlite3.connect(hub)
+    try:
+        # Off, as in SQLite's default build, so the deleted row stays in the file.
+        conn.execute("PRAGMA secure_delete = OFF")
+        conn.execute(
+            "INSERT INTO user (id, username, password_hash, is_admin) "
+            "VALUES (2, 'former-owner', 'placeholder-hash', 0)"
+        )
+        conn.commit()
+        conn.execute("DELETE FROM user WHERE id = 2")
+        conn.commit()
+    finally:
+        conn.close()
+
+    _run_rewrite(hub, str(tmp_path / "images"))
+
+    assert b"former-owner" not in hub.read_bytes()
