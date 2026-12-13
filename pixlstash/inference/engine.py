@@ -511,16 +511,19 @@ class InferenceEngine:
         self.clip_service.ensure_ready()
 
     def ensure_captioning_ready(self) -> None:
-        """Apply the configured Florence-2 variant, then load it if needed.
+        """Apply the configured Florence-2 variant and token cap, then load if needed.
 
         This is the single chokepoint for the Florence-native paths (captions
-        and Segment). Applying the variant here - rather than only in
+        and Segment). Applying the settings here - rather than only in
         ``Florence2Plugin.init`` - is what keeps the two in step, because
         ``DescriptionWorkflow`` and :meth:`detect_objects` reach the service
         directly and never run the plugin's ``init``. Switching variants
         unloads the resident checkpoint, so the load below picks up the new one.
         """
         self.florence_service.set_model_variant(self.florence_model_variant)
+        params = self._tagger_settings["plugins"]["florence2"]["params"]
+        # The settings panel saves a cleared number box as "".
+        self.florence_service.set_max_tokens(int(params["max_new_tokens"] or 120))
         self.lifecycle.ensure_captioning_ready(self.florence_service)
 
     def _ensure_captioning_ready(self) -> None:
