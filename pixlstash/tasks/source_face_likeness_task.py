@@ -89,11 +89,11 @@ class SourceFaceLikenessTask(BaseTask):
         if not source_faces or not target_faces:
             return 0
 
-        # Build character_id -> list[embedding] map from source faces.
+        # Build character_id -> list[(model_pack, embedding)] map from source faces.
         char_embeddings: dict = defaultdict(list)
         for face in source_faces:
             emb = np.frombuffer(face.features, dtype=np.float32).copy()
-            char_embeddings[face.character_id].append(emb)
+            char_embeddings[face.character_id].append((face.model_pack, emb))
 
         assignments: dict = {}  # face_id -> character_id
         for target_face in target_faces:
@@ -103,7 +103,10 @@ class SourceFaceLikenessTask(BaseTask):
             best_char = None
             best_sim = self.SIMILARITY_THRESHOLD - 1e-9
             for char_id, emb_list in char_embeddings.items():
-                for src_emb in emb_list:
+                for src_pack, src_emb in emb_list:
+                    # Embeddings of two packs are not comparable.
+                    if src_pack != target_face.model_pack:
+                        continue
                     sim = _cosine_sim(target_emb, src_emb)
                     if sim > best_sim:
                         best_sim = sim

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select, func
 
 from pixlstash.server import Server
+from pixlstash.db_models.character import Character
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
@@ -26,7 +27,8 @@ from pixlstash.routes._helpers import (
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
 from pixlstash.services import search_query_service
 from pixlstash.services.face_clusters import model_pack_of
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import SourceFaceLikenessTask, TaskType
+from pixlstash.vault import Vault
 from tests.utils import (
     API_PREFIX,
     poll_until_zero,
@@ -1894,3 +1896,48 @@ def test_stored_likeness_scores_no_face_across_packs(pack_env):
         "cross": [0.0, 0.0, (0.0, False), (0.0, False)],
         "via_stale": [0.0, 0.0, (0.0, True), (0.0, True)],
     }
+
+
+def test_source_face_likeness_assigns_within_one_pack(tmp_path):
+    """A generated picture's face takes a person only from a source face of its
+    own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's
+    same-pack face is the control."""
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            alice, bob = Character(name="Alice"), Character(name="Bob")
+            source = Picture(file_path="source.png", format="png")
+            target = Picture(file_path="target.png", format="png")
+            session.add_all([alice, bob, source, target])
+            session.flush()
+            target.source_picture_id = source.id
+            for index, (picture, character, vec, pack) in enumerate(
+                [
+                    (source, alice, _E1, _STALE_PACK),
+                    (source, bob, _E2, "buffalo_l"),
+                    (target, None, _E1, "buffalo_l"),
+                    (target, None, _E2, "buffalo_l"),
+                ]
+            ):
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        face_index=index,
+                        character_id=character.id if character else None,
+                        features=_unit(vec),
+                        model_pack=pack,
+                    )
+                )
+            session.commit()
+            return target.id, bob.id
+
+        target, bob = vault.db.run_task(seed)
+        SourceFaceLikenessTask(vault.db, [target]).run()
+        named = vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(Face.face_index, Face.character_id).where(
+                    Face.picture_id == target
+                )
+            ).all()
+        )
+        assert sorted(named) == [(2, None), (3, bob)]
