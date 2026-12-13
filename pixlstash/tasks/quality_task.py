@@ -208,6 +208,7 @@ class QualityTask(BaseTask):
                         continue
                 skipped_pics.append(pic)
             else:
+                self._db.unprocessable_images.read_succeeded(pic.id)
                 shape_groups[img.shape].append((pic, img))
 
         if not shape_groups and not skipped_pics:

@@ -761,6 +761,44 @@ def test_a_score_read_of_a_file_another_program_holds_is_retried(
         assert scores == [None] * (limit - 1) + [-1.0]
 
 
+@_score_steps
+def test_a_good_read_by_the_other_score_step_starts_the_count_again(
+    tmp_path, monkeypatch, score, read_score
+):
+    """The stages share one count of failed reads in a row. A good read by
+    the other score step between this step's failed reads starts it again, so
+    this step's score stays unset."""
+    other = TextScoreTask if score is QualityTask else QualityTask
+    path = str(tmp_path / "held.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "held.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        def _failed_read():
+            _write_corrupt_jpeg(path)
+            score(vault.db, [pic])._run_task()
+            return vault.db.run_task(lambda session: read_score(session, pic_id))
+
+        scores = [_failed_read() for _ in range(limit - 1)]
+        Image.new("RGB", (64, 64)).save(path, format="JPEG")
+        other(vault.db, [pic])._run_task()
+        scores.append(_failed_read())
+
+        assert scores == [None] * limit
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 @_score_steps
 def test_a_score_step_does_not_read_a_named_pipe(tmp_path, score, read_score):

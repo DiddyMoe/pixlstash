@@ -68,6 +68,7 @@ class TextScoreTask(BaseTask):
                         continue
                 score = -1.0
             else:
+                self._db.unprocessable_images.read_succeeded(pic.id)
                 try:
                     score = float(Quality._calculate_text_score(img))
                 except Exception as exc:
