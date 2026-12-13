@@ -799,6 +799,45 @@ def test_a_good_read_by_the_other_score_step_starts_the_count_again(
         assert scores == [None] * limit
 
 
+@_score_steps
+def test_a_score_final_at_minus_one_leaves_room_to_count_the_next_picture(
+    tmp_path, monkeypatch, score, read_score
+):
+    """The failed-read counts are capped. A picture whose score is final at
+    -1.0 gives its count up, so with the cap reached the next picture whose
+    reads keep failing still gets -1.0 instead of being read forever."""
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) in ("a.jpg", "b.jpg"):
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        vault.db.unprocessable_images = UnprocessableImageRegistry(max_entries=1)
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        def _scores(name):
+            path = _write_corrupt_jpeg(tmp_path / name)
+            pic_id = _seed_picture(vault, path)
+            pic = SimpleNamespace(
+                id=pic_id, file_path=path, format="jpg", width=64, height=64
+            )
+            scores = []
+            for _ in range(limit):
+                score(vault.db, [pic])._run_task()
+                scores.append(
+                    vault.db.run_task(lambda session: read_score(session, pic_id))
+                )
+            return scores
+
+        _scores("a.jpg")
+
+        assert _scores("b.jpg") == [None] * (limit - 1) + [-1.0]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 @_score_steps
 def test_a_score_step_does_not_read_a_named_pipe(tmp_path, score, read_score):

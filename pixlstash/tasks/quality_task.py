@@ -206,6 +206,7 @@ class QualityTask(BaseTask):
                         pic.id
                     ) and registry.retry_after_read_error(pic.id, file_path, exc):
                         continue
+                registry.read_succeeded(pic.id)
                 skipped_pics.append(pic)
             else:
                 self._db.unprocessable_images.read_succeeded(pic.id)

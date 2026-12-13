@@ -66,6 +66,7 @@ class TextScoreTask(BaseTask):
                         pic.id
                     ) and registry.retry_after_read_error(pic.id, str(file_path), exc):
                         continue
+                registry.read_succeeded(pic.id)
                 score = -1.0
             else:
                 self._db.unprocessable_images.read_succeeded(pic.id)

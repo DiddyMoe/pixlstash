@@ -243,7 +243,8 @@ class UnprocessableImageRegistry:
         return True
 
     def read_succeeded(self, picture_id: int) -> None:
-        """Start *picture_id*'s count of failed reads again after a read that worked."""
+        """Start *picture_id*'s count of failed reads again: after a read that
+        worked, or once a stage's result for the picture is final."""
         with self._lock:
             self._transient_misses.pop(int(picture_id), None)
 
