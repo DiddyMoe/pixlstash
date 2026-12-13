@@ -3,6 +3,7 @@ import json
 import tempfile
 import os
 from io import BytesIO
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from pixlstash.routes._helpers import (
 )
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
 from pixlstash.services import search_query_service
+from pixlstash.services.face_clusters import model_pack_of
 from pixlstash.tasks import TaskType
 from tests.utils import (
     API_PREFIX,
@@ -1739,3 +1741,104 @@ def test_search_upload_gate_ignores_a_trailing_slash():
     stops redirecting it."""
     reached, sent = _run_upload_middleware("/api/v1/pictures/face-search/", [])
     assert not reached and _status(sent) == 411
+
+
+# ── Faces of two InsightFace packs (#763) ──
+
+_E1 = [1, 0, 0, 0, 0, 0, 0, 0]
+_E2 = [0, 1, 0, 0, 0, 0, 0, 0]
+_STALE_PACK = "auraface"
+
+
+@pytest.fixture(scope="module")
+def pack_env():
+    """A person whose faces span a pack switch, and three faces nobody named.
+
+    The person has ``ref_active`` (the active pack, e1) and ``ref_stale``
+    (another pack, e2). ``same`` is e1 in the active pack, the control;
+    ``cross`` is e1 in the other pack; ``via_stale`` is e2 in the active pack,
+    which only the person's stale face resembles. The face refresh is detached
+    so the stale faces stay as seeded.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            refresh = (TaskType.FACE_MODEL_REFRESH,)
+            server.vault._planner_work_finders.pop(refresh[0], None)
+            server.vault._work_planner.detach_finders(refresh)
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+            active = model_pack_of(server.vault)
+            assert active and active != _STALE_PACK
+            seeds = {
+                "ref_active": (True, _E1, active),
+                "ref_stale": (True, _E2, _STALE_PACK),
+                "same": (False, _E1, active),
+                "cross": (False, _E1, _STALE_PACK),
+                "via_stale": (False, _E2, active),
+            }
+            import_status = upload_pictures_and_wait(
+                client,
+                [
+                    ("file", (f"{key}.png", random_png(i), "image/png"))
+                    for i, key in enumerate(seeds)
+                ],
+            )
+            assert import_status["status"] == "completed"
+            ids = dict(zip(seeds, [r["picture_id"] for r in import_status["results"]]))
+            resp = client.post(f"{API_PREFIX}/characters", json={"name": "Two packs"})
+            assert resp.status_code == 200, resp.text
+            person = resp.json()["character"]["id"]
+
+            def _seed(session):
+                for key, (named, vec, pack) in seeds.items():
+                    session.add(
+                        Face(
+                            picture_id=ids[key],
+                            frame_index=0,
+                            face_index=0,
+                            character_id=person if named else None,
+                            bbox=[0, 0, 10, 10],
+                            features=_unit(vec),
+                            model_pack=pack,
+                        )
+                    )
+                session.commit()
+
+            server.vault.db.run_task(_seed)
+            yield client, server, ids, person
+
+
+def test_photo_likeness_compares_only_faces_of_the_active_pack(pack_env, monkeypatch):
+    """An uploaded photo's face is embedded by the active pack, so the person's
+    stale-pack e2 face must not make an e2 photo look like them, on the person
+    search or the gate score. An e1 photo, which their active face matches, is
+    the control."""
+    client, server, _ids, person = pack_env
+    files = [("files", ("q.png", random_png(9), "image/png"))]
+
+    def likeness(vec):
+        face = SimpleNamespace(
+            bbox=[0, 0, 10, 10], embedding=np.asarray(vec, dtype=np.float32)
+        )
+        monkeypatch.setattr(
+            server.vault._task_runner,
+            "submit_and_wait",
+            lambda task, _timeout: [[face] for _ in task._bgr_images],
+        )
+        r = client.post(f"{API_PREFIX}/characters/likeness-search", files=files)
+        assert r.status_code == 200, r.text
+        found = {row["character_id"]: row["likeness"] for row in r.json()}
+        r = client.post(
+            f"{API_PREFIX}/pictures/score_character_likeness",
+            files=files,
+            data={"reference_character_id": person},
+        )
+        assert r.status_code == 200, r.text
+        (frame,) = r.json()["results"]
+        return round(found.get(person, 0.0), 1), round(frame["character_likeness"], 1)
+
+    assert (likeness(_E1), likeness(_E2)) == ((1.0, 1.0), (0.0, 0.0))

@@ -35,6 +35,7 @@ from pixlstash.scoring import (
     pack_reference_blobs,
     select_reference_faces_for_character,
 )
+from pixlstash.services.face_clusters import comparable_faces, model_pack_of
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
@@ -766,11 +767,14 @@ def register_routes(router, server):
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            model_pack_of(server.vault),
         )
 
         # No reference faces → nothing is scorable regardless of what the

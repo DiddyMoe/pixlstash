@@ -46,6 +46,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.face_clusters import comparable_faces, model_pack_of
 from pixlstash.services.picture_set_tree import lift_children
 from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
@@ -262,7 +263,7 @@ def _fetch_character_candidate_embeddings(
         from sqlalchemy import select as sa_select
 
         query = (
-            sa_select(Face.character_id, Face.features)
+            sa_select(Face.character_id, Face.features, Face.model_pack)
             .join(Picture, Face.picture_id == Picture.id)
             .where(
                 Face.character_id.is_not(None),
@@ -275,10 +276,12 @@ def _fetch_character_candidate_embeddings(
                 return []
             query = query.where(Face.character_id.in_(scope_allowed))
 
-        rows = session.execute(query).all()
+        rows = comparable_faces(
+            session.execute(query).all(), model_pack_of(server.vault)
+        )
 
         char_embs: dict[int, list[np.ndarray]] = {}
-        for char_id, features in rows:
+        for char_id, features, _pack in rows:
             char_id = int(char_id)
             if len(char_embs.get(char_id, [])) >= _MAX_REFS_PER_CHARACTER:
                 continue
