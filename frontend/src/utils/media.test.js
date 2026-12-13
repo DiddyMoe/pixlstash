@@ -1,9 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNoticeStore } from '../stores/useNoticeStore'
-import { API_BASE_URL } from './apiClient'
 import {
-  buildMediaUrl,
   displayedAspectRatio,
   dropEffectFor,
   extractSupportedImportFilesFromDataTransfer,
@@ -154,38 +152,6 @@ describe('dropEffectFor', () => {
 
   it('is none when the drag allows nothing', () => {
     expect(dropEffectFor({ effectAllowed: 'none' })).toBe('none')
-  })
-})
-
-describe('buildMediaUrl', () => {
-  it('builds an extension-qualified native-media URL', () => {
-    expect(
-      buildMediaUrl({
-        image: { id: 7, format: 'PNG', pixel_sha: 'abc' },
-      }),
-    ).toBe(`${API_BASE_URL}/pictures/7.png`)
-  })
-
-  // The buster is the EXIF orientation, not the content hash: an in-place
-  // rotate copies every pixel through, so the hash cannot express the one edit
-  // that needs busting - and `orientation` is in the grid projection, so the
-  // lightbox and both full-image preloaders build the same URL from the same
-  // record. A picture that has never been turned keeps its bare URL.
-  it('busts the URL on the orientation, not the content hash', () => {
-    expect(
-      buildMediaUrl({
-        image: { id: 7, format: 'PNG', pixel_sha: 'abc', orientation: 6 },
-      }),
-    ).toBe(`${API_BASE_URL}/pictures/7.png?v=o6`)
-    expect(
-      buildMediaUrl({
-        image: { id: 7, format: 'PNG', orientation: 1 },
-      }),
-    ).toBe(`${API_BASE_URL}/pictures/7.png`)
-  })
-
-  it('does not turn an id-only placeholder into a JSON endpoint media URL', () => {
-    expect(buildMediaUrl({ image: { id: 7 } })).toBe('')
   })
 })
 

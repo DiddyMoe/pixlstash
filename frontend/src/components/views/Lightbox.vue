@@ -1433,7 +1433,6 @@ import {
 import {
   isSupportedVideoFile,
   getLightboxFormat,
-  buildMediaUrl,
   MediaFormat,
   mediaMimeType,
   safeDownloadName,
@@ -1454,6 +1453,7 @@ import {
   addPictureFace,
   downloadPicture,
   rotatePictures,
+  buildMediaUrl,
   pictureMediaUrl,
   pictureStoryboardUrl,
   pictureVideoCopyUrl,

@@ -1396,7 +1396,6 @@ import {
   isSupportedVideoFile,
   isVideo,
   getPictureId,
-  buildMediaUrl,
   displayedAspectRatio,
 } from "../../utils/media.js";
 import {
@@ -1444,6 +1443,7 @@ import {
   getPictureMetadata,
   getThumbnails,
   pictureMediaUrl,
+  buildMediaUrl,
   deletePictures,
   movePicturesToLibrary,
   setPicturesProject,
