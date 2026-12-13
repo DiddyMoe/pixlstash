@@ -443,7 +443,11 @@ def register_routes(router, server):
                         detail=f"File {idx + 1}: uploaded file is empty.",
                     )
 
-                pil_image, pixels_used = open_search_image(raw_bytes, idx, pixels_used)
+                # As stored, not upright: the library's CLIP embeddings it is
+                # compared with are made from each picture as stored.
+                pil_image, pixels_used = open_search_image(
+                    raw_bytes, idx, pixels_used, upright=False
+                )
 
                 query_embeddings.append(_encode_query_image(server, pil_image))
         else:
