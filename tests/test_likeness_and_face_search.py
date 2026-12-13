@@ -2184,14 +2184,16 @@ def test_person_search_finds_a_person_whose_faces_record_no_pack(
 def test_source_face_likeness_assigns_within_one_pack(tmp_path):
     """A generated picture's face takes a person only from a source face of its
     own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's
-    same-pack face is the control."""
+    same-pack face is the control. Carol's one face records no pack, so it is
+    compared with the generated picture's faces and names its e3 match."""
     with Vault(image_root=str(tmp_path)) as vault:
 
         def seed(session):
             alice, bob = Character(name="Alice"), Character(name="Bob")
+            carol = Character(name="Carol")
             source = Picture(file_path="source.png", format="png")
             target = Picture(file_path="target.png", format="png")
-            session.add_all([alice, bob, source, target])
+            session.add_all([alice, bob, carol, source, target])
             session.flush()
             target.source_picture_id = source.id
             for index, (picture, character, vec, pack) in enumerate(
@@ -2200,6 +2202,8 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
                     (source, bob, _E2, "buffalo_l"),
                     (target, None, _E1, "buffalo_l"),
                     (target, None, _E2, "buffalo_l"),
+                    (source, carol, _E3, None),
+                    (target, None, _E3, "buffalo_l"),
                 ]
             ):
                 session.add(
@@ -2212,9 +2216,9 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
                     )
                 )
             session.commit()
-            return target.id, bob.id
+            return target.id, bob.id, carol.id
 
-        target, bob = vault.db.run_task(seed)
+        target, bob, carol = vault.db.run_task(seed)
         SourceFaceLikenessTask(vault.db, [target]).run()
         named = vault.db.run_immediate_read_task(
             lambda session: session.exec(
@@ -2223,4 +2227,4 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
                 )
             ).all()
         )
-        assert sorted(named) == [(2, None), (3, bob)]
+        assert sorted(named) == [(2, None), (3, bob), (5, carol)]
