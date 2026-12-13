@@ -375,6 +375,25 @@ class TestCollisionIsAMerge:
             "w",
         )
 
+    def test_the_merge_keeps_an_icon_set_only_on_the_dropped_row(self, hub, tmp_path):
+        first = write_model(tmp_path / "one" / "a.safetensors")
+        second = write_model(tmp_path / "two" / "b.safetensors")
+        first_id = register(hub, first)
+        second_id = register(hub, second)
+        icon = "e" * 64
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET icon_sha256 = ? WHERE id = ?", (icon, second_id)
+            )
+
+        CheckpointHashTask(
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
+        ).run()
+
+        (surviving,) = rows(hub)
+        assert surviving["id"] == first_id
+        assert surviving["icon_sha256"] == icon
+
     def test_the_merge_never_overwrites_what_the_survivor_already_knew(
         self, hub, tmp_path
     ):

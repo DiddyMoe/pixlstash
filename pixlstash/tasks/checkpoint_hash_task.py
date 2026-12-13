@@ -166,7 +166,7 @@ class CheckpointHashTask(BaseTask):
         columns = (
             "id, filename, display_name, base_model, trigger_words, "
             "training_step, param_count, file_size, stack_id, family, quant, "
-            "weights_id, base_model_canonical, base_model_source"
+            "weights_id, base_model_canonical, base_model_source, icon_sha256"
         )
         holder = conn.execute(
             f"SELECT {columns} FROM model WHERE sha256 = ?", (digest,)
@@ -252,7 +252,8 @@ class CheckpointHashTask(BaseTask):
             "training_step = COALESCE(training_step, ?), "
             "param_count = COALESCE(param_count, ?), "
             "family = COALESCE(family, ?), quant = COALESCE(quant, ?), "
-            "weights_id = COALESCE(weights_id, ?) WHERE id = ?",
+            "weights_id = COALESCE(weights_id, ?), "
+            "icon_sha256 = COALESCE(icon_sha256, ?) WHERE id = ?",
             (
                 digest,
                 hashed_at,
@@ -266,6 +267,7 @@ class CheckpointHashTask(BaseTask):
                 doomed["family"],
                 doomed["quant"],
                 doomed["weights_id"],
+                doomed["icon_sha256"],
                 survivor["id"],
             ),
         )
