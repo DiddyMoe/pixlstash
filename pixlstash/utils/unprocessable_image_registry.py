@@ -206,8 +206,8 @@ class UnprocessableImageRegistry:
         Only an error that can clear by itself (:func:`read_error_is_transient`)
         is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
         picture have failed that way. After that the answer is ``False`` and the
-        caller holds the picture. A read that failed because the server is out
-        of file handles is retried every time and not counted.
+        caller treats the failure as lasting. A read that failed because the
+        server is out of file handles is retried every time and not counted.
         """
         if not read_error_is_transient(error):
             return False
@@ -243,7 +243,8 @@ class UnprocessableImageRegistry:
         return True
 
     def read_succeeded(self, picture_id: int) -> None:
-        """Start *picture_id*'s count of failed reads again after a read that worked."""
+        """Start *picture_id*'s count of failed reads again: after a read that
+        worked, or once a stage's result for the picture is final."""
         with self._lock:
             self._transient_misses.pop(int(picture_id), None)
 
