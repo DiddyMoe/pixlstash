@@ -1569,7 +1569,7 @@ def test_which_scan_steps_hold_the_writer(server, monkeypatch):
         "reader:find_exact_keys_in_session",
         "reader:build_near_buckets",
         "writer:_prepare_near_slice",
-        "writer:groups_from_pairs",
+        "writer:_final_near_groups_slice",
         "reader:_embedding_scope_read",
         "writer:_embedding_edge_page_slice",
         "reader:_obsolete_groups_read",
@@ -1788,6 +1788,30 @@ def test_a_near_group_that_loses_a_picture_during_the_scan_is_dropped(
     assert (scan.groups_found, _near_groups(server)) == (0, [])
 
 
+def test_a_near_group_that_loses_one_of_three_pictures_keeps_the_other_two(
+    server, monkeypatch
+):
+    """A-B-C are grouped by their folder bucket, then C is deleted before their
+    size bucket, which finds A-B again unchanged: the scan stores the A-B group
+    a single pass finds in place of A-B-C."""
+    _a, _b, c = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_ONE_BIT, "file_path": "/p/b.png"},
+            {"perceptual_hash": "0000000000000003", "file_path": "/p/c.png"},
+        ],
+    )
+
+    def delete_c(session):
+        session.get(Picture, c).deleted = True
+
+    _change_before_the_last_near_bucket(monkeypatch, delete_c)
+    scan = _run_near_scan(server)
+    rows = _near_groups(server)
+    assert (scan.groups_found, [row.member_count for row in rows]) == (1, [2])
+
+
 def test_a_near_pair_that_grows_closer_during_the_scan_sets_the_confidence(
     server, monkeypatch
 ):
@@ -1936,7 +1960,7 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "total_pictures": 0,
                     "groups_found": 0,
                 }
-            if func.__name__ == "groups_from_pairs":
+            if func.__name__ == "_final_near_groups_slice":
                 return []
             raise AssertionError(f"unexpected slice {func.__name__}")
 

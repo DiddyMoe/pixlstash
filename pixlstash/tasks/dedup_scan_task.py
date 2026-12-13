@@ -195,16 +195,15 @@ class DedupScanTask(BaseTask):
                 # A picture deleted or changed during the scan can alter a group
                 # no later bucket touched, so the groups kept come from one
                 # pass over every pair.
-                near_groups = self._run_low_slice(
-                    dedup_tier_service.groups_from_pairs,
+                near_group_signatures = self._run_low_slice(
+                    DedupScanTask._final_near_groups_slice,
+                    self._scan_id,
                     [(a, b, sim) for (a, b), sim in pair_cache.items()],
                     policy,
-                    DedupTier.NEAR,
+                    set(near_signatures.values()),
                 )
-                found = exact_found + len(near_groups)
-                signatures_by_tier[DedupTier.NEAR.value] = {
-                    group.signature for group in near_groups
-                }
+                found = exact_found + len(near_group_signatures)
+                signatures_by_tier[DedupTier.NEAR.value] = set(near_group_signatures)
 
             if policy.embedding_enabled:
                 in_scope = self._db.run_immediate_read_task(
@@ -551,6 +550,29 @@ class DedupScanTask(BaseTask):
             "incomplete": bool(partial_reasons),
             "partial_reasons": partial_reasons,
         }
+
+    @staticmethod
+    def _final_near_groups_slice(
+        session: Session,
+        scan_id: int,
+        pairs: list[tuple[int, int, float]],
+        policy: TierPolicy,
+        stored_signatures: set[str],
+    ) -> list[str]:
+        """Assemble every kept pair once and store the groups no bucket stored.
+
+        Returns the signatures of all the groups, stored before or now.
+        """
+        groups = dedup_tier_service.groups_from_pairs(
+            session, pairs, policy, DedupTier.NEAR
+        )
+        dedup_tier_service.persist_groups_in_session(
+            session,
+            [group for group in groups if group.signature not in stored_signatures],
+            scan_id,
+        )
+        session.commit()
+        return [group.signature for group in groups]
 
     @staticmethod
     def _embedding_scope_read(
