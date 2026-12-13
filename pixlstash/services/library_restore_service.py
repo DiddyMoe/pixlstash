@@ -283,6 +283,7 @@ def _extract(archive: str, scratch: str) -> int:
     staged = os.path.join(scratch, "library")
     os.makedirs(staged, exist_ok=True)
     count = 0
+    written: set[str] = set()
     try:
         archive_size = os.path.getsize(archive)
         with open(archive, "rb") as handle:
@@ -313,6 +314,14 @@ def _extract(archive: str, scratch: str) -> int:
                     bar.update(max(0, min(handle.tell(), archive_size) - bar.n))
                     if target is None:
                         continue
+                    # The plan was read from the first copy of a name, and
+                    # writing every copy would install the last.
+                    if target in written:
+                        raise RestoreError(
+                            f"{member.name} appears twice in {archive}, so it is "
+                            "not clear which copy to restore."
+                        )
+                    written.add(target)
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     source = tar.extractfile(member)
                     if source is None:
