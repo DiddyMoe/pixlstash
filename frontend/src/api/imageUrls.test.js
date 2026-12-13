@@ -16,7 +16,7 @@ import { characterThumbnailUrl } from "./characters";
 import { modelIconUrl } from "./modelIcons";
 import { runSampleUrl } from "./modelImports";
 import { pictureSetThumbnailUrl } from "./pictureSets";
-import { pictureThumbnailUrl } from "./pictures";
+import { pictureMediaUrl, pictureThumbnailUrl } from "./pictures";
 import { API_BASE_URL } from "../utils/apiClient";
 
 describe("browser-loaded URLs carry the API prefix", () => {
@@ -44,6 +44,12 @@ describe("browser-loaded URLs carry the API prefix", () => {
       "pictureThumbnailUrl",
       pictureThumbnailUrl(7),
       "/pictures/thumbnails/7.webp",
+    ],
+    ["pictureMediaUrl", pictureMediaUrl(7, "PNG"), "/pictures/7.png"],
+    [
+      "pictureMediaUrl with a version",
+      pictureMediaUrl(7, "PNG", { version: "o6" }),
+      "/pictures/7.png?v=o6",
     ],
   ];
 

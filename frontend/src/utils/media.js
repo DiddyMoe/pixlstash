@@ -2,6 +2,7 @@
 
 import { isOwnShareCopyDrop, outgoingDragIds } from "./shareDrag.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
+import { pictureMediaUrl } from "../api/pictures";
 
 export const PIL_IMAGE_EXTENSIONS = [
   "jpg",
@@ -591,16 +592,16 @@ export function displayedAspectRatio(image) {
   return 1;
 }
 
-export function buildMediaUrl({ backendUrl, image, format } = {}) {
-  if (!backendUrl || !image || !image.id) return "";
+export function buildMediaUrl({ image, format } = {}) {
+  if (!image || !image.id) return "";
   const ext = MediaFormat(format || image);
   // The extension selects the native-media route. Without it this URL points
   // at the JSON picture-detail resource, whose 200 response cannot be decoded
   // by <img>/<video> elements.
   if (!ext) return "";
-  const version = mediaVersion(image);
-  const cacheBuster = version ? `?v=${version}` : "";
-  return `${backendUrl}/pictures/${image.id}.${ext}${cacheBuster}`;
+  return pictureMediaUrl(image.id, ext, {
+    version: mediaVersion(image) || undefined,
+  });
 }
 
 export function getLightboxFormat(lightboxImage) {

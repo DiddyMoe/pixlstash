@@ -115,11 +115,18 @@ export async function requestVideoCopy(id, { confirm }) {
  *
  * @param {number|string} id
  * @param {string} format - the picture's `format`, any case.
+ * @param {Object} [options]
+ * @param {number|string} [options.version] - cache-buster, changed when the
+ *   picture is turned.
  * @returns {string}
  */
-export function pictureMediaUrl(id, format) {
+export function pictureMediaUrl(id, format, { version } = {}) {
+  const query =
+    version === undefined || version === null
+      ? ""
+      : `?v=${encodeURIComponent(version)}`;
   return appendShareToken(
-    `${API_BASE_URL}/pictures/${id}.${String(format).toLowerCase()}`,
+    `${API_BASE_URL}/pictures/${id}.${String(format).toLowerCase()}${query}`,
   );
 }
 
