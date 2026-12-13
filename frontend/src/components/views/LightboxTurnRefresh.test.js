@@ -138,7 +138,7 @@ beforeEach(() => {
 describe("the open lightbox follows a turn made elsewhere", () => {
   it("turns the picture back when an undo of a rotate lands on the open card", async () => {
     const wrapper = await openLightboxOnCard7();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg?v=o6");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg?v=o6");
 
     metadataOrientation = 1; // the undo restored the pre-rotate orientation
     await wrapper.setProps({ orientationUpdate: { key: 1, pictureIds: [7] } });
@@ -148,7 +148,7 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     // Orientation 1 is upright, so the cache-buster drops entirely. Asserted as
     // the whole URL rather than as "no longer says o6": a record that had lost
     // its orientation altogether would also stop saying o6, and would be a bug.
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
   });
 
   it("turns it again on the redo", async () => {
@@ -158,13 +158,13 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await wrapper.setProps({ orientationUpdate: { key: 1, pictureIds: [7] } });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
 
     metadataOrientation = 6;
     await wrapper.setProps({ orientationUpdate: { key: 2, pictureIds: [7] } });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg?v=o6");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg?v=o6");
   });
 
   // Defect 2, end to end. `applyRotatedCards` hands the grid a NEW
@@ -186,7 +186,7 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await wrapper.setProps({ orientationUpdate: { key: 1, pictureIds: [7] } });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
 
     // What ImageGrid.applyRotatedCards does when it lands the rotate.
     await wrapper.setProps({
@@ -195,7 +195,7 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await flush();
     await flush();
 
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
   });
 
   // The signal names the pictures it turned and the watcher is gated on them, so
@@ -215,7 +215,7 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await flush();
 
     expect(getMock.mock.calls.length).toBe(before);
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg?v=o6");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg?v=o6");
   });
 
   it("re-reads the boxes and the text when the open picture is turned", async () => {
@@ -278,7 +278,7 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await flush();
     await flush();
 
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
     expect(callsMatching("/detections")).toBeGreaterThan(detectionsBefore);
     expect(callsMatching("/faces")).toBeGreaterThan(facesBefore);
   });
