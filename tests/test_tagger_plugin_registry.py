@@ -13,6 +13,7 @@ from pixlstash.tagger_plugins import florence2, joycaption
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 
 
 EXPECTED_PLUGINS = {"wd14", "pixlstash_tagger", "florence2", "joycaption"}
@@ -466,6 +467,68 @@ def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeyp
         sizes(lambda: describer.tag_images([path], {})),
         sizes(lambda: describer.generate_descriptions([path], {})),
     ] == [{(1280, 960)}] * 4
+
+
+def test_florence_reads_and_detects_in_a_large_jpeg_decoded_at_a_reduced_scale(
+    tmp_path, monkeypatch
+):
+    """Text reading and object detection decode a large JPEG at a reduced
+    scale too, and a detection box still comes back in the picture's own size,
+    upright, also when the reduced decode is square or the picture is a TIFF,
+    which opens turned."""
+    upright = str(tmp_path / "upright.jpg")
+    turned = str(tmp_path / "turned.jpg")
+    Image.new("RGB", (2560, 2048), "white").save(upright, quality=90)
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (2560, 2048), "white").save(turned, quality=90, exif=exif)
+    decoded = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        decoded.append(image.size)
+        return _resize(image, max_dim)
+
+    class Processor:
+        tokenizer = SimpleNamespace(pad_token_id=0)
+
+        def __call__(self, text, images, **_kwargs):
+            return {"input_ids": None, "pixel_values": None}
+
+        def batch_decode(self, generated, **_kwargs):
+            return [""] * len(generated)
+
+        def post_process_generation(self, _text, task, image_size):
+            if task == "<OCR_WITH_REGION>":
+                return {}
+            return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = Processor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0, 0])
+
+    florence.read_text([upright])
+    boxes = florence.detect_objects([upright, turned])
+
+    assert decoded == [(1280, 1024), (1280, 1024), (1024, 1280)]
+    assert boxes == {
+        upright: [("page", [0, 0, 2560, 2048], None)],
+        turned: [("page", [0, 0, 2048, 2560], None)],
+    }
+
+    # 72 x 65 decodes at 1/8 as 9 x 9, which a quarter turn leaves 9 x 9.
+    square = str(tmp_path / "square.jpg")
+    tiff = str(tmp_path / "turned.tif")
+    Image.new("RGB", (72, 65), "white").save(square, quality=90, exif=exif)
+    Image.new("RGB", (72, 65), "white").save(tiff, exif=exif)
+    decoded.clear()
+    boxes = florence.detect_objects([square, tiff], max_dim=8)
+
+    assert decoded[0] == (9, 9)
+    assert boxes == {
+        square: [("page", [0, 0, 65, 72], None)],
+        tiff: [("page", [0, 0, 65, 72], None)],
+    }
 
 
 def test_florence_loads_a_caption_batch_side_by_side(tmp_path, monkeypatch):
