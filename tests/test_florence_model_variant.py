@@ -299,6 +299,24 @@ class TestEngineReadsTheSetting:
 
         assert service._max_tokens == 120
 
+    def test_captioning_uses_the_default_for_a_max_new_tokens_that_is_not_a_number(
+        self,
+    ):
+        """The settings API stores a plugin parameter without checking its type."""
+        service = _service()
+        engine = SimpleNamespace(
+            _tagger_settings={
+                "plugins": {"florence2": {"params": {"max_new_tokens": "many"}}}
+            },
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
+
     def test_reads_the_configured_variant(self):
         settings = {"plugins": {"florence2": {"params": {"model_variant": "large-ft"}}}}
         assert self._variant_for(settings) == "large-ft"
