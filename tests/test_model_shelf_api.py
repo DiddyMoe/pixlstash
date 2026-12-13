@@ -9003,6 +9003,39 @@ def test_a_shelf_cover_pick_the_hub_refuses_moves_no_attachment(shelf_env, monke
     assert _attachments_by_model(shelf_env) == before
 
 
+def test_a_refused_shelf_cover_pick_puts_back_no_row_of_a_person_deleted_meanwhile(
+    shelf_env, monkeypatch
+):
+    """Deleting a person deletes their rows, and the next person created gets
+    their id. One deleted while the hub refuses the cover gets no row back;
+    the rest go back as they were."""
+    stack_id, old, new, _own_set = _a_stack_whose_cover_carries_a_set_and_a_character(
+        shelf_env
+    )
+    r = shelf_env.owner.post(f"{API}/characters", json={"name": "Deleted meanwhile"})
+    assert r.status_code in {200, 201}, r.text
+    gone = r.json().get("id") or r.json()["character"]["id"]
+    _attach(shelf_env.server, old["sha256"], "character", gone)
+    before = _attachments_by_model(shelf_env)
+
+    def deleted_then_locked(hub, stack_id, model_id):
+        r = shelf_env.owner.delete(f"{API}/characters/{gone}")
+        assert r.status_code == 200, r.text
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(vault_module, "set_cover", deleted_then_locked)
+    failing = TestClient(shelf_env.server.api, raise_server_exceptions=False)
+    failing.cookies = shelf_env.owner.cookies
+    r = failing.patch(
+        f"{API}/model-stacks/{stack_id}/cover", json={"model_id": new["id"]}
+    )
+
+    assert r.status_code == 500, r.text
+    assert _attachments_by_model(shelf_env) == {
+        model_id: rows - {("character", gone)} for model_id, rows in before.items()
+    }
+
+
 def test_a_shelf_cover_pick_leaves_a_deleted_sets_row_where_it_was(shelf_env):
     """Deleting a set leaves its rows. One on the old cover neither refuses
     the pick nor moves: the live set and character move, and it stays."""

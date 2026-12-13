@@ -302,7 +302,10 @@ def _put_back_cover_attachments(
 ) -> None:
     """Undo `_move_cover_attachments`, in one transaction: each row in *moved*
     goes back on *old_sha*, and off *new_sha* where the move added it. No other
-    row is written."""
+    row is written.
+
+    A person deleted since gets no row back: deleting one deletes their rows,
+    and the next person created gets their id."""
 
     def write(session: Session) -> None:
         for entity_type, entity_id, added in moved:
@@ -314,6 +317,11 @@ def _put_back_cover_attachments(
                         AdapterAttachment.entity_id == entity_id,
                     )
                 )
+            if (
+                entity_type == ENTITY_CHARACTER
+                and session.get(Character, entity_id) is None
+            ):
+                continue
             session.add(
                 AdapterAttachment(
                     adapter_sha256=old_sha,
