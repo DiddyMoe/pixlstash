@@ -2664,8 +2664,8 @@ only gains tables and columns older builds ignore (`hub/schema.py`).
 
 `Snapshot.relative_path` and `Picture.file_path` are database values, so a
 faulty import, a bug, or a restored archive can put a path in them that points
-outside the library. They are contained **before a destructive operation**,
-never on the read path:
+outside the library. They are contained **before a destructive operation**
+and on the reads in the list below:
 
 - **Snapshot file paths** (`relative_path` / manifest / hashes) go through
   `resolve_path_within(vault_root, …)` at every read/delete site (retention
@@ -2705,7 +2705,7 @@ never on the read path:
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
-  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
@@ -2770,12 +2770,14 @@ never on the read path:
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**Reads are deliberately not contained.** `resolve_picture_path` does not
-police where a picture lives. Whoever can write the vault DB can read those
-files directly, so refusing to serve them buys little, while a false refusal
-(an orphaned reference-folder row, a moved mount, a path-mapper form) presents
-to a desktop user as their pictures failing to load. Over-blocking a delete
-strands a file and is recoverable; over-blocking a read breaks the library.
+**The background tasks' reads and the bookkeeping uses are not contained.**
+`resolve_picture_path` does not police where a picture lives. The background
+tasks read a picture through it, and the uses of a stored path that read no
+bytes (existence checks, keys, paths shown to the owner) go through it too. A
+false refusal there (an orphaned reference-folder row, a moved mount, a
+path-mapper form) presents to a desktop user as their pictures failing to load.
+Over-blocking a delete strands a file and is recoverable; over-blocking a read
+breaks the library.
 Caption files are the exception: `caption_file_utils` reads one only when it
 resolves inside the folder being read, because it is found by its name in that
 folder rather than taken from the database, and its text becomes the picture's
