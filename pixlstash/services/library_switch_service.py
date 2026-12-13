@@ -23,6 +23,7 @@ worse, a plausible answer from the wrong library.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -52,6 +53,7 @@ from pixlstash.services.library_downgrade import (
     LAST_RELEASE,
     downgrade_vault_file,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
 from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
@@ -635,6 +637,9 @@ class LibrarySwitchService:
                     )
                 os.replace(temporary, permanent)
                 renamed = True
+                # The hub can be on another drive, so nothing else orders the
+                # rename before the cleared mark reaches the disk.
+                _fsync_directory(folder)
                 # After the rename, never before: `Library.vault_path` reads
                 # this mark to decide which file it means, so clearing it first
                 # would point every reader at a vault.db that is not there yet.
@@ -642,9 +647,12 @@ class LibrarySwitchService:
             except Exception as exc:
                 # Reopen whichever name the database has now. The rename is the
                 # only step between the two, so this is a two-case recovery.
-                self._reopen_after_promotion(
-                    registry.by_uuid(library.uuid), renamed=renamed
-                )
+                current = registry.by_uuid(library.uuid)
+                if renamed:
+                    # The mark names the temporary file until it is cleared,
+                    # and clearing it is the step that failed.
+                    current = dataclasses.replace(current, pending_import_at=None)
+                self._reopen_after_promotion(current, renamed=renamed)
                 if isinstance(exc, LibrarySwitchError):
                     raise
                 raise LibrarySwitchError(
