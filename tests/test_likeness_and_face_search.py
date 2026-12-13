@@ -15,6 +15,7 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
+from pixlstash.routes.pictures import _face_search as _face_search_module
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
@@ -1578,8 +1579,17 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
 
 
-def test_likeness_search_encodes_an_uploaded_photo_as_it_is_shown(set_env, monkeypatch):
-    """A photo a phone stored on its side is searched upright."""
+def _photo_stored_on_its_side():
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Stored 40x20, shown 20x40.
+    photo = BytesIO()
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(photo, format="JPEG", exif=exif)
+    return photo.getvalue()
+
+
+def test_likeness_search_encodes_an_uploaded_photo_as_stored(set_env, monkeypatch):
+    """The library's CLIP embeddings are made from each picture as stored, so
+    an upload is compared with them as stored too."""
     client, _server, _ids, _sets = set_env
     sizes = []
 
@@ -1587,17 +1597,38 @@ def test_likeness_search_encodes_an_uploaded_photo_as_it_is_shown(set_env, monke
         sizes.append(pil_image.size)
         return np.array([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
 
-    exif = Image.Exif()
-    exif[0x0112] = 6  # Stored 40x20, shown 20x40.
-    photo = BytesIO()
-    Image.new("RGB", (40, 20), (200, 30, 30)).save(photo, format="JPEG", exif=exif)
     monkeypatch.setattr(_likeness_search_module, "_encode_query_image", spy_encode)
     resp = client.post(
         f"{API_PREFIX}/pictures/likeness-search",
-        files=[("files", ("side.jpg", photo.getvalue(), "image/jpeg"))],
+        files=[("files", ("side.jpg", _photo_stored_on_its_side(), "image/jpeg"))],
     )
 
     assert resp.status_code == 200, resp.text
+    assert sizes == [(40, 20)], sizes
+
+
+def test_face_search_reads_an_uploaded_photo_as_it_is_shown(set_env, monkeypatch):
+    """A photo a phone stored on its side has its faces read upright, as the
+    library's faces are."""
+    client, server, _ids, _sets = set_env
+    sizes = []
+    real_open = _face_search_module.open_search_image
+
+    def spy_open(*args, **kwargs):
+        image, pixels_used = real_open(*args, **kwargs)
+        sizes.append(image.size)
+        return image, pixels_used
+
+    monkeypatch.setattr(_face_search_module, "open_search_image", spy_open)
+    # No engine, so the request stops after the decode instead of loading the
+    # face detector.
+    monkeypatch.setattr(server.vault, "_engine", None)
+    resp = client.post(
+        f"{API_PREFIX}/pictures/face-search",
+        files=[("files", ("side.jpg", _photo_stored_on_its_side(), "image/jpeg"))],
+    )
+
+    assert resp.status_code == 503, resp.text
     assert sizes == [(20, 40)], sizes
 
 

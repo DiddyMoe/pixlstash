@@ -126,14 +126,14 @@ def check_search_upload_count(files: Sequence) -> None:
 
 
 def open_search_image(
-    raw_bytes: bytes, idx: int, pixels_used: int
+    raw_bytes: bytes, idx: int, pixels_used: int, *, upright: bool = True
 ) -> tuple[Image.Image, int]:
     """Decode one uploaded search image to RGB, after its pixel count is checked.
 
     The size is read from the header before any pixel is decoded, so an image
     over budget is refused without being inflated. Returns the RGB image, turned
-    upright by its EXIF orientation, and the request's running pixel total
-    including this image.
+    upright by its EXIF orientation unless ``upright`` is false, and the
+    request's running pixel total including this image.
     """
     try:
         probe = Image.open(BytesIO(raw_bytes))
@@ -171,7 +171,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = exif_transposed(probe).convert("RGB")
+        rgb = (exif_transposed(probe) if upright else probe).convert("RGB")
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",
