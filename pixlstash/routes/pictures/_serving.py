@@ -24,6 +24,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -368,9 +369,15 @@ def register_routes(router, server):
                         if strip:
                             return _stripped_file_response(wm_cache_path, media_type)
                         stat = os.stat(wm_cache_path)
-                        etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
+                        etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}"'
                         if request.headers.get("if-none-match") == etag:
-                            return Response(status_code=304)
+                            return Response(
+                                status_code=304,
+                                headers={
+                                    "ETag": etag,
+                                    "Cache-Control": "no-cache, must-revalidate",
+                                },
+                            )
                         resp = FileResponse(wm_cache_path, media_type=media_type)
                         resp.headers["ETag"] = etag
                         # Revalidate like every other branch of this route. The
@@ -391,7 +398,20 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if is_heic or apply_wm or needs_transpose:
+            # The render follows from the file and its recorded turn, which can
+            # change without the file. A watermark can change without either,
+            # so a watermarked render gets no validator. A stripped render gets
+            # its own, as the stored file does.
+            headers = {"Cache-Control": "no-cache, must-revalidate"}
             try:
+                if not apply_wm:
+                    st = os.stat(file_path)
+                    suffix = STRIPPED_ETAG_SUFFIX if strip else ""
+                    headers["ETag"] = (
+                        f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}{suffix}"'
+                    )
+                    if request.headers.get("if-none-match") == headers["ETag"]:
+                        return Response(status_code=304, headers=headers)
                 encoded_bytes, out_mime = derived_render(
                     file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
                 )
@@ -427,8 +447,8 @@ def register_routes(router, server):
             response = Response(
                 content=encoded_bytes,
                 media_type=out_mime,
+                headers=headers,
             )
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
@@ -438,17 +458,12 @@ def register_routes(router, server):
             if response.status_code == 304:
                 return response
         else:
-            response = FileResponse(file_path, media_type=media_type)
-            try:
-                stat = os.stat(file_path)
-                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-                response.headers["ETag"] = etag
-                response.headers["Last-Modified"] = formatdate(
-                    stat.st_mtime, usegmt=True
-                )
-                response.headers["Cache-Control"] = "no-cache, must-revalidate"
-            except OSError:
-                response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response = conditional_file_response(
+                request,
+                file_path,
+                media_type=media_type,
+                cache_control="no-cache, must-revalidate",
+            )
         response.headers["X-Content-Type-Options"] = "nosniff"
         if pic.original_file_name:
             # Suggest the original filename when using "Save image as" in the browser.

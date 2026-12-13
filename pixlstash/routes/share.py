@@ -12,7 +12,7 @@ import logging
 import os
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.routes.pictures._serving import (
@@ -22,6 +22,7 @@ from pixlstash.routes.pictures._serving import (
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,14 @@ def create_router(server) -> APIRouter:
                 )
             response = Response(content=content, media_type=media_type)
         else:
-            response = FileResponse(file_path, media_type=media_type)
+            response = conditional_file_response(
+                request,
+                file_path,
+                media_type=media_type,
+                cache_control="no-cache, must-revalidate",
+            )
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
