@@ -52,6 +52,7 @@ from send2trash import TrashPermissionError
 from sqlmodel import Session, delete
 
 from pixlstash import auth
+from pixlstash import vault as vault_module
 from pixlstash.authz.policy import AccessPolicy
 from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.database import DBPriority
@@ -82,7 +83,7 @@ from pixlstash.server import Server
 from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads, model_mover
-from pixlstash.services import model_shelf_service, model_workflow_sets
+from pixlstash.services import model_shelf_service, model_workflow_sets, stack_detector
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -8752,6 +8753,161 @@ def test_choosing_a_cover_over_http_reorders_the_run(shelf_env):
     }
     assert rows[dana]["stack_position"] == 0
     assert rows[alice]["stack_position"] == 1
+
+
+def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
+    """A cover picked on the shelf is "Use this step": the set the run trained
+    for loads the new cover. A run of another library moves nothing, since its
+    set id names nothing in this vault."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('alice-run', ?, 'Alice run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+
+    def pick(model_id):
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": model_id}
+        )
+        assert r.status_code == 200, r.text
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        return {row["id"]: row["attachments"] for row in rows}
+
+    try:
+        attached = pick(dana)
+        assert (attached[dana], attached[alice]) == (the_set, [])
+
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE training_run SET library_uuid = 'another-library' WHERE id = ?",
+                (run_id,),
+            )
+        attached = pick(alice)
+        assert (attached[dana], attached[alice]) == (the_set, [])
+
+        # A set deleted since the run leaves its id on the run: a 409 naming
+        # it, as "Use this step" answers.
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE training_run SET library_uuid = ?, set_id = ? WHERE id = ?",
+                (server.vault.library_uuid, shelf_env.set_id + 1000, run_id),
+            )
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
+        )
+        assert r.status_code == 409, r.text
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
+def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(shelf_env):
+    """The model picked still carries a set deleted since, so it cannot take
+    the run's set (409), and nothing moves: the set keeps the run's LoRA it
+    had and the stack its cover."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    r = shelf_env.owner.post(f"{API}/picture_sets", json={"name": "Deleted since"})
+    assert r.status_code in {200, 201}, r.text
+    deleted = r.json()["picture_set"]["id"]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    _attach(server, ADAPTER_NO_BASE_2, "set", deleted)
+    r = shelf_env.owner.delete(f"{API}/picture_sets/{deleted}")
+    assert r.status_code == 200, r.text
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('refused-run', ?, 'Refused run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+    try:
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
+        )
+
+        assert r.status_code == 409, r.text
+        rows = {
+            row["id"]: row
+            for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        }
+        assert rows[alice]["attachments"] == [
+            {"entity_type": "set", "entity_id": shelf_env.set_id}
+        ]
+        assert rows[alice]["stack_position"] == 0
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
+def test_a_cover_pick_whose_model_leaves_the_stack_meanwhile_moves_nothing(
+    shelf_env, monkeypatch
+):
+    """Another request takes the model picked out of the stack after the run's
+    set moved to it and before the cover moves: the pick is a 404, and the set
+    is back on the LoRA it was on."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('released-run', ?, 'Released run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+
+    def released_first(hub, stack_id, model_id):
+        stack_detector.remove_member(hub, stack_id, model_id)
+        return stack_detector.set_cover(hub, stack_id, model_id)
+
+    monkeypatch.setattr(vault_module, "set_cover", released_first)
+    try:
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
+        )
+
+        assert r.status_code == 404, r.text
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        attached = {row["id"]: row["attachments"] for row in rows}
+        assert (attached[alice], attached[dana]) == (the_set, [])
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
 
 
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
