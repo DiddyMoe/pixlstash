@@ -1675,6 +1675,36 @@ def test_the_one_shot_import_hands_its_thread_files_on_disk(owner_server, monkey
     assert not os.path.exists(staging_dir)
 
 
+def test_the_one_shot_import_stages_its_uploads_off_the_event_loop(
+    owner_server, monkeypatch
+):
+    """Small uploads are held in memory, so reading them never yields; written
+    on the loop, a slow library disk would stall every other request."""
+    srv, client = owner_server
+    staging_root = os.path.join(srv.vault.image_root, ".staging")
+    on_loop = []
+
+    def recording_open(path, mode="r", *args, **kwargs):
+        if "w" in mode and str(path).startswith(staging_root):
+            on_loop.append(_loop_running())
+        return open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(import_routes, "open", recording_open, raising=False)
+    zipped = _zip_bytes({"b.png": _png_bytes((64, 65, 66))})
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("a.png", _png_bytes((61, 62, 63)), "image/png")),
+            ("file", ("b.zip", zipped, "application/zip")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    status = wait_for_import_task(client, r.json()["task_id"])
+
+    assert status["status"] == "completed", status
+    assert on_loop == [False, False]
+
+
 def test_a_one_shot_upload_the_disk_cannot_take_is_refused_with_507(
     owner_server, monkeypatch
 ):

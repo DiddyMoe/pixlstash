@@ -209,6 +209,18 @@ def _remove_import_staging_dir(staging_dir: str) -> None:
         logger.warning("Could not remove import staging dir %s: %s", staging_dir, exc)
 
 
+def _write_staged_bytes(path: str, data: bytes) -> None:
+    """Write a zip member's bytes into a one-shot import's staging dir."""
+    with open(path, "wb") as out:
+        out.write(data)
+
+
+def _copy_upload_to_staging(upload_file, path: str) -> None:
+    """Copy a spooled upload, from its start, into a one-shot import's staging dir."""
+    with open(path, "wb") as out:
+        shutil.copyfileobj(upload_file, out, 1024 * 1024)
+
+
 def _file_failure_reason(exc: OSError | ValueError) -> str:
     """The sentence an import status gives for a file that raised *exc*."""
     if isinstance(exc, ValueError):
@@ -543,6 +555,7 @@ def register_routes(router, server):
         logger.debug("Importing pictures to folder: " + str(dest_folder))
         os.makedirs(dest_folder, exist_ok=True)
         uploaded_files = []
+        total_import_bytes = 0
         # Captions and media are paired by ``(folder, stem)``: a caption only
         # tags media with its stem in the same folder. A plain upload has no
         # folder; a zip member's folder is its directory inside the archive.
@@ -550,6 +563,9 @@ def register_routes(router, server):
         sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
         if file is not None:
+            # Staged files are written on a worker thread: small uploads are
+            # held in memory, so reading them never yields, and a slow library
+            # disk would stall every other request.
             for upload in file:
                 if not upload.filename:
                     continue
@@ -619,8 +635,8 @@ def register_routes(router, server):
                                 path = os.path.join(
                                     staging_dir, f"{len(uploaded_files)}{inner_ext}"
                                 )
-                                with open(path, "wb") as out:
-                                    out.write(data)
+                                await asyncio.to_thread(_write_staged_bytes, path, data)
+                                total_import_bytes += len(data)
                                 uploaded_files.append((path, inner_ext, base_name))
                                 uploaded_file_keys.append(sidecar_key)
                                 added += 1
@@ -650,9 +666,8 @@ def register_routes(router, server):
                         )
                         continue
                     path = os.path.join(staging_dir, f"{len(uploaded_files)}{ext}")
-                    with open(path, "wb") as out:
-                        while chunk := await upload.read(1024 * 1024):
-                            out.write(chunk)
+                    await asyncio.to_thread(_copy_upload_to_staging, upload_file, path)
+                    total_import_bytes += upload_size
                     uploaded_files.append((path, ext, upload.filename))
                     uploaded_file_keys.append(
                         ("", _normalise_sidecar_stem(upload.filename))
@@ -668,15 +683,12 @@ def register_routes(router, server):
                 detail="No valid media files found for import",
             )
 
-        total_import_bytes_log = sum(
-            os.path.getsize(path) for path, *_ in uploaded_files
-        )
         logger.info(
             "Import request received: files=%d, sidecar_txt=%d, project_id=%s, total_bytes=%d",
             len(uploaded_files),
             len(sidecar_text_by_key),
             project_id,
-            total_import_bytes_log,
+            total_import_bytes,
         )
 
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
@@ -691,7 +703,6 @@ def register_routes(router, server):
                 if parsed_tags:
                     sidecar_tags_by_key[sidecar_key] = parsed_tags
 
-        total_import_bytes = sum(os.path.getsize(path) for path, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
         required_bytes = int(total_import_bytes * 1.1)  # 10% headroom
         if required_bytes > free_bytes:
