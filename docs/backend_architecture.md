@@ -2710,9 +2710,9 @@ never on the read path:
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
-  runs on, the location views' reads and the import's duplicate check (a
-  candidate it refuses is not a match). The original-file route keeps its
-  own 503 for an unreadable list.
+  runs on, the location views' reads, the import's duplicate check (a
+  candidate it refuses is not a match) and the seed a retained ghost keeps.
+  The original-file route keeps its own 503 for an unreadable list.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

@@ -1487,6 +1487,61 @@ def test_import_dedup_matches_a_reference_picture_and_not_an_outside_one(
     assert len(new) == 1
 
 
+def test_a_ghost_keeps_the_seed_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A retained ghost's seed is read only from a file the library holds.
+    Positive control: a reference picture's seed is kept."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    thumbnails = []
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(path))
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        thumbnails.append(thumb)
+    _add_reference_folder(server, str(folder))
+    candidates = [
+        GhostCandidate(1, "sha-ok", "instance", None, None, str(ok)),
+        GhostCandidate(2, "sha-outside", "instance", None, None, str(outside_file)),
+    ]
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*thumbnails)
+    assert seeds == {"sha-ok": "4242", "sha-outside": None}
+
+
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
     server, tmp_path, monkeypatch
 ):

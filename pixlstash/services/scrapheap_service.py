@@ -2016,6 +2016,7 @@ def purge_scrapheap_pictures(
             sorted(hashes),
             priority=DBPriority.IMMEDIATE,
         ),
+        resolve_source=vault.library_picture_path,
     )
     if ghosts_kept:
         # The DELETE above already queued these hashes, but a drain may have
