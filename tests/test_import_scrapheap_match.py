@@ -701,16 +701,22 @@ def test_staging_status_is_owner_only_and_the_owner_still_polls_it(owner_server)
 # ---------------------------------------------------------------------------
 
 
+def _force_sampled_hash(monkeypatch, digest: str) -> None:
+    """Give every file the sampled hash *digest*.
+
+    The one-shot import hashes each file from disk and checks that hash again
+    on the bytes it writes, so both entry points must return it.
+    """
+    for name in ("calculate_hash_from_file_path", "calculate_hash_from_bytes"):
+        monkeypatch.setattr(ImageUtils, name, staticmethod(lambda *_args: digest))
+
+
 def test_one_shot_same_size_sampled_collision_imports_both(owner_server, monkeypatch):
     srv, client = owner_server
     first = _bmp_bytes((1, 2, 3))
     second = _bmp_bytes((4, 5, 6))
     assert len(first) == len(second)
-    monkeypatch.setattr(
-        ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
-    )
+    _force_sampled_hash(monkeypatch, "forced-sampled-collision")
 
     status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
 
@@ -726,11 +732,7 @@ def test_one_shot_different_size_sampled_collision_imports_both(
     first = _bmp_bytes((7, 8, 9), (48, 48))
     second = _bmp_bytes((7, 8, 9), (49, 48))
     assert len(first) != len(second)
-    monkeypatch.setattr(
-        ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
-    )
+    _force_sampled_hash(monkeypatch, "forced-sampled-collision")
 
     status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
 
@@ -746,11 +748,7 @@ def test_full_hash_mismatch_does_not_restore_from_the_scrapheap(
     old = _bmp_bytes((10, 20, 30))
     different = _bmp_bytes((30, 20, 10))
     assert len(old) == len(different)
-    monkeypatch.setattr(
-        ImageUtils,
-        "calculate_hash_from_bytes",
-        staticmethod(lambda _data: "forced-sampled-collision"),
-    )
+    _force_sampled_hash(monkeypatch, "forced-sampled-collision")
 
     assert _one_shot_import(client, [("old.bmp", old)])["imported_count"] == 1
     _scrapheap(client, _picture_ids(srv)[0])

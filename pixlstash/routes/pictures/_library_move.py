@@ -143,14 +143,12 @@ def _copy_into(target, source, row) -> str:
     source_path = source.library_picture_path(row.file_path)
     if source_path is None:
         raise FileNotFoundError(f"Picture {row.id} has no file in this library.")
-    with open(source_path, "rb") as handle:
-        data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
     # The helper checks known matches before creating any file or thumbnail;
     # only fingerprints in `created` have written artifacts to clean up.
     fingerprints, existing, scrapheaped, created = _create_picture_imports(
         SimpleNamespace(vault=target),
-        [(data, ext, row.original_file_name)],
+        [(source_path, ext, row.original_file_name)],
         target.image_root,
     )
     fingerprint = fingerprints[0]
