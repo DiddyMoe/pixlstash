@@ -48,7 +48,6 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
-from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -902,11 +901,9 @@ def register_routes(router, server):
         ids_int = []
         for raw_id in ids:
             try:
-                picture_id = json_id(raw_id)
+                ids_int.append(json_id(raw_id))
             except (TypeError, ValueError):
                 continue
-            if abs(picture_id) <= _SQLITE_MAX_INT:
-                ids_int.append(picture_id)
 
         penalised_tag_map = defaultdict(list)
         if ids_int and penalised_tag_set:

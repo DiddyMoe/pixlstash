@@ -43,7 +43,6 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
     prepare_smart_score_inputs,
 )
-from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.request_origin import require_client_batch_id
@@ -612,15 +611,12 @@ def create_router(server) -> APIRouter:
         ids = []
         for raw_id in raw_ids:
             try:
-                picture_id = json_id(raw_id)
-                if abs(picture_id) > _SQLITE_MAX_INT:
-                    raise OverflowError
-            except (TypeError, ValueError, OverflowError):
+                ids.append(json_id(raw_id))
+            except (TypeError, ValueError):
                 raise HTTPException(
                     status_code=400,
                     detail="picture_ids must be integers",
                 )
-            ids.append(picture_id)
         if not ids:
             raise HTTPException(status_code=400, detail="picture_ids must not be empty")
         return ids

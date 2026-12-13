@@ -2205,9 +2205,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
             picture_ids = [json_id(i) for i in raw_ids]
-            if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
-                raise OverflowError
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
             )
@@ -2315,9 +2313,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
             picture_ids = [json_id(i) for i in raw_ids]
-            if any(abs(i) > _SQLITE_MAX_INT for i in picture_ids):
-                raise OverflowError
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
             )
