@@ -1516,11 +1516,12 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 12: a photo stored on its side is cut as shown. (11 made the
-            # automatic crop the best-ranked picture's face; 10 tightened it to
-            # the detector's face box; 9 made it WebP; 8 added
+            # 13: the crop records the file it was cut from and that file's
+            # modification time. (12 cut a photo stored on its side as shown;
+            # 11 made the automatic crop the best-ranked picture's face; 10
+            # tightened it to the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 12
+            thumbnail_cache_version = 13
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1603,6 +1604,12 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    cropped = server.vault.db.run_immediate_read_task(
+                        Picture.find,
+                        id=meta.get("cropped_picture_id"),
+                        select_fields=["file_path"],
+                        include_deleted=True,
+                    )
                     # The crop can come from a fallback picture rather than
                     # ``picture_id``, so a link also needs it still in its grant.
                     if (
@@ -1613,6 +1620,18 @@ def create_router(server) -> APIRouter:
                         and (
                             scope_allowed is None
                             or meta.get("cropped_picture_id") in scope_allowed
+                        )
+                        # The recorded file is the one that picture still lives
+                        # at (a layout move repoints the row); a rotate rewrites
+                        # it in place, and one that cannot be reached (an
+                        # offline drive) keeps the crop.
+                        and cropped
+                        and server.vault.library_picture_path(cropped[0].file_path)
+                        == meta["crop_path"]
+                        and (
+                            not os.path.exists(meta["crop_path"])
+                            or os.stat(meta["crop_path"]).st_mtime_ns
+                            == meta["crop_mtime_ns"]
                         )
                     ):
                         return conditional_file_response(
@@ -1728,6 +1747,9 @@ def create_router(server) -> APIRouter:
                     status_code=404, detail="Failed to crop face thumbnail"
                 )
             try:
+                # Taken before the read, so a rewrite during it leaves the older
+                # time and the next request cuts the crop again.
+                crop_mtime_ns = os.stat(picture_path).st_mtime_ns
                 if VideoUtils.is_video_file(picture_path):
                     frame_bgr = VideoUtils.read_first_video_frame_bgr(picture_path)
                     if frame_bgr is None:
@@ -1776,6 +1798,8 @@ def create_router(server) -> APIRouter:
                         meta_payload = dict(best_picture)
                         meta_payload["cropped_picture_id"] = best_pic.id
                         meta_payload["version"] = thumbnail_cache_version
+                        meta_payload["crop_path"] = picture_path
+                        meta_payload["crop_mtime_ns"] = crop_mtime_ns
                         json.dump(meta_payload, handle)
                 except Exception as exc:
                     logger.debug(
