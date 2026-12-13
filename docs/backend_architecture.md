@@ -13486,6 +13486,10 @@ A cover picked on the shelf (`PATCH /model-stacks/{stack_id}/cover`,
 of the open library moves the attachment as `choose_training_cover` does.
 Picking the bare final records the run's last step. The live view then shows
 the step the owner chose last.
+On any other stack, a run of another library's included, the new cover takes
+every set and character the old cover is attached to, in one vault write before
+`set_cover`; the row of a set deleted since stays on the old cover, and when
+`set_cover` raises the moved rows go back.
 
 ### 25.19 The Train dialog's preview: dataset checks and resolve (#2119)
 

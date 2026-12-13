@@ -29,9 +29,9 @@ missing code.
 Authorization: all five routes are ``OWNER_ONLY``, declared in
 ``pixlstash/authz/registry.py`` and never inline. None touches the host
 filesystem - detection reads `model` rows the scan already wrote, and applying,
-fusing, unstacking, covering and releasing write hub columns, and covering a
-trained run's model also its vault attachment - so none belongs on the §16.3
-locality tier that ``model-moves`` and the import block sit on.
+fusing, unstacking, covering and releasing write hub columns, and covering also
+moves vault attachment rows - so none belongs on the §16.3 locality tier that
+``model-moves`` and the import block sit on.
 They surface folder ids, not paths.
 """
 
@@ -393,6 +393,11 @@ def create_router(server) -> APIRouter:
             "it answers 409, with the cover where it was, when that set or "
             "character, or one a model of the run is still attached to, has "
             "been deleted since.\n\n"
+            "**Any other model takes the old cover's attachments.** On a stack "
+            "of no training run of this library, every set and character the "
+            "old cover is attached to loads the new cover instead. The new cover "
+            "keeps its own, and so do the other members. The row of a set "
+            "deleted since stays on the old cover and refuses nothing.\n\n"
             "Nothing on disk is touched. A `model_id` that is not in this stack "
             "is a 404 and nothing is written."
         ),

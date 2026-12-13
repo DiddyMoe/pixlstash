@@ -247,6 +247,94 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
         raise
 
 
+def _move_cover_attachments(
+    vault, old_sha: str, new_sha: str
+) -> list[tuple[str, int, bool]]:
+    """Move every set and character *old_sha* is attached to onto *new_sha*,
+    in one transaction. *new_sha* keeps the rows it carries.
+
+    Each row is written on its own, so the row of a set deleted since (deleting
+    a set leaves its rows) neither refuses the move nor moves: it stays on the
+    model that carries it.
+
+    Returns:
+        Each row moved, ``(entity_type, entity_id, added)``, *added* when
+        *new_sha* did not carry it before, for `_put_back_cover_attachments`.
+    """
+
+    def write(session: Session) -> list[tuple[str, int, bool]]:
+        held = {
+            tuple(row)
+            for row in session.exec(
+                select(
+                    AdapterAttachment.entity_type, AdapterAttachment.entity_id
+                ).where(AdapterAttachment.adapter_sha256 == new_sha)
+            ).all()
+        }
+        rows = session.exec(
+            select(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == old_sha)
+        ).all()
+        moved = []
+        for row in rows:
+            table = Character if row.entity_type == ENTITY_CHARACTER else PictureSet
+            if session.get(table, row.entity_id) is None:
+                continue
+            added = (row.entity_type, row.entity_id) not in held
+            if added:
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=new_sha,
+                        entity_type=row.entity_type,
+                        entity_id=row.entity_id,
+                        created_at=datetime.datetime.now(datetime.timezone.utc),
+                    )
+                )
+            moved.append((row.entity_type, row.entity_id, added))
+            session.delete(row)
+        session.commit()
+        return moved
+
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def _put_back_cover_attachments(
+    vault, old_sha: str, new_sha: str, moved: list[tuple[str, int, bool]]
+) -> None:
+    """Undo `_move_cover_attachments`, in one transaction: each row in *moved*
+    goes back on *old_sha*, and off *new_sha* where the move added it. No other
+    row is written.
+
+    A person deleted since gets no row back: deleting one deletes their rows,
+    and the next person created gets their id."""
+
+    def write(session: Session) -> None:
+        for entity_type, entity_id, added in moved:
+            for sha256 in (old_sha, new_sha) if added else (old_sha,):
+                session.exec(
+                    delete(AdapterAttachment).where(
+                        AdapterAttachment.adapter_sha256 == sha256,
+                        AdapterAttachment.entity_type == entity_type,
+                        AdapterAttachment.entity_id == entity_id,
+                    )
+                )
+            if (
+                entity_type == ENTITY_CHARACTER
+                and session.get(Character, entity_id) is None
+            ):
+                continue
+            session.add(
+                AdapterAttachment(
+                    adapter_sha256=old_sha,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    created_at=datetime.datetime.now(datetime.timezone.utc),
+                )
+            )
+        session.commit()
+
+    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
 def _uncovered_run_lora(hub, run_id: int):
     """The LoRA of a trained run whose stack has no cover: its final, or its
     highest step without one (``id``, ``sha256``).
@@ -1865,8 +1953,10 @@ class Vault:
 
         On a model of one of this library's training runs, the run's LoRA
         attachment moves to it as :meth:`choose_training_cover` moves it. Any
-        other model only takes the cover; so does a run of another library,
-        whose set and character ids name nothing in this vault.
+        other model, a model of another library's run too, takes every set and
+        character the old cover is attached to; the row of a set deleted since
+        stays where it is, and so do the other members' rows. When the cover
+        cannot move, the rows moved go back.
 
         Returns:
             The stack's member ids in their new order, cover first.
@@ -1886,7 +1976,20 @@ class Vault:
                 hub, self._library_uuid, target["training_run_id"]
             )
         if run is None:
-            return set_cover(hub, stack_id, model_id)
+            cover = hub.fetchone(
+                "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+                (stack_id,),
+            )
+            old_sha = cover["sha256"] if cover is not None else None
+            new_sha = target["sha256"] if target is not None else None
+            if not old_sha or not new_sha or old_sha == new_sha:
+                return set_cover(hub, stack_id, model_id)
+            moved = _move_cover_attachments(self, old_sha, new_sha)
+            try:
+                return set_cover(hub, stack_id, model_id)
+            except Exception:
+                _put_back_cover_attachments(self, old_sha, new_sha, moved)
+                raise
         rows = hub.fetchall(
             "SELECT sha256 FROM model WHERE training_run_id = ?", (run["id"],)
         )
