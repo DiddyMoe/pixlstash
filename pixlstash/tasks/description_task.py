@@ -75,18 +75,13 @@ class DescriptionTask(BaseTask):
         self._cpu_spillover_enabled = True
 
     @classmethod
-    def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict
-    ) -> "InferenceEngine":
+    def _acquire_cpu_spillover_engine(cls, tagger_settings: dict) -> "InferenceEngine":
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
                 from pixlstash.inference.engine import InferenceEngine
 
                 logger.debug("DescriptionTask: creating CPU spillover InferenceEngine.")
-                cls._cpu_spillover_engine = InferenceEngine.create(
-                    device="cpu",
-                    image_root=image_root,
-                )
+                cls._cpu_spillover_engine = InferenceEngine.create(device="cpu")
             # The configured captioner and its settings, not the defaults.
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_last_used_at = time.perf_counter()
@@ -212,16 +207,20 @@ class DescriptionTask(BaseTask):
                 picture_ids,
             )
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root, self._workflow.tagger_settings
+                self._workflow.tagger_settings
             )
-            active_workflow = cpu_spillover_engine.description_workflow
+            # Built for every batch with this task's resolver: the spillover
+            # engine is shared by every DescriptionTask.
+            active_workflow = DescriptionWorkflow(
+                cpu_spillover_engine, self._workflow.resolve_source
+            )
 
         descriptions_generated = []
         try:
             # The event is the task's own, not the workflow's: with CPU
-            # spillover the batch runs on a workflow object built fresh on
-            # access (InferenceEngine.description_workflow), so a cancel stored
-            # on the workflow would be set on something nobody is running.
+            # spillover the batch runs on a workflow object built fresh for the
+            # batch, so a cancel stored on the workflow would be set on
+            # something nobody is running.
             batch_results = active_workflow.generate_batch(
                 pictures,
                 engine_override=self._engine_override,

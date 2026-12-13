@@ -722,7 +722,7 @@ class Vault:
             The engine, ready to publish.
         """
         engine = InferenceEngine.create(
-            image_root=self.image_root,
+            resolve_source=self.library_picture_path,
             force_cpu=self._force_cpu,
             fast_captions=self._fast_captions,
             max_vram_gb=self._max_vram_gb,

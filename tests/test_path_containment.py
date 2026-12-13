@@ -1542,6 +1542,45 @@ def test_a_ghost_keeps_the_seed_of_a_reference_picture_and_not_an_outside_one(
     assert seeds == {"sha-ok": "4242", "sha-outside": None}
 
 
+def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture is captioned only from a file the library holds.
+    Positive control: a reference picture is captioned."""
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_png(str(ok))
+    _write_png(str(outside_file))
+    _add_reference_folder(server, str(folder))
+    read = []
+
+    def generate_captions_batch(paths, stop_event=None):
+        read.extend(paths)
+        return {path: "a caption" for path in paths}
+
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            description_batch_size=lambda: 8,
+            generate_captions_batch=generate_captions_batch,
+        ),
+    )
+    pictures = [
+        types.SimpleNamespace(id=1, file_path=str(ok)),
+        types.SimpleNamespace(id=2, file_path=str(outside_file)),
+    ]
+
+    workflow = DescriptionWorkflow(engine, server.vault.library_picture_path)
+    results = workflow.generate_batch(pictures)
+
+    assert read == [str(ok)]
+    assert results == {1: "a caption", 2: None}
+
+
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
     server, tmp_path, monkeypatch
 ):
