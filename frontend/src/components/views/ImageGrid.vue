@@ -10121,10 +10121,12 @@ function suggestSearch({
     emit("clear-search", "");
     // The clear-search emit bumps gridVersion, but that watcher throttles
     // itself to one refresh per 1200ms - and this search is the direct result
-    // of a click, so it must not be the one that gets dropped. Fetching here as
-    // well is safe: the two calls share a fetch key and the second de-dups
-    // against the first.
+    // of a click, so it must not be the one that gets dropped. When that
+    // watcher does refresh, it queues a reload a second out that this load
+    // covers, so the reload is cancelled. With a text query active, the view
+    // watcher's own load still runs as well.
     nextTick(() => {
+      debouncedFetchAllGridImages.cancel();
       void (async () => {
         const outcome = await fetchAllGridImages({ force: true });
         if (

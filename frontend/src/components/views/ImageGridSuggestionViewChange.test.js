@@ -19,6 +19,7 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
 import { ref } from "vue";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
@@ -164,6 +165,28 @@ describe("the person suggestion search is dropped by a view change", () => {
 
     expect(faceSearchCount()).toBeGreaterThan(0);
     wrapper.unmount();
+  });
+
+  it("runs the search once when its clear refreshes the grid", async () => {
+    vi.useFakeTimers();
+    try {
+      // The app answers the clear-search emit by raising the grid version.
+      const wrapper = mountGrid({
+        onClearSearch: () => useGridStore().refreshGridVersion(),
+      });
+      // Past the 1.2 s after mount in which a version change is not reloaded.
+      await vi.advanceTimersByTimeAsync(3000);
+      apiPost.mockClear();
+
+      wrapper.vm.suggestPicturesForCharacter({ id: 9, name: "Walter" });
+      // Past the reload the version change queues one second later.
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(faceSearchCount()).toBe(1);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops re-running the search once the view changes", async () => {
