@@ -554,6 +554,12 @@ function buildQueryParams() {
     for (const ext of VIDEO_EXTENSIONS)
       params.append("format", ext.toUpperCase());
   }
+  (filterStore.comfyuiModelFilter || []).forEach((m) =>
+    params.append("comfyui_model", m),
+  );
+  (filterStore.comfyuiLoraFilter || []).forEach((l) =>
+    params.append("comfyui_lora", l),
+  );
 
   if (filterStore.minScoreFilter != null)
     params.append("min_score", filterStore.minScoreFilter);
@@ -576,6 +582,12 @@ function buildQueryParams() {
   );
   if (filterStore.faceBboxFilter != null) {
     params.append("face_filter", filterStore.faceBboxFilter);
+  }
+  (filterStore.impossibleSources || []).forEach((s) =>
+    params.append("impossible_tag_source", s),
+  );
+  if (filterStore.stackStateFilter && filterStore.stackStateFilter !== "all") {
+    params.append("stack_state", filterStore.stackStateFilter);
   }
   (filterStore.tagConfidenceAboveFilter || []).forEach((e) =>
     params.append("tag_confidence_above", e),

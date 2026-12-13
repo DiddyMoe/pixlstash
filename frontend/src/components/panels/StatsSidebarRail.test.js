@@ -407,6 +407,21 @@ describe("the view's stats", () => {
     ]);
   });
 
+  it("count under the model, LoRA, Impossible tags and Stacks filters, as the grid shows", async () => {
+    const filters = useFilterStore();
+    filters.comfyuiModelFilter = ["flux.safetensors", "sdxl.safetensors"];
+    filters.comfyuiLoraFilter = ["detail.safetensors"];
+    filters.impossibleSources = ["no_face"];
+    filters.stackStateFilter = "stacked";
+    mountRail();
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors" +
+        "&comfyui_lora=detail.safetensors" +
+        "&impossible_tag_source=no_face&stack_state=stacked",
+    ]);
+  });
+
   it("keep a newer answer when an older read fails after it started", async () => {
     let failOlder;
     let answerNewer;

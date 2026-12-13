@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
+from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.utils.service import picture_stats as picture_stats_module
 from pixlstash.utils.service.picture_stats import (
     STATS_TTL,
@@ -270,6 +271,63 @@ def test_unscored_histogram_bucket_matches_what_the_unscored_filter_returns():
         # the grid rather than the whole library.
         clear_stats_cache()
         assert client.get("/pictures/stats?unscored=1").json()["total"] == 2
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_stats_count_what_the_grid_shows_under_its_model_lora_and_impossible_filters():
+    """The model, LoRA and Impossible-tags filters narrow the stats as the grid."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        # A pixel_sha keeps the hashing task off rows that have no file.
+        def create(session):
+            flux = Picture(
+                file_path="made/flux.png",
+                pixel_sha="flux",
+                comfyui_models=json.dumps(["flux.safetensors"]),
+                comfyui_loras=json.dumps(["detail.safetensors"]),
+            )
+            sdxl = Picture(
+                file_path="made/sdxl.png",
+                pixel_sha="sdxl",
+                comfyui_models=json.dumps(["sdxl.safetensors"]),
+            )
+            faceless = Picture(file_path="made/faceless.png", pixel_sha="faceless")
+            session.add_all([flux, sdxl, faceless])
+            session.flush()
+            # The extractor's row for "looked and found no face".
+            session.add(Face(picture_id=faceless.id, face_index=-1))
+            session.add(Tag(picture_id=faceless.id, tag="face"))
+            session.commit()
+            return flux.id, sdxl.id, faceless.id
+
+        flux, sdxl, faceless = server.vault.db.run_task(create)
+        queries = (
+            "comfyui_model=flux.safetensors",
+            "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors",
+            "comfyui_lora=detail.safetensors",
+            "impossible_tag_source=no_face",
+        )
+
+        shown = {
+            q: {p["id"] for p in client.get(f"/pictures?{q}&limit=100").json()}
+            for q in queries
+        }
+        assert shown == {
+            queries[0]: {flux},
+            queries[1]: {flux, sdxl},
+            queries[2]: {flux},
+            queries[3]: {faceless},
+        }
+
+        totals = {}
+        for q in queries:
+            clear_stats_cache()
+            totals[q] = client.get(f"/pictures/stats?{q}").json()["total"]
+        assert totals == {q: len(ids) for q, ids in shown.items()}
     finally:
         server.close()
         temp_dir.cleanup()
