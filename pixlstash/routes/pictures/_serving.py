@@ -136,7 +136,14 @@ def derived_render(
             save_kwargs = {"quality": 92}
             pil_img = pil_img.convert("RGB")
         else:
+            # A turned or watermarked image has no format of its own. The stored
+            # one is Pillow's name for it ("JPEG2000") or an extension, which is
+            # not always that name ("tif"). `init` loads every plugin, so
+            # `Image.SAVE` holds every name Pillow saves under.
+            Image.init()
             out_fmt = pil_img.format or fmt_lower.upper()
+            if out_fmt not in Image.SAVE:
+                out_fmt = Image.registered_extensions()[f".{fmt_lower}"]
             if out_fmt.upper() in ("JPG", "JPEG"):
                 out_fmt = "JPEG"
                 pil_img = pil_img.convert("RGB")

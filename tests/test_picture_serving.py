@@ -9,12 +9,13 @@ import json
 import os
 import tempfile
 import time
+from io import BytesIO
 
 import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, features
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
@@ -55,9 +56,15 @@ def _add_reference_folder(server, folder: str) -> int:
     return server.vault.db.run_task(_do)
 
 
-def _add_picture(server, file_path: str, reference_folder_id=None) -> int:
+def _add_picture(
+    server, file_path: str, reference_folder_id=None, stored_format=None
+) -> int:
     def _do(session):
-        pic = Picture(file_path=file_path, reference_folder_id=reference_folder_id)
+        pic = Picture(
+            file_path=file_path,
+            reference_folder_id=reference_folder_id,
+            format=stored_format,
+        )
         session.add(pic)
         session.commit()
         return pic.id
@@ -166,6 +173,58 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     assert shared_unknown.headers["content-type"] == "application/octet-stream"
     for served in (served_tif, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_watermarked_tiff_stored_with_no_format_is_sent_as_a_tiff(server, tmp_path):
+    """A TIFF stored with no format is asked for by its extension, ``tif``,
+    which is not a format Pillow can save in; its watermarked render is a
+    TIFF."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    tif = folder / "scan.tif"
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(tif, format="TIFF")
+    pic_id = _add_picture(server, str(tif), _add_reference_folder(server, str(folder)))
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        token = mint_read_token(owner, "wm", watermark=True)
+    finally:
+        owner.close()
+    served = bearer_client(server, token).get(f"/pictures/{pic_id}.tif")
+
+    assert served.status_code == 200, served.text
+    assert Image.open(BytesIO(served.content)).format == "TIFF"
+
+
+def test_a_watermarked_jpeg_2000_is_sent_as_a_jpeg_2000(server, tmp_path):
+    """An imported picture stores Pillow's name for its format, and for JPEG
+    2000 that name, ``JPEG2000``, is none of its extensions (``.jp2``); its
+    watermarked render is a JPEG 2000."""
+    if not features.check("jpg_2000"):
+        pytest.skip("this Pillow has no JPEG 2000 codec")
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    jp2 = folder / "scan.jp2"
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(jp2, format="JPEG2000")
+    pic_id = _add_picture(
+        server, str(jp2), _add_reference_folder(server, str(folder)), "JPEG2000"
+    )
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        token = mint_read_token(owner, "wm", watermark=True)
+    finally:
+        owner.close()
+    served = bearer_client(server, token).get(f"/pictures/{pic_id}.jpeg2000")
+
+    assert served.status_code == 200, served.text
+    assert Image.open(BytesIO(served.content)).format == "JPEG2000"
 
 
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
