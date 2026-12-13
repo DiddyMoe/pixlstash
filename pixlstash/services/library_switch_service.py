@@ -31,6 +31,8 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -97,6 +99,17 @@ def _busy_error(busy: str) -> LibrarySwitchError:
         "writing into the other library, so it waits. Let it finish, or stop "
         "it, then switch."
     )
+
+
+def _open_failure_text(exc: Exception) -> str:
+    """The text a client is shown for a library that *exc* kept from opening.
+
+    The check before a library opens raises its own error from a database
+    error and quotes that error's statement, so a database cause is answered
+    as a database error.
+    """
+    cause = exc.__cause__
+    return client_error_text(cause if isinstance(cause, SQLAlchemyError) else exc)
 
 
 def _bring_up(vault, label: str) -> None:
@@ -353,7 +366,7 @@ class LibrarySwitchService:
             except Exception as exc:
                 logger.exception("Could not open library %s to move into", target.name)
                 raise LibrarySwitchError(
-                    f'Could not open "{target.name}": {client_error_text(exc)}. '
+                    f'Could not open "{target.name}": {_open_failure_text(exc)}. '
                     "Nothing was moved."
                 ) from exc
             try:
@@ -433,7 +446,7 @@ class LibrarySwitchService:
             # Nothing has been closed yet, so the session simply carries on.
             logger.exception("Could not open library %s; staying put", target.name)
             raise LibrarySwitchError(
-                f'Could not open "{target.name}": {client_error_text(exc)}. '
+                f'Could not open "{target.name}": {_open_failure_text(exc)}. '
                 "PixlStash is still using "
                 f"the library it was already on, and nothing has been changed."
             ) from exc
