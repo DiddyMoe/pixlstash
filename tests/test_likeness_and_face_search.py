@@ -2022,6 +2022,20 @@ def test_stale_faces_take_no_reference_slot(pack_env, monkeypatch):
     }
 
 
+def test_set_sort_keeps_pictures_whose_faces_are_of_another_pack(pack_env):
+    """A set whose faces are all of another pack than the person's references
+    still lists its pictures, at 0.0, as the grid sort scores them."""
+    client, _server, ids, person = pack_env
+    set_id = _create_set(client, "Stale only", [ids["cross"]])
+    r = client.get(
+        f"{API_PREFIX}/picture_sets/{set_id}",
+        params={"reference_character_id": person, "sort": "CHARACTER_LIKENESS"},
+    )
+    assert r.status_code == 200, r.text
+    listed = {row["id"]: row.get("character_likeness") for row in r.json()["pictures"]}
+    assert listed == {ids["cross"]: 0.0}
+
+
 def test_source_face_likeness_assigns_within_one_pack(tmp_path):
     """A generated picture's face takes a person only from a source face of its
     own pack: Alice's stale-pack e1 face names no active-pack e1 face. Bob's

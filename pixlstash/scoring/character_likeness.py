@@ -411,11 +411,6 @@ def find_pictures_by_character_likeness(
             if face.model_pack == reference_faces[0].model_pack
         ],
     )
-    if not character_likeness_map:
-        logger.warning(
-            "No reference face features found for character id=%s", character_id
-        )
-        return []
     timing_after_likeness = time.perf_counter()
 
     picture_likeness_map = {}
