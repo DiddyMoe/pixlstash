@@ -324,6 +324,7 @@
       :preview="keepCoverOnlyPreview"
       :loading="keepCoverOnlyLoading"
       :preview-failed="keepCoverOnlyPreviewFailed"
+      :preview-error="keepCoverOnlyPreviewError"
       :busy="keepCoverOnlyBusy"
       @close="closeKeepCoverOnly"
       @confirm="runKeepCoverOnly"
@@ -1390,7 +1391,11 @@ import {
   squareCropBboxRect,
   coverBboxRect,
 } from "../../utils/squareCrop.js";
-import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
+import {
+  errorDetail as serverDetail,
+  errorMessage,
+  noServerAnswer,
+} from "../../utils/apiError.js";
 import {
   isSupportedImageFile,
   isSupportedVideoFile,
@@ -4610,6 +4615,7 @@ const keepCoverOnlyOpen = ref(false);
 const keepCoverOnlyPreview = ref(null);
 const keepCoverOnlyLoading = ref(false);
 const keepCoverOnlyPreviewFailed = ref(false);
+const keepCoverOnlyPreviewError = ref("");
 const keepCoverOnlyBusy = ref(false);
 /**
  * The stacks the open dialog is describing, frozen when it opened.
@@ -4638,6 +4644,7 @@ async function loadKeepCoverOnlyPreview() {
   const stackIds = keepCoverOnlyTargetStackIds.value;
   keepCoverOnlyPreview.value = null;
   keepCoverOnlyPreviewFailed.value = false;
+  keepCoverOnlyPreviewError.value = "";
   keepCoverOnlyLoading.value = true;
   const token = ++keepCoverOnlyRunToken;
   try {
@@ -4654,6 +4661,7 @@ async function loadKeepCoverOnlyPreview() {
       err,
     );
     keepCoverOnlyPreviewFailed.value = true;
+    keepCoverOnlyPreviewError.value = serverDetail(err);
   } finally {
     if (token === keepCoverOnlyRunToken) keepCoverOnlyLoading.value = false;
   }
@@ -4667,6 +4675,7 @@ function closeKeepCoverOnly() {
   keepCoverOnlyPreview.value = null;
   keepCoverOnlyLoading.value = false;
   keepCoverOnlyPreviewFailed.value = false;
+  keepCoverOnlyPreviewError.value = "";
   keepCoverOnlyTargetStackIds.value = [];
 }
 
