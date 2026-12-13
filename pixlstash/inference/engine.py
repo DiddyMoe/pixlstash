@@ -525,12 +525,15 @@ class InferenceEngine:
             "max_new_tokens"
         ]
         # The settings panel saves a cleared number box as "", and the settings
-        # API stores a parameter without checking its type.
+        # API stores a parameter without checking its type or range; generate()
+        # refuses a cap below one.
         try:
             max_tokens = int(max_new_tokens or 120)
         except (TypeError, ValueError):
+            max_tokens = 0
+        if max_tokens < 1:
             logger.warning(
-                "Florence-2 max_new_tokens %r is not a number; using 120.",
+                "Florence-2 max_new_tokens %r is not a positive number; using 120.",
                 max_new_tokens,
             )
             max_tokens = 120

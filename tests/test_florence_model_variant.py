@@ -317,6 +317,22 @@ class TestEngineReadsTheSetting:
 
         assert service._max_tokens == 120
 
+    def test_captioning_uses_the_default_for_a_max_new_tokens_below_one(self):
+        """generate() refuses a cap below one, so every caption would fail."""
+        service = _service()
+        engine = SimpleNamespace(
+            _tagger_settings={
+                "plugins": {"florence2": {"params": {"max_new_tokens": -5}}}
+            },
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
+
     def test_reads_the_configured_variant(self):
         settings = {"plugins": {"florence2": {"params": {"model_variant": "large-ft"}}}}
         assert self._variant_for(settings) == "large-ft"
