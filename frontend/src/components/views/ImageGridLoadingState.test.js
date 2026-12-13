@@ -257,7 +257,7 @@ describe("the match count beside the filters", () => {
   });
 });
 
-describe("stack counts while a view streams in", () => {
+describe("while a view streams in", () => {
   // 12,000 pictures: a 200-row first batch, a 200-row early tail, then
   // background batches from offset 200. Row 300, in the first background
   // batch, is a stack of two; the request at offset 5200 is held.
@@ -325,6 +325,34 @@ describe("stack counts while a view streams in", () => {
 
       expect(wrapper.vm.allGridImages[300]?.stack_count).toBe(2);
       expect(lastStackStats(wrapper)).toEqual({ expanded: 0, total: 1 });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("draws each picture at its own slot under the Images filter", async () => {
+    // With the batch at 5200 held, rows 5200 to 11799 are not filled yet and
+    // the early tail has filled the rows after them. The window sits in that
+    // tail, so every slot it covers holds a picture.
+    useFilterStore().mediaTypeFilter = "images";
+    const reads = streamWithHeldBatch();
+    const wrapper = mountGrid();
+    try {
+      await vi.waitFor(() => expect(reads.laterAsked()).toBe(true));
+      wrapper.vm.visibleStart = 11950;
+      wrapper.vm.visibleEnd = 11960;
+      await nextTick();
+
+      const { renderStart, renderEnd } = wrapper.vm;
+      const labels = wrapper
+        .findAll(".image-card")
+        .map((card) => card.attributes("aria-label"));
+      expect(labels).toEqual(
+        Array.from(
+          { length: renderEnd - renderStart },
+          (_, i) => `Picture item ${renderStart + i + 1}`,
+        ),
+      );
     } finally {
       wrapper.unmount();
     }
