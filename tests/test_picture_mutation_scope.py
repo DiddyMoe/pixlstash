@@ -747,6 +747,7 @@ _IDS_PAST_64_BITS = ("1e999", str(2**63))
         ("POST", "/pictures/rotate", '{"picture_ids": [$id], "direction": "cw"}'),
         ("POST", "/pictures/plugins/blur_sharpen", '{"picture_ids": [$id]}'),
         ("POST", "/stacks", '{"picture_ids": [$picture, $id]}'),
+        ("PATCH", "/pictures/project", '{"picture_ids": [$id], "project_id": null}'),
     ],
 )
 def test_a_json_id_past_64_bits_is_refused(env, method, path, body):
