@@ -36,6 +36,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -8757,8 +8758,9 @@ def test_choosing_a_cover_over_http_reorders_the_run(shelf_env):
 
 def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
     """A cover picked on the shelf is "Use this step": the set the run trained
-    for loads the new cover. A run of another library moves nothing, since its
-    set id names nothing in this vault."""
+    for loads the new cover. A run of another library, whose set id names
+    nothing in this vault, is any other stack's pick: everything the old cover
+    carries moves."""
     server = shelf_env.server
     alice = shelf_env.model_ids["alice.safetensors"]
     dana = shelf_env.model_ids["dana.safetensors"]
@@ -8788,13 +8790,20 @@ def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
         attached = pick(dana)
         assert (attached[dana], attached[alice]) == (the_set, [])
 
+        # Attached by hand: a pick of this library's run would leave it on
+        # dana, and any other pick moves it with the set.
+        _attach(server, ADAPTER_NO_BASE_2, "character", shelf_env.character_id)
         with server.hub.transaction() as conn:
             conn.execute(
                 "UPDATE training_run SET library_uuid = 'another-library' WHERE id = ?",
                 (run_id,),
             )
         attached = pick(alice)
-        assert (attached[dana], attached[alice]) == (the_set, [])
+        assert attached[dana] == []
+        assert sorted(attached[alice], key=lambda row: row["entity_type"]) == [
+            {"entity_type": "character", "entity_id": shelf_env.character_id},
+            *the_set,
+        ]
 
         # A set deleted since the run leaves its id on the run: a 409 naming
         # it, as "Use this step" answers.
@@ -8908,6 +8917,117 @@ def test_a_cover_pick_whose_model_leaves_the_stack_meanwhile_moves_nothing(
                 (run_id,),
             )
             conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
+def _a_stack_whose_cover_carries_a_set_and_a_character(shelf_env):
+    """The two loose LoRAs, stacked by `apply_stack`, of no training run. The
+    cover carries the shelf's set and character, the other member a set of
+    its own.
+
+    Returns:
+        The stack id, the cover's and the other member's rows (``id``,
+        ``sha256``), and the other member's set id.
+    """
+    server = shelf_env.server
+    stack_id = stack_detector.apply_stack(
+        server.hub,
+        [
+            shelf_env.model_ids["bob.safetensors"],
+            shelf_env.model_ids["sd_xl_noname.safetensors"],
+        ],
+        "Duo",
+    )
+    cover, other = server.hub.fetchall(
+        "SELECT id, sha256 FROM model WHERE stack_id = ? ORDER BY stack_position",
+        (stack_id,),
+    )
+    r = shelf_env.owner.post(f"{API}/picture_sets", json={"name": "Other member"})
+    assert r.status_code in {200, 201}, r.text
+    own_set = r.json()["picture_set"]["id"]
+    _attach(server, cover["sha256"], "set", shelf_env.set_id)
+    _attach(server, cover["sha256"], "character", shelf_env.character_id)
+    _attach(server, other["sha256"], "set", own_set)
+    return stack_id, cover, other, own_set
+
+
+def _attachments_by_model(shelf_env) -> dict[int, set[tuple[str, int]]]:
+    rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+    return {
+        row["id"]: {(a["entity_type"], a["entity_id"]) for a in row["attachments"]}
+        for row in rows
+    }
+
+
+def test_a_cover_picked_on_the_shelf_takes_over_the_old_covers_attachments(
+    shelf_env,
+):
+    """On a stack of no training run the sets and characters the old cover
+    was attached to load the new cover, which keeps its own set."""
+    stack_id, old, new, own_set = _a_stack_whose_cover_carries_a_set_and_a_character(
+        shelf_env
+    )
+
+    r = shelf_env.owner.patch(
+        f"{API}/model-stacks/{stack_id}/cover", json={"model_id": new["id"]}
+    )
+
+    assert r.status_code == 200, r.text
+    attached = _attachments_by_model(shelf_env)
+    assert attached[new["id"]] == {
+        ("set", own_set),
+        ("set", shelf_env.set_id),
+        ("character", shelf_env.character_id),
+    }
+    assert attached[old["id"]] == set()
+
+
+def test_a_shelf_cover_pick_the_hub_refuses_moves_no_attachment(shelf_env, monkeypatch):
+    """The hub stays locked after the attachments moved: the pick is a 500,
+    and every model carries what it carried before."""
+    stack_id, _old, new, _own_set = _a_stack_whose_cover_carries_a_set_and_a_character(
+        shelf_env
+    )
+    before = _attachments_by_model(shelf_env)
+
+    def locked(hub, stack_id, model_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(vault_module, "set_cover", locked)
+    failing = TestClient(shelf_env.server.api, raise_server_exceptions=False)
+    failing.cookies = shelf_env.owner.cookies
+    r = failing.patch(
+        f"{API}/model-stacks/{stack_id}/cover", json={"model_id": new["id"]}
+    )
+
+    assert r.status_code == 500, r.text
+    assert _attachments_by_model(shelf_env) == before
+
+
+def test_a_shelf_cover_pick_leaves_a_deleted_sets_row_where_it_was(shelf_env):
+    """Deleting a set leaves its rows. One on the old cover neither refuses
+    the pick nor moves: the live set and character move, and it stays."""
+    stack_id, old, new, own_set = _a_stack_whose_cover_carries_a_set_and_a_character(
+        shelf_env
+    )
+    r = shelf_env.owner.post(f"{API}/picture_sets", json={"name": "Deleted since"})
+    assert r.status_code in {200, 201}, r.text
+    deleted = r.json()["picture_set"]["id"]
+    _attach(shelf_env.server, old["sha256"], "set", deleted)
+    r = shelf_env.owner.delete(f"{API}/picture_sets/{deleted}")
+    assert r.status_code == 200, r.text
+
+    r = shelf_env.owner.patch(
+        f"{API}/model-stacks/{stack_id}/cover", json={"model_id": new["id"]}
+    )
+
+    assert r.status_code == 200, r.text
+    attached = _attachments_by_model(shelf_env)
+    assert attached[new["id"]] == {
+        ("set", own_set),
+        ("set", shelf_env.set_id),
+        ("character", shelf_env.character_id),
+    }
+    assert attached[old["id"]] == {("set", deleted)}
 
 
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
