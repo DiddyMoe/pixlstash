@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Collection, Optional
 from concurrent.futures import Future
 
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 from sqlalchemy import func, and_, or_, update
 
 
 from .database import DBPriority, VaultDatabase
 from .db_models import (
+    AdapterAttachment,
     MetaData,
     Character,
     Face,
@@ -89,8 +90,8 @@ from pixlstash.services.managed_model_store import (
     refused_by_path_rules,
 )
 from pixlstash.services.model_shelf_service import (
-    fetch_attachments,
-    replace_attachments,
+    UnknownAttachmentEntityError,
+    replace_attachments_in_session,
 )
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
@@ -118,30 +119,106 @@ YIELD_WAIT_S = 2.0
 CUDA_SUSPEND_TASK = "SuspendCuda"
 
 
+def _trained_entity(run: dict) -> Optional[tuple[str, int]]:
+    """The attachment a trained run's LoRA carries: the run's character, else
+    its set; None for a run of neither."""
+    if run.get("character_id") is not None:
+        return (ENTITY_CHARACTER, run["character_id"])
+    if run.get("set_id") is not None:
+        return (ENTITY_SET, run["set_id"])
+    return None
+
+
 def _move_trained_attachment(
     vault, run: dict, old_shas: Collection[str], new_sha: str
-) -> None:
+) -> list[tuple[str, bool]]:
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
     Every other attachment each model carries is kept: each write is a full
-    replacement, so it is built from what the model holds now. A run of neither
-    a set nor a character attaches nothing.
+    replacement, so it is built from what the model holds now. The reads and
+    the writes are one writer task, so no other attachment write lands between
+    them. A write that names a set or character gone from the vault is refused,
+    and the refusal undoes the others. A run of neither a set nor a character
+    attaches nothing.
+
+    Returns:
+        Each model written, and whether it held the run's set or character
+        before, for `_put_back_trained_attachment`.
     """
-    if run.get("character_id") is not None:
-        entity = (ENTITY_CHARACTER, run["character_id"])
-    elif run.get("set_id") is not None:
-        entity = (ENTITY_SET, run["set_id"])
-    else:
-        return
-    for old_sha in old_shas:
-        held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
-        kept = [(a["entity_type"], a["entity_id"]) for a in held]
-        if entity in kept:
-            replace_attachments(vault, old_sha, [e for e in kept if e != entity])
-    held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
-    kept = [(a["entity_type"], a["entity_id"]) for a in held]
-    if entity not in kept:
-        replace_attachments(vault, new_sha, kept + [entity])
+    entity = _trained_entity(run)
+    if entity is None:
+        return []
+
+    def write(session: Session) -> list[tuple[str, bool]]:
+        def held_by(sha256: str) -> list[tuple[str, int]]:
+            return [
+                tuple(row)
+                for row in session.exec(
+                    select(
+                        AdapterAttachment.entity_type, AdapterAttachment.entity_id
+                    ).where(AdapterAttachment.adapter_sha256 == sha256)
+                ).all()
+            ]
+
+        writes, before = [], []
+        kept = held_by(new_sha)
+        if entity not in kept:
+            writes.append((new_sha, kept + [entity]))
+            before.append((new_sha, False))
+        for old_sha in old_shas:
+            kept = held_by(old_sha)
+            if entity in kept:
+                writes.append((old_sha, [e for e in kept if e != entity]))
+                before.append((old_sha, True))
+        for sha256, wanted in writes:
+            replace_attachments_in_session(session, sha256, wanted)
+        session.commit()
+        return before
+
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def _put_back_trained_attachment(
+    vault, run: dict, before: list[tuple[str, bool]]
+) -> None:
+    """Give each model in *before* the run's set or character back if it held
+    it, or take it off if it did not, in one transaction.
+
+    Only that attachment's row is written. The model's other rows are left as
+    they are: an edit another request made since the move stays, and the row of
+    a set deleted since (deleting a set leaves its rows) does not refuse the
+    write-back.
+
+    Raises:
+        UnknownAttachmentEntityError: The run's own set or character is gone
+            from the vault; nothing is written.
+    """
+    entity = _trained_entity(run)
+
+    def write(session: Session) -> None:
+        for sha256, held in before:
+            session.exec(
+                delete(AdapterAttachment).where(
+                    AdapterAttachment.adapter_sha256 == sha256,
+                    AdapterAttachment.entity_type == entity[0],
+                    AdapterAttachment.entity_id == entity[1],
+                )
+            )
+            if held:
+                table = Character if entity[0] == ENTITY_CHARACTER else PictureSet
+                if session.get(table, entity[1]) is None:
+                    raise UnknownAttachmentEntityError(*entity)
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=sha256,
+                        entity_type=entity[0],
+                        entity_id=entity[1],
+                        created_at=datetime.datetime.now(datetime.timezone.utc),
+                    )
+                )
+        session.commit()
+
+    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -1754,12 +1831,23 @@ class Vault:
         )
         if target is None or target["stack_id"] is None:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
-        set_cover(hub, target["stack_id"], target["id"])
+        # The attachment before the cover, so a refused move leaves the cover
+        # where it was too.
+        before = []
         if target["sha256"]:
             # Every other model of the run, not the cover of the target's
             # stack: a final already on the shelf keeps the stack it was in.
             others = {row["sha256"] for row in rows} - {target["sha256"], None}
-            _move_trained_attachment(self, run, others, target["sha256"])
+            before = _move_trained_attachment(self, run, others, target["sha256"])
+        try:
+            set_cover(hub, target["stack_id"], target["id"])
+        except Exception:
+            # set_cover commits nothing when it raises: refused because the
+            # model left its stack after the read above (another request
+            # unstacked or released it), or the hub stayed locked. The run's
+            # set or character goes back to the models that held it.
+            _put_back_trained_attachment(self, run, before)
+            raise
         return True
 
     def _request_training_gpu(
