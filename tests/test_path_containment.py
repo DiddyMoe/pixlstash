@@ -1450,6 +1450,43 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
         _load_input_images(server, [outside_id])
 
 
+def test_import_dedup_matches_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A duplicate candidate is hashed only from a file the library holds.
+    Positive control: the same bytes as a reference picture are a duplicate."""
+    from pixlstash.routes.pictures._helpers import _create_picture_imports
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    def give_content_keys(session):
+        for pic_id, path in ((ok_id, ok), (outside_id, outside_file)):
+            pic = session.get(Picture, pic_id)
+            pic.pixel_sha = ImageUtils.calculate_hash_from_bytes(path.read_bytes())
+            pic.size_bytes = path.stat().st_size
+        session.commit()
+
+    server.vault.db.run_task(give_content_keys)
+
+    _fingerprints, existing, _scrapheaped, new = _create_picture_imports(
+        server,
+        [
+            (ok.read_bytes(), ".png", "ok.png"),
+            (outside_file.read_bytes(), ".png", "elsewhere.png"),
+        ],
+        str(tmp_path / "imported"),
+    )
+    assert [match.id for match in existing.values()] == [ok_id]
+    assert len(new) == 1
+
+
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
     server, tmp_path, monkeypatch
 ):

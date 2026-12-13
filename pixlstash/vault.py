@@ -614,7 +614,11 @@ class Vault:
             )
 
             self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
-                MissingWatchFolderImportFinder(database=self.db, vault=self)
+                MissingWatchFolderImportFinder(
+                    database=self.db,
+                    resolve_source=self.library_picture_path,
+                    vault=self,
+                )
             )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
