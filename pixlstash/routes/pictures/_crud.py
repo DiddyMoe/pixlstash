@@ -558,6 +558,8 @@ def register_routes(router, server):
         else:
             try:
                 project_id_value = int(project_id_raw)
+                if abs(project_id_value) > _SQLITE_MAX_INT:
+                    raise OverflowError
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
