@@ -291,6 +291,9 @@ class TrainingService:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+        # Threads polling runs re-attached at start-up. stop() joins them: one may
+        # be importing a run that ended in its last poll.
+        self._reattach_threads: list[threading.Thread] = []
         # The adapter currently driving a job, so cancel() can reach it. Set
         # while a job is running, cleared in the worker's finally.
         self._active_backend: TrainerBackend | None = None
@@ -328,7 +331,7 @@ class TrainingService:
         logger.info("TrainingService worker started.")
 
     def stop(self) -> None:
-        """Stop the poll thread and join it with a timeout.
+        """Stop the worker and re-attach threads, joining each with a timeout.
 
         Does NOT terminate a running external trainer (see the module
         docstring): the process is left running and re-attached on the next
@@ -346,6 +349,9 @@ class TrainingService:
                     "(if any) is intentionally left running for reconcile."
                 )
         self._thread = None
+        for reattach in self._reattach_threads:
+            reattach.join(timeout=10.0)
+        self._reattach_threads = []
         logger.info("TrainingService worker stopped (external trainer left running).")
 
     # ------------------------------------------------------------------
@@ -887,6 +893,7 @@ class TrainingService:
                 daemon=True,
             )
             reattach.start()
+            self._reattach_threads.append(reattach)
             return
 
         # Dead process (it may have exited since it was adopted): trust the
