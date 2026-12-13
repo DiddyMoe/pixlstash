@@ -2714,7 +2714,9 @@ and on the reads in the list below:
   candidate it refuses is not a match), the seed a retained ghost keeps, the
   caption workflow's reads (a refused picture gets no caption) and the LoRA
   list of a picture's workflow. The original-file route keeps its own 503 for
-  an unreadable list.
+  an unreadable list, and the caption workflow passes `raise_if_unknown`: a
+  blank caption is never retried, so an unreadable list fails the batch and
+  leaves its captions as they were.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

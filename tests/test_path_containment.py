@@ -1581,6 +1581,56 @@ def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
     assert results == {1: "a caption", 2: None}
 
 
+def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
+    server, monkeypatch
+):
+    """A folder list that cannot be read says nothing about the picture, so its
+    description stays unset for a later sweep; a blank one is never retried."""
+    import pixlstash.vault as vault_module
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    _write_png(os.path.join(server.vault.image_root, "caption-pending.png"))
+    picture_id = _add_picture(server, "caption-pending.png")
+
+    def create(resolve_source, **_):
+        return types.SimpleNamespace(
+            query_encoders=None,
+            description_workflow=DescriptionWorkflow(engine, resolve_source),
+        )
+
+    # The engine the vault builds, with its own resolver, minus the models.
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            description_batch_size=lambda: 8,
+            generate_captions_batch=lambda paths, stop_event=None: {
+                path: "a caption" for path in paths
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        vault_module, "InferenceEngine", types.SimpleNamespace(create=create)
+    )
+    workflow = server.vault._create_engine().description_workflow
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    picture = types.SimpleNamespace(
+        id=picture_id, file_path="caption-pending.png", description=None
+    )
+    with pytest.raises(LibraryRootsUnavailable):
+        DescriptionTask(server.vault.db, workflow, [picture]).run()
+
+    description = server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).description
+    )
+    assert description is None
+
+
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
     server, tmp_path, monkeypatch
 ):

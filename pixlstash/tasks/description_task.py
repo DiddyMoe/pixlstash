@@ -13,6 +13,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
@@ -226,6 +227,16 @@ class DescriptionTask(BaseTask):
                 engine_override=self._engine_override,
                 stop_event=self._cancel_event,
             )
+        except LibraryRootsUnavailable as exc:
+            # Nothing is known about these pictures either, as with the full
+            # GPU below: leave every description as it was for the next sweep.
+            logger.warning(
+                "DescriptionTask could not list the library's folders for ids=%s; "
+                "descriptions left unchanged: %s",
+                picture_ids,
+                exc,
+            )
+            raise
         except Exception as exc:
             if is_vram_oom(exc):
                 # The GPU was full, so nothing is known about these pictures.

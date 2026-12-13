@@ -722,7 +722,11 @@ class Vault:
             The engine, ready to publish.
         """
         engine = InferenceEngine.create(
-            resolve_source=self.library_picture_path,
+            # A caption that cannot be generated is stored blank and never
+            # retried, so a folder list that cannot be read must fail the batch.
+            resolve_source=lambda stored: self.library_picture_path(
+                stored, raise_if_unknown=True
+            ),
             force_cpu=self._force_cpu,
             fast_captions=self._fast_captions,
             max_vram_gb=self._max_vram_gb,
@@ -1021,7 +1025,9 @@ class Vault:
         """
         return (self.image_root, *self.reference_folder_roots())
 
-    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+    def library_picture_path(
+        self, stored_path: Optional[str], *, raise_if_unknown: bool = False
+    ) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
         The one resolution for a sink that reads a picture's original or builds
@@ -1036,9 +1042,16 @@ class Vault:
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
+            raise_if_unknown: Raise when the folder list cannot be read instead
+                of answering ``None``, for a caller that stores what ``None``
+                leads to and must not store it for a picture it could not check.
 
         Returns:
             The path to open, or ``None``.
+
+        Raises:
+            LibraryRootsUnavailable: Only with ``raise_if_unknown``, when the
+                reference folder list could not be read.
         """
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
@@ -1050,6 +1063,8 @@ class Vault:
         try:
             roots = self.library_picture_roots()
         except LibraryRootsUnavailable as exc:
+            if raise_if_unknown:
+                raise
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
                 stored_path,
