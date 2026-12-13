@@ -2022,6 +2022,26 @@ def test_stale_faces_take_no_reference_slot(pack_env, monkeypatch):
     }
 
 
+def test_a_stale_reference_cluster_gives_no_reference(pack_env):
+    """While every face on a person's reference cluster is still of another
+    pack, the person has no reference: their faces outside the cluster, which
+    may be another identity, do not stand in for it."""
+    client, _server, ids, person = pack_env
+    cluster = f"{API_PREFIX}/characters/{person}/reference-cluster"
+    r = client.put(cluster, json={"picture_ids": [ids["ref_stale"]]})
+    assert r.status_code == 200, r.text
+    try:
+        r = client.get(
+            f"{API_PREFIX}/pictures/{ids['same']}/character_likeness",
+            params={"reference_character_id": person},
+        )
+        assert r.status_code == 200, r.text
+        assert (r.json()["character_likeness"], r.json()["eligible"]) == (0.0, False)
+    finally:
+        # pack_env is shared by the module: the later tests expect no cluster.
+        assert client.put(cluster, json={"picture_ids": []}).status_code == 200
+
+
 def test_set_sort_keeps_pictures_whose_faces_are_of_another_pack(pack_env):
     """A set whose faces are all of another pack than the person's references
     still lists its pictures, at 0.0, as the grid sort scores them."""

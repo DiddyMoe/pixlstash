@@ -44,7 +44,8 @@ def select_reference_faces_for_character(
     """Select reference faces for a character using simple, deterministic rules.
 
     With a reference cluster (``services/face_clusters.py``) the references
-    are the person's faces on it, most central first. Without one: 5-star
+    are the person's faces on it, most central first, and none while all of
+    them are of another pack than *model_pack*. Without one: 5-star
     pictures, then 4-star, then the rest, oldest first.
 
     Args:
@@ -62,6 +63,10 @@ def select_reference_faces_for_character(
     chosen = reference_cluster_faces(session, character_id, max_refs, model_pack)
     if chosen:
         return chosen
+    if model_pack and reference_cluster_faces(session, character_id, max_refs):
+        # The face refresh has not reached the cluster yet; faces outside it
+        # may be another identity, so they do not stand in for it.
+        return []
 
     min_refs = min(5, max_refs)
 
