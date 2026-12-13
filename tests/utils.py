@@ -819,6 +819,7 @@ def run_alembic(args, db_url, cwd):
         cwd=cwd,
         env=env,
         capture_output=True,
+        check=False,
         text=True,
     )
     return result

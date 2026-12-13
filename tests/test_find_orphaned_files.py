@@ -138,6 +138,7 @@ def test_delete_moves_orphans_to_trash(vault):
     result = subprocess.run(
         [sys.executable, _SCRIPT, vault, "--delete"],
         capture_output=True,
+        check=False,
         text=True,
     )
     assert result.returncode == 0, result.stderr
@@ -156,6 +157,7 @@ def test_delete_moves_orphans_to_trash(vault):
     rerun = subprocess.run(
         [sys.executable, _SCRIPT, vault],
         capture_output=True,
+        check=False,
         text=True,
     )
     assert "No orphaned files found" in rerun.stdout, rerun.stdout
@@ -168,6 +170,7 @@ def test_clean_vault_reports_nothing(tmp_path):
     result = subprocess.run(
         [sys.executable, _SCRIPT, root],
         capture_output=True,
+        check=False,
         text=True,
     )
     assert result.returncode == 0
