@@ -31,6 +31,8 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -43,6 +45,7 @@ from pixlstash.hub.registry import (
     validate_vault_folder,
 )
 from pixlstash import schema_compat
+from pixlstash.database import client_error_text
 from pixlstash.pixl_logging import get_logger
 from pixlstash.hub.bootstrap import (
     known_vault_revisions,
@@ -96,6 +99,17 @@ def _busy_error(busy: str) -> LibrarySwitchError:
         "writing into the other library, so it waits. Let it finish, or stop "
         "it, then switch."
     )
+
+
+def _open_failure_text(exc: Exception) -> str:
+    """The text a client is shown for a library that *exc* kept from opening.
+
+    The check before a library opens raises its own error from a database
+    error and quotes that error's statement, so a database cause is answered
+    as a database error.
+    """
+    cause = exc.__cause__
+    return client_error_text(cause if isinstance(cause, SQLAlchemyError) else exc)
 
 
 def _bring_up(vault, label: str) -> None:
@@ -352,7 +366,8 @@ class LibrarySwitchService:
             except Exception as exc:
                 logger.exception("Could not open library %s to move into", target.name)
                 raise LibrarySwitchError(
-                    f'Could not open "{target.name}": {exc}. Nothing was moved.'
+                    f'Could not open "{target.name}": {_open_failure_text(exc)}. '
+                    "Nothing was moved."
                 ) from exc
             try:
                 yield target, vault
@@ -431,7 +446,8 @@ class LibrarySwitchService:
             # Nothing has been closed yet, so the session simply carries on.
             logger.exception("Could not open library %s; staying put", target.name)
             raise LibrarySwitchError(
-                f'Could not open "{target.name}": {exc}. PixlStash is still using '
+                f'Could not open "{target.name}": {_open_failure_text(exc)}. '
+                "PixlStash is still using "
                 f"the library it was already on, and nothing has been changed."
             ) from exc
 
@@ -552,8 +568,8 @@ class LibrarySwitchService:
                     "registry entry. Restart the server."
                 ) from exc
             raise LibrarySwitchError(
-                f'Could not switch to "{target.name}": {exc}. PixlStash is still '
-                "using the previous library."
+                f'Could not switch to "{target.name}": {client_error_text(exc)}. '
+                "PixlStash is still using the previous library."
             ) from exc
         active = self._server.library_registry.by_uuid(target.uuid)
         logger.info("Active library is now %s (%s)", active.name, active.path)
@@ -648,7 +664,8 @@ class LibrarySwitchService:
                 if isinstance(exc, LibrarySwitchError):
                     raise
                 raise LibrarySwitchError(
-                    f'Could not finish the import into "{library.name}": {exc}. '
+                    f'Could not finish the import into "{library.name}": '
+                    f"{client_error_text(exc)}. "
                     "Nothing was indexed twice and no picture was touched; the "
                     "import can be finished again."
                 ) from exc
@@ -822,8 +839,8 @@ class LibrarySwitchService:
                     "not reopen it afterwards. Restart PixlStash.",
                 )
                 raise LibrarySwitchError(
-                    f'Could not downgrade "{library.name}": {exc}. It is open '
-                    "again, as it was."
+                    f'Could not downgrade "{library.name}": {client_error_text(exc)}. '
+                    "It is open again, as it was."
                 ) from exc
             self._server.vault = None
             self._server.auth.vault_db = None
