@@ -474,7 +474,8 @@ def test_florence_reads_and_detects_in_a_large_jpeg_decoded_at_a_reduced_scale(
 ):
     """Text reading and object detection decode a large JPEG at a reduced
     scale too, and a detection box still comes back in the picture's own size,
-    upright."""
+    upright, also when the reduced decode is square or the picture is a TIFF,
+    which opens turned."""
     upright = str(tmp_path / "upright.jpg")
     turned = str(tmp_path / "turned.jpg")
     Image.new("RGB", (2560, 2048), "white").save(upright, quality=90)
@@ -513,6 +514,20 @@ def test_florence_reads_and_detects_in_a_large_jpeg_decoded_at_a_reduced_scale(
     assert boxes == {
         upright: [("page", [0, 0, 2560, 2048], None)],
         turned: [("page", [0, 0, 2048, 2560], None)],
+    }
+
+    # 72 x 65 decodes at 1/8 as 9 x 9, which a quarter turn leaves 9 x 9.
+    square = str(tmp_path / "square.jpg")
+    tiff = str(tmp_path / "turned.tif")
+    Image.new("RGB", (72, 65), "white").save(square, quality=90, exif=exif)
+    Image.new("RGB", (72, 65), "white").save(tiff, exif=exif)
+    decoded.clear()
+    boxes = florence.detect_objects([square, tiff], max_dim=8)
+
+    assert decoded[0] == (9, 9)
+    assert boxes == {
+        square: [("page", [0, 0, 65, 72], None)],
+        tiff: [("page", [0, 0, 65, 72], None)],
     }
 
 

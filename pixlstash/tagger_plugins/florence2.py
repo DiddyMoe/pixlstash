@@ -20,7 +20,12 @@ from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
-from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_TAG,
+    exif_transposed,
+    opens_upright,
+    readable_exif,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 # ML imports (torch / torchvision) are deliberately FUNCTION-LOCAL throughout
@@ -682,10 +687,13 @@ class Florence2Service:
                         original = image.size
                         image.draft("RGB", (max_dim, max_dim))
                         if exif_transpose:
-                            drafted = image.size
-                            image = exif_transposed(image)
-                            if image.size != drafted:
+                            # Swap by the tag, not by the drafted size: a draft
+                            # rounded to a square keeps its size when turned a
+                            # quarter. A TIFF opens with its size already turned.
+                            tag = readable_exif(image).get(ORIENTATION_TAG)
+                            if tag in (5, 6, 7, 8) and not opens_upright(image.format):
                                 original = original[::-1]
+                            image = exif_transposed(image)
                         image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, original, fed))
