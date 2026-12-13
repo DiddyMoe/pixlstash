@@ -1,6 +1,7 @@
 """Video frame extraction and metadata utilities."""
 
 import cv2
+import itertools
 import json
 import os
 import struct
@@ -34,6 +35,11 @@ STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
 # workflow in it. It is read once and walked through views, never copied.
 _MAX_TAG_BYTES = 64 * 1024 * 1024
 
+# The most container elements one read visits, at every level together. Real
+# files have dozens, a long Matroska without early tags some thousands of
+# clusters; a crafted one of minimal elements has one per two bytes.
+_MAX_ELEMENTS = 100_000
+
 # What to call a video's format when the browser refuses it ("This browser
 # can't play ProRes"): its codec by the FOURCC OpenCV reports, lowercased, for
 # codecs browsers rarely play, else its container by extension.
@@ -63,10 +69,21 @@ def _text(data) -> str:
     return str(data, "utf-8", "replace")
 
 
-def _boxes(data):
+def _visit(seen) -> None:
+    """Count one element against the read's ``_MAX_ELEMENTS``.
+
+    Raises:
+        ValueError: The read has visited more elements than that.
+    """
+    if next(seen) >= _MAX_ELEMENTS:
+        raise ValueError(f"it has more than {_MAX_ELEMENTS} container elements")
+
+
+def _boxes(data, seen):
     """Yield ``(type, payload)`` for each ISO-BMFF box laid end to end in *data*."""
     pos = 0
     while pos + 8 <= len(data):
+        _visit(seen)
         size, kind = struct.unpack_from(">I4s", data, pos)
         header = 8
         if size == 1:
@@ -87,9 +104,11 @@ def _mp4_tags(handle, file_size: int) -> dict:
     Top-level boxes are stepped over by their size, so the media data is never
     read whichever side of it ``moov`` is on.
     """
+    seen = itertools.count()
     moov = b""
     pos = 0
     while pos + 8 <= file_size:
+        _visit(seen)
         handle.seek(pos)
         header = handle.read(16)
         size, kind = struct.unpack_from(">I4s", header)
@@ -109,8 +128,8 @@ def _mp4_tags(handle, file_size: int) -> dict:
         pos += size
 
     tags: dict = {}
-    top = dict(_boxes(moov))
-    user = dict(_boxes(top.get(b"udta", b"")))
+    top = dict(_boxes(moov, seen))
+    user = dict(_boxes(top.get(b"udta", b""), seen))
     # QuickTime's own comment atom: [length:2][language:2][text]. The length
     # is 16 bits and wraps on a longer text, which a workflow usually is, so
     # the box's own size is what bounds it.
@@ -121,12 +140,12 @@ def _mp4_tags(handle, file_size: int) -> dict:
         if not meta:
             continue
         # A full box in MP4 (version and flags first), a plain one in QuickTime.
-        inner = dict(_boxes(meta if meta[4:8] == b"hdlr" else meta[4:]))
+        inner = dict(_boxes(meta if meta[4:8] == b"hdlr" else meta[4:], seen))
         # `keys` names the items `ilst` then numbers from 1; without it the
         # items are iTunes atoms, of which the comment is the one read.
-        names = [name for _, name in _boxes(inner.get(b"keys", b"")[8:])]
-        for kind, item in _boxes(inner.get(b"ilst", b"")):
-            data = dict(_boxes(item)).get(b"data")
+        names = [name for _, name in _boxes(inner.get(b"keys", b"")[8:], seen)]
+        for kind, item in _boxes(inner.get(b"ilst", b""), seen):
+            data = dict(_boxes(item, seen)).get(b"data")
             if data is None or data[:4] != b"\x00\x00\x00\x01":
                 continue  # Not UTF-8 text: cover art, a number.
             index = int.from_bytes(kind, "big")
@@ -140,12 +159,13 @@ def _mp4_tags(handle, file_size: int) -> dict:
     return tags
 
 
-def _ebml_header(data, pos: int) -> tuple:
-    """Read an EBML element's id and size at *pos*.
+def _ebml_header(data, pos: int, seen) -> tuple:
+    """Read an EBML element's id and size at *pos*, counting it in *seen*.
 
     Returns ``(id, size, payload position)``; the size is ``None`` when the
     element was written without one (a live stream's).
     """
+    _visit(seen)
     values = []
     for _ in range(2):
         if pos >= len(data) or not data[pos]:
@@ -161,11 +181,11 @@ def _ebml_header(data, pos: int) -> tuple:
     return ident, None if size == mask else size, pos
 
 
-def _ebml(data):
+def _ebml(data, seen):
     """Yield ``(id, payload)`` for each EBML element laid end to end in *data*."""
     pos = 0
     while pos < len(data):
-        ident, size, pos = _ebml_header(data, pos)
+        ident, size, pos = _ebml_header(data, pos, seen)
         end = len(data) if size is None else pos + size
         yield ident, data[pos:end]
         pos = end
@@ -178,10 +198,11 @@ def _matroska_tags(handle, file_size: int) -> dict:
     read. ffmpeg upper-cases the names; they come back lower-cased.
     """
     tags: dict = {}
+    seen = itertools.count()
     pos = 0
     while pos < file_size:
         handle.seek(pos)
-        ident, size, used = _ebml_header(handle.read(12), 0)
+        ident, size, used = _ebml_header(handle.read(12), 0, seen)
         pos += used
         if ident == _MKV_SEGMENT:
             continue  # Its children are the elements this loop is after.
@@ -193,13 +214,13 @@ def _matroska_tags(handle, file_size: int) -> dict:
             if size > _MAX_TAG_BYTES:
                 raise ValueError(f"its Tags element is {size} bytes")
             handle.seek(pos)
-            for tag_id, tag in _ebml(memoryview(handle.read(size))):
+            for tag_id, tag in _ebml(memoryview(handle.read(size)), seen):
                 if tag_id != _MKV_TAG:
                     continue
-                for simple_id, simple in _ebml(tag):
+                for simple_id, simple in _ebml(tag, seen):
                     if simple_id != _MKV_SIMPLE_TAG:
                         continue
-                    fields = dict(_ebml(simple))
+                    fields = dict(_ebml(simple, seen))
                     if _MKV_TAG_NAME in fields and _MKV_TAG_STRING in fields:
                         # An EBML string may be padded with NULs.
                         name, value = (
