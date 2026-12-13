@@ -1752,7 +1752,11 @@ def _import_comfyui_outputs(
         return new_pictures
 
     if new_pictures:
-        new_pictures = server.vault.db.run_task(import_task)
+        try:
+            new_pictures = server.vault.db.run_task(import_task)
+        except BaseException:
+            import_dedup_service.remove_unsaved_copies(server.vault.db, new_pictures)
+            raise
 
         def mark_imported(session, ids: list[int]):
             if not ids:

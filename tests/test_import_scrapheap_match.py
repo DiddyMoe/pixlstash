@@ -39,6 +39,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.image_plugins import service as plugin_service
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
@@ -1084,7 +1085,7 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["staging", "one_shot"])
+@pytest.mark.parametrize("path", ["staging", "one_shot", "comfy", "plugin"])
 def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, path):
     """The import writes each new file before saving its row. When the save
     fails the files go too, or the library scan indexes them as pictures; a
@@ -1129,9 +1130,24 @@ def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, pat
     if path == "staging":
         status = _staging_import(client, files, target=("completed", "failed"))
         assert status["stage"] == "failed", status
-    else:
+    elif path == "one_shot":
         status = _one_shot_import(client, files)
         assert status["status"] == "failed", status
+    else:
+        if path == "plugin":
+            # The plugin import saves its own rows: they fail at the tag each
+            # new picture gets.
+            def tag_then_fail(**_kwargs):
+                raise RuntimeError("test-insert-failure")
+
+            monkeypatch.setattr(plugin_service, "Tag", tag_then_fail)
+        run = (
+            _import_comfyui_outputs
+            if path == "comfy"
+            else plugin_service._import_output_images
+        )
+        with pytest.raises(RuntimeError, match="test-insert-failure"):
+            run(srv, [(data, ".png") for _name, data in files])
 
     assert _picture_ids(srv) == scanned
     root = srv.vault.image_root
@@ -1177,6 +1193,27 @@ def test_a_comfy_output_that_cannot_be_stored_leaves_the_others_in(
         lambda session: [session.get(Picture, pid).file_path for pid in new_ids]
     )
     assert sorted(saved) == sorted(written)
+
+
+def test_a_failed_plugin_run_removes_the_edit_it_wrote_beside_the_original(
+    owner_server, tmp_path
+):
+    """A reference-folder picture's edit is written beside it. When a later
+    output of the run cannot be stored the run fails, and the edit already
+    written goes too; the original stays."""
+    srv, _client = owner_server
+    (tmp_path / "cat.png").write_bytes(_png_bytes((1, 2, 3)))
+
+    with pytest.raises(ValueError):
+        plugin_service._import_output_images(
+            srv,
+            [(_png_bytes((7, 8, 9)), ".png"), (b"not a picture", ".png")],
+            output_dirs=[str(tmp_path), str(tmp_path)],
+            source_file_names=["cat", "cat"],
+        )
+
+    assert os.listdir(tmp_path) == ["cat.png"]
+    assert _row_count(srv) == 0
 
 
 # ---------------------------------------------------------------------------
