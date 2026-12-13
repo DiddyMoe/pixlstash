@@ -81,6 +81,9 @@ class PictureStatsParams:
     imported_since: datetime | None = None
     created_from: datetime | None = None
     created_before: datetime | None = None
+    comfyui_models_filter: list[str] | None = None
+    comfyui_loras_filter: list[str] | None = None
+    impossible_sources: list[str] | None = None
 
 
 def _empty_stats() -> dict:
@@ -249,7 +252,7 @@ def _build_filtered_picture_subquery(
     # Intrinsic-attribute predicates via the shared compiler.  The stats sidebar
     # uppercases formats and matches a file-path prefix as a whole sub-tree (not just
     # direct children).  The deleted lifecycle clause was already applied above, and
-    # this site never filters on import-excluded / unimported / comfyui / hidden tags.
+    # this site never filters on import-excluded / unimported / hidden tags.
     pic_q = PredicateFilter(
         format=[f.upper() for f in params.format_filter] or None,
         min_score=params.min_score,
@@ -271,8 +274,15 @@ def _build_filtered_picture_subquery(
         tags_confidence_below_filter=params.confidence_below or None,
         face_filter=params.face_filter,
         stack_state=params.stack_state,
+        impossible_sources=params.impossible_sources,
         apply_deleted_filter=False,
     ).apply(pic_q, stack_scope)
+    # The grid's ComfyUI clauses, which OR the names within a list.  No stack
+    # expansion: the stats count each picture, not one row per stack.
+    for clause in Picture.comfyui_filter_clauses(
+        params.comfyui_models_filter, params.comfyui_loras_filter, False, []
+    ):
+        pic_q = pic_q.where(clause)
 
     return pic_q.subquery()
 
