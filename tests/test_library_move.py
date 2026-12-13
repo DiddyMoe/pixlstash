@@ -632,6 +632,34 @@ class TestWhatIsLeftBehind:
         assert (body["moved_count"], body["failed"]) == (0, [edited]), body
         assert _here(server, edited).deleted is False
 
+    def test_a_picture_edited_between_its_two_hashes_stays(
+        self, server, owner, other, monkeypatch
+    ):
+        """The sampled and full hashes are separate reads of the file: an edit
+        in between pairs the old content's sampled hash with the new content."""
+        edited = _add(server, _png())
+        source_file = os.path.join(
+            server.vault.image_root, _here(server, edited).file_path
+        )
+        sampled_hash = ImageUtils.calculate_hash_from_file_path
+
+        def hash_then_edit(path):
+            digest = sampled_hash(path)
+            if os.path.realpath(path) == os.path.realpath(source_file):
+                with open(path, "wb") as handle:
+                    handle.write(_png())
+            return digest
+
+        monkeypatch.setattr(
+            ImageUtils,
+            "calculate_hash_from_file_path",
+            staticmethod(hash_then_edit),
+        )
+        body = _move(owner, other, [edited]).json()
+
+        assert (body["moved_count"], body["failed"]) == (0, [edited]), body
+        assert _here(server, edited).deleted is False
+
     def test_a_picture_stored_outside_the_library_is_not_copied(
         self, server, owner, other, tmp_path
     ):

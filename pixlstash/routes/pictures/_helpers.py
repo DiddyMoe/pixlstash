@@ -212,14 +212,19 @@ def _create_picture_imports(
             or fingerprint in new_picture_map
         ):
             continue
-        sampled_sha, _size_bytes, full_sha = fingerprint
+        sampled_sha, _size_bytes, _full_sha = fingerprint
         file_path, ext, original_name = file_entry
         try:
             with open(file_path, "rb") as handle:
                 img_bytes = handle.read()
-            # The hashes came from an earlier read. A file edited since (a
-            # picture in a reference folder can be) would be stored under them.
-            if ImageUtils.calculate_full_hash_from_bytes(img_bytes) != full_sha:
+            # The fingerprint came from three earlier reads. A file edited
+            # during or since them (a picture in a reference folder can be)
+            # would be stored under hashes of other content.
+            if (
+                ImageUtils.calculate_hash_from_bytes(img_bytes),
+                len(img_bytes),
+                ImageUtils.calculate_full_hash_from_bytes(img_bytes),
+            ) != fingerprint:
                 raise ValueError(f"{original_name} changed while it was imported")
             pic_uuid = str(uuid.uuid4()) + ext
             logger.debug(f"Importing picture from uploaded bytes as id={pic_uuid}")
