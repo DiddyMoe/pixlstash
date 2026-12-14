@@ -508,6 +508,13 @@ def _extract_zip(archive: Path, target: Path) -> Path:
                     f"{_ZIP_MAX_UNCOMPRESSED_BYTES:,} bytes. "
                     "Refusing the whole archive."
                 )
+            # extractall writes the last entry of a repeated name once per copy,
+            # so repeats would write more than the declared total.
+            if len({member.filename for member in members}) != len(members):
+                raise PluginError(
+                    f"{archive.name} holds more than one entry with the same "
+                    "name. Refusing the whole archive."
+                )
             if _unpacked_count(members) > _ZIP_MAX_MEMBERS:
                 raise PluginError(
                     f"{archive.name} would unpack to more than "

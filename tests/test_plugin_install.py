@@ -447,6 +447,19 @@ def test_a_zip_past_the_size_or_entry_cap_is_refused(
     assert not (plugin_root / "tagger-plugins").exists()
 
 
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+def test_a_zip_whose_entries_repeat_a_name_is_refused(tmp_path, plugin_root, capsys):
+    archive = tmp_path / "repeated.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("my_captioner/__init__.py", CAPTIONER)
+        bundle.writestr("my_captioner/README.md", "hi")
+        bundle.writestr("my_captioner/README.md", "hi again")
+
+    assert _install(archive) == cli.EXIT_REFUSED
+    assert "same name" in capsys.readouterr().err
+    assert not (plugin_root / "tagger-plugins").exists()
+
+
 # ----------------------------------------------------------------------
 # The plugins repository
 # ----------------------------------------------------------------------
