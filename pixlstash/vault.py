@@ -614,7 +614,11 @@ class Vault:
             )
 
             self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
-                MissingWatchFolderImportFinder(database=self.db, vault=self)
+                MissingWatchFolderImportFinder(
+                    database=self.db,
+                    resolve_source=self.library_picture_path,
+                    vault=self,
+                )
             )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
@@ -718,7 +722,11 @@ class Vault:
             The engine, ready to publish.
         """
         engine = InferenceEngine.create(
-            image_root=self.image_root,
+            # A caption that cannot be generated is stored blank and never
+            # retried, so a folder list that cannot be read must fail the batch.
+            resolve_source=lambda stored: self.library_picture_path(
+                stored, raise_if_unknown=True
+            ),
             force_cpu=self._force_cpu,
             fast_captions=self._fast_captions,
             max_vram_gb=self._max_vram_gb,
@@ -1017,7 +1025,9 @@ class Vault:
         """
         return (self.image_root, *self.reference_folder_roots())
 
-    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+    def library_picture_path(
+        self, stored_path: Optional[str], *, raise_if_unknown: bool = False
+    ) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
         The one resolution for a sink that reads a picture's original or builds
@@ -1027,14 +1037,23 @@ class Vault:
         Symlinks in the path are not followed: one the owner made inside a root
         is served, by design (§13, "Stored path containment"). Anything else
         answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        source. A path under ``image_root`` is answered without reading the
+        reference folder list; for any other path a list that cannot be read
+        answers ``None`` too: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
+            raise_if_unknown: Raise when the folder list cannot be read instead
+                of answering ``None``, for a caller that stores what ``None``
+                leads to and must not store it for a picture it could not check.
 
         Returns:
             The path to open, or ``None``.
+
+        Raises:
+            LibraryRootsUnavailable: Only with ``raise_if_unknown``, when the
+                reference folder list could not be read for a path outside
+                ``image_root``.
         """
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
@@ -1043,9 +1062,16 @@ class Vault:
         # checked is the value opened: a `..` through a symlinked component
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
+        # Checked before the list is read, so a list that cannot be read does
+        # not refuse a file under image_root: a ghost's seed is read from one
+        # just before the purge deletes it.
+        if lexically_within(resolved, (self.image_root,)):
+            return resolved
         try:
             roots = self.library_picture_roots()
         except LibraryRootsUnavailable as exc:
+            if raise_if_unknown:
+                raise
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
                 stored_path,

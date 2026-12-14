@@ -266,9 +266,9 @@ def test_a_cancel_stops_the_florence_video_loop_before_the_next_video():
         types.SimpleNamespace(id=2, file_path="/nonexistent/two.mp4"),
     ]
 
-    results = DescriptionWorkflow(engine, image_root=None).generate_batch(
-        pictures, stop_event=stop
-    )
+    results = DescriptionWorkflow(
+        engine, resolve_source=lambda stored: stored
+    ).generate_batch(pictures, stop_event=stop)
 
     assert captioned == ["/nonexistent/one.mp4"], (
         "the cancelled batch captioned a second video: the stop event is not "

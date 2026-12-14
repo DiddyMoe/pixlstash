@@ -238,9 +238,7 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
             "plugins": {"pixlstash_tagger": {"params": {"whole_face_crop": True}}},
         }
 
-    engine = task_cls._acquire_cpu_spillover_engine(
-        "/home/me", _settings("wd14", "joycaption")
-    )
+    engine = task_cls._acquire_cpu_spillover_engine(_settings("wd14", "joycaption"))
     assert engine.tagging_workflow.active_plugin_name() == "wd14"
     assert engine.tagging_workflow.whole_face_crop()
     assert engine.description_workflow.tagger_settings["active_description_plugin"] == (
@@ -248,7 +246,7 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
     reused = task_cls._acquire_cpu_spillover_engine(
-        "/home/me", _settings("pixlstash_tagger", "florence2")
+        _settings("pixlstash_tagger", "florence2")
     )
     assert reused is engine
     assert reused.tagging_workflow.active_plugin_name() == "pixlstash_tagger"
@@ -289,7 +287,7 @@ def test_estimate_asks_the_active_description_plugin(install_plugins):
     Florence lets the scheduler start a second model alongside and OOM."""
     plugin = _StubPlugin("example_captioner", vram=7000, batch=2)
     install_plugins(plugin)
-    workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
+    workflow = DescriptionWorkflow(_engine("example_captioner"), resolve_source=None)
 
     assert workflow.estimate_vram_mb(8) == 7000
     assert plugin.vram_asked_for[0] == 2, (
@@ -305,7 +303,7 @@ def test_estimate_follows_an_engine_override(install_plugins):
     """A batch dispatched to an overridden plugin is billed for that plugin."""
     plugin = _StubPlugin("example_captioner", vram=7000, batch=8)
     install_plugins(plugin)
-    workflow = DescriptionWorkflow(_engine("florence2"), image_root=None)
+    workflow = DescriptionWorkflow(_engine("florence2"), resolve_source=None)
 
     assert workflow.estimate_vram_mb(4, plugin_name="example_captioner") == 7000
     assert workflow.estimate_vram_mb(4) == _FLORENCE_COLD_MB, (
@@ -319,7 +317,7 @@ def test_detection_is_still_billed_for_florence(install_plugins):
     plugin is configured to caption - so it names the plugin explicitly."""
     plugin = _StubPlugin("example_captioner", vram=7000, batch=8)
     install_plugins(plugin)
-    workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
+    workflow = DescriptionWorkflow(_engine("example_captioner"), resolve_source=None)
 
     assert workflow.estimate_vram_mb(8, plugin_name="florence2") == _FLORENCE_COLD_MB
     assert plugin.vram_asked_for is None
@@ -331,7 +329,7 @@ def test_a_plugin_that_cannot_caption_is_billed_for_florence(install_plugins):
     install_plugins(
         _StubPlugin("example_captioner", vram=7000, supports_descriptions=False)
     )
-    workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
+    workflow = DescriptionWorkflow(_engine("example_captioner"), resolve_source=None)
 
     assert workflow.estimate_vram_mb(8) == _FLORENCE_COLD_MB
 
@@ -346,7 +344,7 @@ def test_a_plugin_that_declines_to_answer_leaves_the_old_estimate(
     gets a correct budget. ``plugin_template.py`` says as much to authors."""
     plugin = _StubPlugin("example_captioner", raises=(declines == "raises"), vram=0)
     install_plugins(plugin)
-    workflow = DescriptionWorkflow(_engine("example_captioner"), image_root=None)
+    workflow = DescriptionWorkflow(_engine("example_captioner"), resolve_source=None)
 
     assert workflow.estimate_vram_mb(8) == _FLORENCE_COLD_MB
     assert plugin.vram_asked_for is not None, "the plugin must still be asked"
@@ -359,7 +357,7 @@ def test_estimate_stays_zero_on_cpu(install_plugins):
     engine = _engine("example_captioner")
     engine.device = "cpu"
 
-    assert DescriptionWorkflow(engine, image_root=None).estimate_vram_mb(8) == 0
+    assert DescriptionWorkflow(engine, resolve_source=None).estimate_vram_mb(8) == 0
     assert plugin.vram_asked_for is None
 
 
