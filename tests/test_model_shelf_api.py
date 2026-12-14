@@ -6170,6 +6170,23 @@ def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash
     assert _trash_run(shelf_env, import_folders, "Clementine").status_code == 200
 
 
+def test_clearing_refuses_a_junction_as_it_refuses_a_link(
+    shelf_env, import_folders, run_trash, as_junction
+):
+    """A junction is refused like the symlinks above: the trash would take
+    the folder it points at, not the entry the card was drawn from."""
+    mirror = import_folders.output_root / "Mirror"
+    mirror.mkdir()
+    _write_run_adapter(mirror / "Mirror.safetensors", b"m")
+    as_junction(mirror)
+
+    r = _trash_run(shelf_env, import_folders, "Mirror")
+    assert r.status_code == 409, r.text
+    assert (mirror / "Mirror.safetensors").exists()
+    assert list(run_trash.iterdir()) == []
+    assert _trash_run(shelf_env, import_folders, "Clementine").status_code == 200
+
+
 def test_clearing_refuses_a_run_a_job_still_writes_into(
     shelf_env, import_folders, run_trash
 ):
@@ -10123,6 +10140,25 @@ def test_a_symlinked_previews_directory_is_left_alone(
         "the removal followed the link out of the registered folder"
     )
     assert (real_files / "alice_samples").is_symlink(), "the link itself was removed"
+
+
+def test_a_junction_previews_directory_is_left_alone(
+    shelf_env, real_files, fake_trash, as_junction
+):
+    """A junction is left alone like the symlink above, rather than handing
+    it to the trash or rmtree."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    samples = real_files / "alice_samples"
+    samples.mkdir()
+    (samples / "1712345678901__000000500_0.jpg").write_bytes(b"\xff\xd8\xff")
+    as_junction(samples)
+
+    r = _delete(shelf_env, [alice])
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"] == [alice]
+    assert (samples / "1712345678901__000000500_0.jpg").exists(), (
+        "the removal went through the junction"
+    )
 
 
 def test_previews_that_will_not_delete_do_not_fail_the_deletion(
