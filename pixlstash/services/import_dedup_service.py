@@ -58,12 +58,21 @@ import os
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
+from pixlstash.db_models.tag import (
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
+    Tag,
+)
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.sql_chunking import chunked
 
 
@@ -329,6 +338,29 @@ def store_full_shas_in_session(session: Session, learned: LearnedShas) -> None:
     session.commit()
 
 
+# What an import reads from the source file and its sidecars, which the library
+# scan cannot read from the library copy.
+_IMPORT_READ_COLUMNS = (
+    "original_file_name",
+    "created_at",
+    "description",
+    "description_file",
+    "description_file_mtime",
+    "tags_file",
+    "tags_file_mtime",
+    "import_source_folder",
+    "run_workflow_id",
+)
+# Of those, the description and its sidecar, which a picture that already has
+# a description keeps.
+_DESCRIPTION_COLUMNS = frozenset(
+    {"description", "description_file", "description_file_mtime"}
+)
+# Of those, the description and caption sidecars, which a picture in a locked
+# set keeps.
+_LOCK_FROZEN_COLUMNS = _DESCRIPTION_COLUMNS | {"tags_file", "tags_file_mtime"}
+
+
 def insert_or_adopt_in_session(
     session: Session, pictures: list[Picture]
 ) -> list[Picture]:
@@ -340,7 +372,10 @@ def insert_or_adopt_in_session(
     import's own row after the scan got there would give one file two pictures.
     So a picture whose ``file_path`` is already taken is not inserted: it takes
     that row's id, so the caller's project, set and character still apply to
-    it, and its full hash is stored on that row.
+    it, and its full hash is stored on that row, as is every value the import
+    read and the scan could not (``_IMPORT_READ_COLUMNS``), where it has one.
+    A description already on the picture is kept, and a picture in a locked
+    set keeps its description and caption sidecars.
 
     Args:
         session: The writer session; flushed here, committed by the caller.
@@ -378,9 +413,50 @@ def insert_or_adopt_in_session(
                 if p.full_sha and p.full_sha_stat
             },
         )
+        # Through the ORM, so the row's metadata hash is brought up to date.
+        locked = locked_picture_ids(session, [p.id for p in adopted])
+        for picture in adopted:
+            row = session.get(Picture, picture.id)
+            kept = set(_LOCK_FROZEN_COLUMNS) if picture.id in locked else set()
+            if row.description:
+                # Written on the scan's row (by hand or by the captioner)
+                # while the import ran.
+                kept |= _DESCRIPTION_COLUMNS
+            for column in _IMPORT_READ_COLUMNS:
+                value = getattr(picture, column)
+                if value is not None and column not in kept:
+                    setattr(row, column, value)
     session.add_all(fresh)
     session.flush()
     return fresh
+
+
+def add_caption_tags(session: Session, picture_id: int, tags: list[str]) -> None:
+    """Give an existing picture caption *tags* in place of its pending sentinel.
+
+    Tags the picture already has are not added again, a picture in a locked
+    set keeps its tags, and a flaw tag added here clears the picture's stored
+    smart score. Uncommitted.
+    """
+    if locked_picture_ids(session, [picture_id]):
+        return
+    with invalidate_on_anomaly_change(
+        session, [picture_id], context="import caption tags"
+    ):
+        session.exec(
+            delete(Tag).where(
+                Tag.picture_id == picture_id,
+                Tag.tag.like(
+                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                ),
+            )
+        )
+        existing = set(
+            session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
+        )
+        for tag_str in tags:
+            if tag_str not in existing:
+                session.add(Tag(picture_id=picture_id, tag=tag_str))
 
 
 def save_full_shas(db, learned: LearnedShas) -> None:

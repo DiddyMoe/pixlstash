@@ -815,6 +815,78 @@ def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_ed
             ]
 
 
+def test_an_edit_the_reference_scan_indexed_first_is_one_picture(monkeypatch):
+    """A reference folder's scan indexes a new file at once, so it can index
+    an edit written beside its original before the edit's row is saved.
+    Wrong if the save adds a second picture for the same file."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            real_create = ImageUtils.create_picture_from_bytes
+
+            def the_scan_indexes_the_edit_once_written(*args, **kwargs):
+                edit = real_create(*args, **kwargs)
+
+                def index_as_the_scan_does(session: Session) -> None:
+                    session.add(
+                        Picture(
+                            file_path=edit.file_path,
+                            reference_folder_id=source.reference_folder_id,
+                            pixel_sha=edit.pixel_sha,
+                            format=edit.format,
+                            width=edit.width,
+                            height=edit.height,
+                            size_bytes=edit.size_bytes,
+                            original_file_name=os.path.basename(edit.file_path),
+                        )
+                    )
+                    session.commit()
+
+                server.vault.db.run_task(index_as_the_scan_does)
+                return edit
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(the_scan_indexes_the_edit_once_written),
+            )
+            _plugin_edit(server, source, _make_png_bytes((200, 0, 0)))
+            edit_paths = server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.file_path).where(Picture.id != source_id)
+                ).all()
+            )
+
+    assert [os.path.basename(p) for p in edit_paths] == ["photo_edit1.png"]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
