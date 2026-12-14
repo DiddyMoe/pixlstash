@@ -10161,6 +10161,34 @@ def test_a_junction_previews_directory_is_left_alone(
     )
 
 
+def test_a_previews_directory_that_cannot_be_inspected_does_not_fail_the_deletion(
+    shelf_env, real_files, fake_trash, monkeypatch
+):
+    """The link test reads ``lstat``; a previews directory that is gone or
+    unreadable by then leaves it in place and the deletion still completes."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    samples = real_files / "alice_samples"
+    samples.mkdir()
+    (samples / "1712345678901__000000500_0.jpg").write_bytes(b"\xff\xd8\xff")
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(samples):
+            raise FileNotFoundError(path)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    r = _delete(shelf_env, [alice])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["deleted"] == [alice], (
+        "an unreadable previews directory failed the delete"
+    )
+    assert body["refused"] == []
+    assert samples.is_dir()
+
+
 def test_previews_that_will_not_delete_do_not_fail_the_deletion(
     shelf_env, real_files, fake_trash, monkeypatch
 ):
