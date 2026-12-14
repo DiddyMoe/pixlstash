@@ -48,16 +48,12 @@ class TextScoreTask(BaseTask):
         updates: list[tuple[int, float]] = []
 
         for pic in self._pictures:
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
-            img = ImageUtils.load_image_or_video(str(file_path))
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            img = ImageUtils.load_image_or_video(file_path) if file_path else None
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
-                if self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, str(file_path)
-                ):
+                if self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
                     continue
                 score = -1.0
             else:

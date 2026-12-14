@@ -49,9 +49,13 @@ class PixelShaTask(BaseTask):
         start = time.time()
         updates: list[tuple[int, str]] = []
         for pic in self._pictures:
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if file_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             try:
                 digest = ImageUtils.calculate_hash_from_file_path(str(file_path))
             except (OSError, ValueError) as exc:

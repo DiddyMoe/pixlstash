@@ -3,6 +3,7 @@
 from typing import Callable
 
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
 from .ocr_task import OcrTask
@@ -36,7 +37,7 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
     """
 
     _IDS_PARAM = "picture_ids"
-    _TRANSIENT = (TaskCancelledError,)
+    _TRANSIENT = (TaskCancelledError, LibraryRootsUnavailable)
     _WHAT = "Reading the text in pictures"
 
     def __init__(self, database, engine_getter: Callable, resolve_source):

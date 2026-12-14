@@ -30,6 +30,7 @@ from pixlstash.tasks.ocr_task import OCR_MIN_TEXT_SCORE, OcrTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from tests.utils import joined_picture_path
 
 RECEIPT = (
@@ -733,6 +734,8 @@ def test_a_failed_batch_is_deferred_but_a_cancelled_one_is_not(server, pictures)
         return {pic.id for pic in found}
 
     finder.on_task_complete(task, TaskCancelledError("stopped"))
+    assert pictures["unread"] in candidate_ids()
+    finder.on_task_complete(task, LibraryRootsUnavailable("folders unreadable"))
     assert pictures["unread"] in candidate_ids()
     finder.on_task_complete(task, RuntimeError("reader returned nothing"))
     assert pictures["unread"] not in candidate_ids()

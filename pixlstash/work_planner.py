@@ -191,7 +191,6 @@ class WorkPlanner:
             # CHECKPOINT_HASH are registered there rather than here.
             TaskType.COMFYUI_EXTRACTION: MissingComfyUIExtractionFinder(
                 database=database,
-                image_root=image_root or "",
                 resolve_source=library_picture_path,
             ),
             TaskType.SOURCE_FACE_LIKENESS: MissingSourceFaceLikenessCharacterFinder(

@@ -2714,14 +2714,21 @@ and on the reads in the list below:
   folder export, the copy into another library, the pictures an image plugin
   runs on, the location views' reads, the import's duplicate check (a
   candidate it refuses is not a match), the seed a retained ghost keeps, the
-  caption workflow's reads (a refused picture gets no caption) and the LoRA
-  list of a picture's workflow. The original-file route keeps its own 503 for
-  an unreadable list, and the caption workflow passes `raise_if_unknown`: a
-  blank caption is never retried, so an unreadable list fails a batch holding a
-  reference picture and leaves its captions as they were. The purge passes it
-  for the ghost's seed: when the list cannot be read, the ghost is kept
-  without its seed, and the purge keeps that picture's file, which still holds
-  the seed, and marks its ledger row `file_removed=False`.
+  caption workflow's reads (a refused picture gets no caption), the LoRA
+  list of a picture's workflow and the background tasks that read a
+  picture's file (each finder hands its task the resolver as
+  `resolve_source`). A task that would pick a refused picture again on every
+  sweep holds it with `UnprocessableImageRegistry.mark_outside_library`,
+  pinned to the file like an undecodable one; the others store what they
+  store for a missing file. The original-file route keeps its own 503 for
+  an unreadable list. Where `None` would be stored or marked, a task passes
+  `raise_if_unknown=True`, so an unreadable list stores and marks nothing for
+  a reference picture and leaves it pending. The caption workflow passes it
+  too: a blank caption is never retried, so an unreadable list fails a batch
+  holding a reference picture and leaves its captions as they were. The purge
+  passes it for the ghost's seed: when the list cannot be read, the ghost is
+  kept without its seed, and the purge keeps that picture's file, which still
+  holds the seed, and marks its ledger row `file_removed=False`.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -2777,10 +2784,9 @@ and on the reads in the list below:
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**The background tasks' reads and the bookkeeping uses are not contained.**
-`resolve_picture_path` does not police where a picture lives. The background
-tasks read a picture through it, and the uses of a stored path that read no
-bytes (existence checks, keys, paths shown to the owner) go through it too. A
+**The bookkeeping uses are not contained.** `resolve_picture_path` does not
+police where a picture lives, and the uses of a stored path that read no
+bytes (existence checks, keys, paths shown to the owner) go through it. A
 false refusal there (an orphaned reference-folder row, a moved mount, a
 path-mapper form) presents to a desktop user as their pictures failing to load.
 Over-blocking a delete strands a file and is recoverable; over-blocking a read

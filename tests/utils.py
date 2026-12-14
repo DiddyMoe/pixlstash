@@ -536,7 +536,9 @@ def joined_picture_path(image_root):
     It joins a stored path to *image_root* and checks nothing, where
     ``Vault.library_picture_path`` refuses a path outside the library folders.
     """
-    return lambda stored: ImageUtils.resolve_picture_path(image_root, stored)
+    return lambda stored, raise_if_unknown=False: ImageUtils.resolve_picture_path(
+        image_root, stored
+    )
 
 
 @contextlib.contextmanager

@@ -167,9 +167,9 @@ class FaceExtractionTask(BaseTask):
             if self._preload_cancel.is_set():
                 return None, None, 1.0
             try:
-                file_path = str(
-                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-                )
+                file_path = self._resolve_source(pic.file_path)
+                if file_path is None:
+                    return None, None, 1.0
                 if self._is_multiframe(file_path):
                     try:
                         return (file_path, *self._read_video_frames(file_path))
@@ -756,10 +756,12 @@ class FaceExtractionTask(BaseTask):
         # crops - O(chunks × images) wasted work and proportionally higher
         # peak GPU activation memory.
         _setup_start = time.time()
-        chunk_paths: set[str] = {
-            str(ImageUtils.resolve_picture_path(self._db.image_root, p.file_path))
-            for p in pics
-        }
+        # A refused path is "", which is no image or video: the picture gets the
+        # no-face sentinel, as a file that cannot be read does.
+        sources = [
+            self._resolve_source(p.file_path, raise_if_unknown=True) or "" for p in pics
+        ]
+        chunk_paths: set[str] = set(sources)
         _batch_paths: list[str] = []
         _batch_imgs: list = []
         for _p, (_bimg, _) in preloaded.items():
@@ -795,10 +797,7 @@ class FaceExtractionTask(BaseTask):
         ] = []  # (pic_id, src_path, img, bboxes_loaded, inv_scale)
 
         _loop_start = time.time()
-        for pic in pics:
-            file_path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+        for pic, file_path in zip(pics, sources):
             ext = os.path.splitext(file_path)[1].lower()
             is_multiframe = self._is_multiframe(file_path)
             if self._stop_event.is_set():
@@ -991,7 +990,7 @@ class FaceExtractionTask(BaseTask):
                                 inv_scale,
                             )
                         )
-            else:
+            elif file_path:
                 logger.warning(
                     "Unsupported file extension for feature extraction: %s",
                     file_path,

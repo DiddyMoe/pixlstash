@@ -98,9 +98,9 @@ class QualityTask(BaseTask):
                 return None, None
             file_path = None
             try:
-                file_path = str(
-                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-                )
+                file_path = self._resolve_source(pic.file_path)
+                if file_path is None:
+                    return None, None
                 img = ImageUtils.load_image_reduced(file_path, self.FULL_IMAGE_MAX_SIDE)
                 return file_path, img
             except Exception as exc:
@@ -183,9 +183,10 @@ class QualityTask(BaseTask):
         skipped_pics: list = []
 
         for pic in pics:
-            file_path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if file_path is None:
+                skipped_pics.append(pic)
+                continue
             img = preloaded.get(file_path)
             if img is None:
                 # Fallback: not preloaded (added after on_queued, or preload failed).
@@ -324,9 +325,10 @@ class QualityTask(BaseTask):
             ):
                 continue
 
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
+            file_path = self._resolve_source(pic.file_path)
+            if file_path is None:
+                # _compute refuses it too and scores it -1.
+                continue
             img = ImageUtils.load_image_or_video(file_path)
             # A picture's size comes from its header: the array is turned
             # upright, which swaps the sides for orientations 5-8, and the

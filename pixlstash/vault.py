@@ -601,7 +601,6 @@ class Vault:
             self._planner_work_finders[TaskType.COMFYUI_EXTRACTION] = (
                 MissingComfyUIExtractionFinder(
                     database=self.db,
-                    image_root=self.image_root,
                     resolve_source=self.library_picture_path,
                     hub=registered_hub,
                     library_uuid=self._library_uuid,

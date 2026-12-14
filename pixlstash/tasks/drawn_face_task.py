@@ -79,9 +79,13 @@ class DrawnFaceTask(BaseTask):
         for pic in self._pictures:
             if self._cancel_event.is_set():
                 break
-            path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             ext = os.path.splitext(path)[1].lower()
             if (
                 ext not in FaceExtractionTask._IMAGE_EXTS

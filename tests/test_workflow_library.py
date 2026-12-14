@@ -1588,7 +1588,6 @@ def read_picture(store, picture_id):
 def run_extraction(store, picture_ids, *, hub=True, on_hub_failure=None):
     task = ComfyUIExtractionTask(
         database=store.vault,
-        image_root=store.image_root,
         pictures=[SimpleNamespace(id=pid) for pid in picture_ids],
         hub=store.hub if hub else None,
         on_hub_failure=on_hub_failure,
@@ -2083,7 +2082,6 @@ def test_the_finder_announces_the_workflows_a_batch_filed_pictures_on(store):
     vault = SimpleNamespace(notify=lambda event, data: events.append((event, data)))
     finder = MissingComfyUIExtractionFinder(
         database=store.vault,
-        image_root=store.image_root,
         hub=store.hub,
         vault=vault,
         resolve_source=joined_picture_path(store.image_root),
@@ -2387,7 +2385,6 @@ def test_a_hub_that_cannot_be_written_leaves_the_picture_unscanned(store):
 
     task = ComfyUIExtractionTask(
         database=store.vault,
-        image_root=store.image_root,
         pictures=[SimpleNamespace(id=picture_id)],
         hub=unwritable_hub(),
         resolve_source=joined_picture_path(store.image_root),
@@ -2402,7 +2399,6 @@ def test_a_hub_that_cannot_be_written_leaves_the_picture_unscanned(store):
 def new_finder(store, *, hub=True):
     return MissingComfyUIExtractionFinder(
         database=store.vault,
-        image_root=store.image_root,
         hub=store.hub if hub else None,
         resolve_source=joined_picture_path(store.image_root),
     )
@@ -2441,7 +2437,6 @@ def test_an_unwritable_hub_stands_the_workflow_scan_down(store):
 
     task = ComfyUIExtractionTask(
         database=store.vault,
-        image_root=store.image_root,
         pictures=[SimpleNamespace(id=picture_id)],
         hub=unwritable_hub(),
         on_hub_failure=finder.stand_down,
@@ -2661,7 +2656,6 @@ def test_the_finder_hands_its_library_to_the_scan(store):
     picture_id = add_picture(store, name)
     finder = MissingComfyUIExtractionFinder(
         database=store.vault,
-        image_root=store.image_root,
         hub=store.hub,
         library_uuid=LIBRARY,
         resolve_source=joined_picture_path(store.image_root),

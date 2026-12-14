@@ -21,7 +21,7 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, require_regular_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import without_ids
@@ -144,7 +144,23 @@ class ImageEmbeddingTask(BaseTask):
             if self._preload_cancel.is_set():
                 return []
             try:
-                full_path = os.path.join(self._db.image_root, file_path)
+                full_path = self._resolve_source(file_path, raise_if_unknown=True)
+            except LibraryRootsUnavailable as exc:
+                # Left out of the batch, like a file that cannot be read just
+                # now: whether it is outside the library is not known.
+                logger.warning(
+                    "Not embedding picture id=%s for now: the library's folders "
+                    "could not be listed: %s",
+                    pid,
+                    exc,
+                )
+                return []
+            if full_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pid, ImageUtils.resolve_picture_path(self._db.image_root, file_path)
+                )
+                return []
+            try:
                 if VideoUtils.is_multiframe_file(full_path):
                     images = [
                         frame.convert("RGB")

@@ -126,8 +126,8 @@ def main() -> None:
                     pictures=pictures,
                     # Run on the owner's host with no vault to list the library's
                     # folders, so the stored path is joined as it is stored.
-                    resolve_source=lambda stored: ImageUtils.resolve_picture_path(
-                        vault_db.image_root, stored
+                    resolve_source=lambda stored, raise_if_unknown=False: (
+                        ImageUtils.resolve_picture_path(vault_db.image_root, stored)
                     ),
                 )
                 result = task._run_task()

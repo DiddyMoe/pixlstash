@@ -313,7 +313,7 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
         resolve_source=joined_picture_path(str(tmp_path)),
     )
     picture = SimpleNamespace(id=1, file_path="recorded.mkv")
-    units = refresh._load_detection_units(picture)
+    units = refresh._load_detection_units(picture, path)
     assert [index for index, _, _ in units] == [0]
 
 

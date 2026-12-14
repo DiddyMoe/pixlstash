@@ -611,7 +611,6 @@ class _NoCaptionWorkflow:
         pytest.param(
             lambda db, pic: ComfyUIExtractionTask(
                 db,
-                db.image_root,
                 [pic],
                 resolve_source=joined_picture_path(db.image_root),
             ),
@@ -1345,7 +1344,7 @@ _HELD_SET_QUERIES = [
     pytest.param(
         None,
         lambda vault, session, _: MissingComfyUIExtractionFinder(
-            vault.db, vault.image_root, resolve_source=vault.library_picture_path
+            vault.db, resolve_source=vault.library_picture_path
         )._fetch_candidates(session, 10),
         id="comfyui",
     ),
