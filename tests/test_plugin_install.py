@@ -423,7 +423,7 @@ def test_a_zip_past_the_size_or_entry_cap_is_refused(
     tmp_path, plugin_root, monkeypatch, capsys
 ):
     # Caps lowered so a small, otherwise valid plugin zip crosses each one.
-    monkeypatch.setattr(plugin_install, "_ZIP_MAX_MEMBERS", 2)
+    monkeypatch.setattr(plugin_install, "_ZIP_MAX_MEMBERS", 3)
     monkeypatch.setattr(plugin_install, "_ZIP_MAX_UNCOMPRESSED_BYTES", 4096)
     too_large = tmp_path / "large.zip"
     with zipfile.ZipFile(too_large, "w", zipfile.ZIP_DEFLATED) as bundle:
@@ -434,8 +434,14 @@ def test_a_zip_past_the_size_or_entry_cap_is_refused(
         bundle.writestr("my_captioner/__init__.py", CAPTIONER)
         bundle.writestr("my_captioner/README.md", "hi")
         bundle.writestr("my_captioner/LICENSE", "MIT")
+        bundle.writestr("my_captioner/NOTICE", "none")
+    # Two entries, but extracting them also makes the six folders above them.
+    too_deep = tmp_path / "deep.zip"
+    with zipfile.ZipFile(too_deep, "w") as bundle:
+        bundle.writestr("my_captioner/__init__.py", CAPTIONER)
+        bundle.writestr("my_captioner/docs/a/b/c/d/README.md", "hi")
 
-    for archive in (too_large, too_many):
+    for archive in (too_large, too_many, too_deep):
         assert _install(archive) == cli.EXIT_REFUSED, archive.name
         assert "capped" in capsys.readouterr().err
     assert not (plugin_root / "tagger-plugins").exists()

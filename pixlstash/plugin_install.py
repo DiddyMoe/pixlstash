@@ -467,6 +467,29 @@ def _python_files(root: Path) -> list[Path]:
     return sorted(files, key=lambda path: (path.name != "__init__.py", path))
 
 
+def _unpacked_count(members: list[zipfile.ZipInfo]) -> int:
+    """Count the files and folders that extracting *members* makes.
+
+    ``extractall`` makes every folder above a member, whether the zip lists it
+    or not, so a few deeply nested names make far more folders than the zip
+    has entries. The folders are held as a tree of names, since a set of their
+    full paths grows with the square of a name's depth, and counting stops
+    once past ``_ZIP_MAX_MEMBERS``.
+    """
+    count = sum(not member.is_dir() for member in members)
+    folders: dict[str, dict] = {}
+    for member in members:
+        node = folders
+        for part in member.filename.split("/")[:-1]:
+            if count > _ZIP_MAX_MEMBERS:
+                return count
+            if part not in node:
+                node[part] = {}
+                count += 1
+            node = node[part]
+    return count
+
+
 def _extract_zip(archive: Path, target: Path) -> Path:
     """Extract *archive* into *target*, refusing entries that escape it."""
     root = target.resolve()
@@ -484,6 +507,13 @@ def _extract_zip(archive: Path, target: Path) -> Path:
                     f"{_ZIP_MAX_MEMBERS:,} entries and "
                     f"{_ZIP_MAX_UNCOMPRESSED_BYTES:,} bytes. "
                     "Refusing the whole archive."
+                )
+            if _unpacked_count(members) > _ZIP_MAX_MEMBERS:
+                raise PluginError(
+                    f"{archive.name} would unpack to more than "
+                    f"{_ZIP_MAX_MEMBERS:,} files and folders, counting every "
+                    "folder its entries' names imply; a plugin zip is capped at "
+                    f"{_ZIP_MAX_MEMBERS:,}. Refusing the whole archive."
                 )
             for member in members:
                 destination = (root / member.filename).resolve()
