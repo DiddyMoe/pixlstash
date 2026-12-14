@@ -54,7 +54,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
     """
 
     def __init__(
-        self, database, path_mapper, image_root=None, revoke_removed=None
+        self,
+        database,
+        path_mapper,
+        image_root=None,
+        revoke_removed=None,
+        data_folders=None,
     ) -> None:
         """Initialize the finder.
 
@@ -67,10 +72,13 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 reference folder under the id ``None``. ``None`` disables the
                 root scan (tests that build the finder without a root).
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
+            data_folders: Handed to each reference folder's task; see
+                ``ReferenceFolderScanTask``.
         """
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
+        self._data_folders = data_folders
         self._path_mapper = path_mapper
         self._image_root = os.path.abspath(image_root) if image_root else None
         # None means "due now": the first scan after boot follows whatever the
@@ -165,6 +173,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             return ReferenceFolderScanTask(
                 database=self._db,
                 revoke_removed=self._revoke_removed,
+                data_folders=self._data_folders,
                 folder_id=rf.id,
                 folder_path=rf.folder,
                 resolved_path=resolved,
