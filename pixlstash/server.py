@@ -39,7 +39,7 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
@@ -332,6 +332,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -953,8 +961,12 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts, which the lightbox reads off the response.
-            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            expose_headers=[
+                "X-Skin-Detail-Drawn",
+                "X-Skin-Detail-Skipped",
+                "X-Skin-Detail-Applied",
+            ],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -1510,6 +1522,7 @@ class Server(
             forwarded_allow_ips=uvicorn_forwarded_allow_ips(
                 self._server_config.get("trusted_proxies") or []
             ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -2411,7 +2424,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

@@ -287,8 +287,9 @@ class WorkPlanner:
         # folder-structure read and a VRAM lease making room hold it at once.
         self._holds: dict[str, float] = {}
         self._lock = threading.Lock()
-        # Names of the finders whose find_task() is running. detach_finders()
-        # waits for its finders to leave it.
+        # Names of the finders whose find_task() is running, or whose task is
+        # on its way to submit(). detach_finders() waits for its finders to
+        # leave it.
         self._finding: list[str] = []
         self._finding_done = threading.Condition(self._lock)
         # Serialises start()/stop() so a restart cannot interleave with a
@@ -356,10 +357,11 @@ class WorkPlanner:
         so a finder that `depends_on()` one of them is not blocked for ever
         waiting for a report that will never come again.
 
-        It returns once no `find_task()` of theirs is running. A task such a
-        call found is handed back to its finder rather than submitted, and a
-        cycle under way gives them no further turn. Tasks already submitted
-        are left alone.
+        It returns once no `find_task()` of theirs is running and no task they
+        found is on its way to `submit()`. A task that a `find_task()` running
+        at the detach returns is handed back to its finder rather than
+        submitted, and a cycle under way gives them no further turn. Tasks
+        already submitted, including one the detach waited for, are left alone.
 
         The `_finder_name_by_task_type` entry is deliberately kept: it is how
         `depends_on()` resolves a TaskType to the name `_finder_exhausted` is
@@ -367,8 +369,9 @@ class WorkPlanner:
         so the dependent finder blocked for ever anyway.
 
         Raises:
-            RuntimeError: A `find_task()` of theirs is still running
-                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
+            RuntimeError: A `find_task()` of theirs, or the `submit()` of a
+                task one of them found, is still running `STOP_JOIN_TIMEOUT_S`
+                later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -392,9 +395,10 @@ class WorkPlanner:
             ):
                 searching = ", ".join(sorted(removed.intersection(self._finding)))
                 raise RuntimeError(
-                    f"WorkPlanner detached {searching}, but its find_task() is "
-                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
-                    "is blocked."
+                    f"WorkPlanner detached {searching}, but its find_task(), "
+                    "or the submit() of a task it found, is still running "
+                    f"{self.STOP_JOIN_TIMEOUT_S}s later. A finder or the task "
+                    "runner is blocked."
                 )
         return removed
 
@@ -650,6 +654,10 @@ class WorkPlanner:
                 # that guards the writes below, so no detach lands between.
                 detached = finder not in self._task_finders
                 if not detached:
+                    # Until submit() returns, so a detach from here on waits
+                    # for the task to be queued, where its caller's cancel
+                    # reaches it.
+                    self._finding.append(finder_name)
                     current_inflight = int(self._inflight_by_finder.get(finder_name, 0))
                     self._inflight_by_finder[finder_name] = current_inflight + 1
                     self._finder_exhausted[finder_name] = False
@@ -709,6 +717,10 @@ class WorkPlanner:
                 if self._stop.is_set():
                     raise _PlannerStopping from submit_exc
                 raise
+            finally:
+                with self._lock:
+                    self._finding.remove(finder_name)
+                    self._finding_done.notify_all()
 
             if submitted_task_id and submitted_task_id != task_id:
                 with self._lock:

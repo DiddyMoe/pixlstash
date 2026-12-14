@@ -11,7 +11,12 @@ from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.path_utils import is_within, open_within, real_path
+from pixlstash.utils.path_utils import (
+    _without_extended_prefix,
+    is_within,
+    open_within,
+    real_path,
+)
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -285,7 +290,9 @@ def canonical_path(path: str) -> str:
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    return os.path.normcase(
+        _without_extended_prefix(os.path.realpath(os.path.normpath(path)))
+    )
 
 
 def reference_link_refusal(path: str, data_folders: Iterable[str]) -> str | None:
