@@ -3713,8 +3713,8 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
         reference_folder_roots=lambda: (),
         reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
-        library_picture_path=lambda stored: ImageUtils.resolve_picture_path(
-            store.image_root, stored
+        library_picture_path=lambda stored, raise_if_unknown=False: (
+            ImageUtils.resolve_picture_path(store.image_root, stored)
         ),
     )
     return purge_scrapheap_pictures(vault, picture_ids, include_protected=False)

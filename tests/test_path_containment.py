@@ -35,9 +35,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import DeletedFileLog, Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
@@ -47,8 +48,13 @@ from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
 from pixlstash.services.scrapheap_service import (
+    purge_scrapheap_pictures,
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
+)
+from pixlstash.services.workflow_ghost_service import (
+    GHOST_RETENTION_ON,
+    apply_purge_to_hub,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
@@ -1603,6 +1609,74 @@ def test_an_unreadable_folder_list_keeps_a_library_ghosts_seed(
     finally:
         _cleanup(*made)
     assert seeds == {"sha-library": "4242", "sha-outside": None}
+
+
+def test_a_purge_keeps_a_reference_file_whose_ghost_seed_it_could_not_read(
+    server, tmp_path, monkeypatch
+):
+    """The ghost step and the file removal read the folder list apart. When only
+    the ghost step's read fails, the ghost is kept without its seed, so the file
+    that still holds the seed is kept too, and its ledger row says so."""
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    seeded = folder / "seeded.png"
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(seeded, pnginfo=graph)
+    thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(seeded))
+    os.makedirs(os.path.dirname(thumb), exist_ok=True)
+    Path(thumb).write_bytes(b"thumbnail")
+    picture_id = _add_picture(
+        server, str(seeded), _add_reference_folder(server, str(folder))
+    )
+
+    def scrapheap(session):
+        picture = session.get(Picture, picture_id)
+        picture.pixel_sha = ImageUtils.calculate_hash_from_file_path(str(seeded))
+        picture.workflow_instance_hash = "instance-seedless"
+        picture.deleted = True
+        session.commit()
+
+    server.vault.db.run_task(scrapheap)
+    read_roots = server.vault.reference_folder_roots
+    in_ghost_step = False
+
+    def roots(**kwargs):
+        if in_ghost_step:
+            raise LibraryRootsUnavailable("the folder list cannot be read")
+        return read_roots(**kwargs)
+
+    def ghost_step(*args, **kwargs):
+        nonlocal in_ghost_step
+        in_ghost_step = True
+        try:
+            return apply_purge_to_hub(*args, **kwargs)
+        finally:
+            in_ghost_step = False
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", roots)
+    monkeypatch.setattr(
+        "pixlstash.services.scrapheap_service.apply_purge_to_hub", ghost_step
+    )
+    retention = server.vault.ghost_retention
+    server.vault.set_ghost_retention(GHOST_RETENTION_ON)
+    try:
+        purge_scrapheap_pictures(server.vault, [picture_id], include_protected=True)
+        ledger = server.vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(DeletedFileLog.file_removed).where(
+                    DeletedFileLog.path_sha == DeletedFileLog.hash_path(str(seeded))
+                )
+            ).all()
+        )
+    finally:
+        server.vault.set_ghost_retention(retention)
+        _cleanup(thumb)
+    assert seeded.is_file(), "the only copy of the ghost's seed was deleted"
+    assert ledger == [False]
 
 
 def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(

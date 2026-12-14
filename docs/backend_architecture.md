@@ -2718,7 +2718,10 @@ and on the reads in the list below:
   list of a picture's workflow. The original-file route keeps its own 503 for
   an unreadable list, and the caption workflow passes `raise_if_unknown`: a
   blank caption is never retried, so an unreadable list fails a batch holding a
-  reference picture and leaves its captions as they were.
+  reference picture and leaves its captions as they were. The purge passes it
+  for the ghost's seed: when the list cannot be read, the ghost is kept
+  without its seed, and the purge keeps that picture's file, which still holds
+  the seed, and marks its ledger row `file_removed=False`.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
