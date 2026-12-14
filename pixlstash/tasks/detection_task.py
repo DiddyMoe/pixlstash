@@ -49,6 +49,7 @@ class DetectionTask(BaseTask):
         database,
         engine: "InferenceEngine",
         pictures: list,
+        resolve_source,
         prompt: str | None = None,
         origin_client_id: str | None = None,
     ):
@@ -65,6 +66,7 @@ class DetectionTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._prompt = (prompt or "").strip()

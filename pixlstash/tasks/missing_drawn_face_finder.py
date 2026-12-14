@@ -30,8 +30,9 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
     and appends rather than racing it.
     """
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__(database)
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._paused_until = 0.0
 
@@ -72,7 +73,10 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
 
     def _create_task(self, pictures: list):
         return DrawnFaceTask(
-            database=self._db, engine=self._engine_getter(), pictures=pictures
+            database=self._db,
+            engine=self._engine_getter(),
+            pictures=pictures,
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:

@@ -136,6 +136,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import KNOWN_BASE_MODELS
 from pixlstash.utils.query.predicate_filter import workflow_keys_predicate
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY
+from tests.utils import joined_picture_path
 
 LIBRARY = "11111111-2222-4333-8444-555555555555"
 OTHER_LIBRARY = "99999999-8888-4777-8666-555555555555"
@@ -1592,6 +1593,7 @@ def run_extraction(store, picture_ids, *, hub=True, on_hub_failure=None):
         hub=store.hub if hub else None,
         on_hub_failure=on_hub_failure,
         library_uuid=LIBRARY,
+        resolve_source=joined_picture_path(store.image_root),
     )
     return task._run_task()
 
@@ -2080,7 +2082,11 @@ def test_the_finder_announces_the_workflows_a_batch_filed_pictures_on(store):
     events = []
     vault = SimpleNamespace(notify=lambda event, data: events.append((event, data)))
     finder = MissingComfyUIExtractionFinder(
-        database=store.vault, image_root=store.image_root, hub=store.hub, vault=vault
+        database=store.vault,
+        image_root=store.image_root,
+        hub=store.hub,
+        vault=vault,
+        resolve_source=joined_picture_path(store.image_root),
     )
     task = SimpleNamespace(params={}, result={"workflow_ids": ["auto:a"]})
 
@@ -2384,6 +2390,7 @@ def test_a_hub_that_cannot_be_written_leaves_the_picture_unscanned(store):
         image_root=store.image_root,
         pictures=[SimpleNamespace(id=picture_id)],
         hub=unwritable_hub(),
+        resolve_source=joined_picture_path(store.image_root),
     )
     task._run_task()
 
@@ -2397,6 +2404,7 @@ def new_finder(store, *, hub=True):
         database=store.vault,
         image_root=store.image_root,
         hub=store.hub if hub else None,
+        resolve_source=joined_picture_path(store.image_root),
     )
 
 
@@ -2437,6 +2445,7 @@ def test_an_unwritable_hub_stands_the_workflow_scan_down(store):
         pictures=[SimpleNamespace(id=picture_id)],
         hub=unwritable_hub(),
         on_hub_failure=finder.stand_down,
+        resolve_source=joined_picture_path(store.image_root),
     )
     task._run_task()
 
@@ -2655,6 +2664,7 @@ def test_the_finder_hands_its_library_to_the_scan(store):
         image_root=store.image_root,
         hub=store.hub,
         library_uuid=LIBRARY,
+        resolve_source=joined_picture_path(store.image_root),
     )
     finder.find_task()._run_task()
 

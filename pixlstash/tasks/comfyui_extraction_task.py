@@ -69,6 +69,7 @@ class ComfyUIExtractionTask(BaseTask):
         database,
         image_root: str,
         pictures: list[Picture],
+        resolve_source,
         hub=None,
         on_hub_failure=None,
         library_uuid=None,
@@ -82,6 +83,7 @@ class ComfyUIExtractionTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._image_root = image_root
         self._pictures = pictures or []
         self._hub = hub

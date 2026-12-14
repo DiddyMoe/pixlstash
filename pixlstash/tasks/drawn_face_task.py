@@ -43,13 +43,14 @@ class DrawnFaceTask(BaseTask):
 
     BATCH_SIZE = 64
 
-    def __init__(self, database, engine, pictures: list):
+    def __init__(self, database, engine, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="DrawnFaceTask",
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._cpu_spillover = False

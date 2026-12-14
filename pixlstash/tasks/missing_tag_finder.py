@@ -30,9 +30,11 @@ class MissingTagFinder(BaseTaskFinder):
         self,
         database,
         engine_getter: Callable,
+        resolve_source,
     ):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
 
     def finder_name(self) -> str:
@@ -111,6 +113,7 @@ class MissingTagFinder(BaseTaskFinder):
             database=self._db,
             tagging_workflow=engine.tagging_workflow,
             pictures=selected,
+            resolve_source=self._resolve_source,
             engine_override=first_engine,
             reset_generation=reset_generation,
         )

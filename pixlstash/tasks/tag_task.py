@@ -129,6 +129,7 @@ class TagTask(BaseTask):
         database,
         tagging_workflow: TaggingWorkflow,
         pictures: list,
+        resolve_source,
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
@@ -142,6 +143,7 @@ class TagTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._tagging_workflow = tagging_workflow
         self._pictures = pictures or []
         self._interactive = interactive

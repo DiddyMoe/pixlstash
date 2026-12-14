@@ -63,6 +63,7 @@ class OcrTask(BaseTask):
         database,
         engine: "InferenceEngine",
         pictures: list,
+        resolve_source,
         interactive: bool = False,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
@@ -71,6 +72,7 @@ class OcrTask(BaseTask):
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._interactive = interactive

@@ -602,6 +602,7 @@ class Vault:
                 MissingComfyUIExtractionFinder(
                     database=self.db,
                     image_root=self.image_root,
+                    resolve_source=self.library_picture_path,
                     hub=registered_hub,
                     library_uuid=self._library_uuid,
                     vault=self,
@@ -1951,6 +1952,7 @@ class Vault:
                 database=self.db,
                 tagging_workflow=self._engine.tagging_workflow,
                 pictures=[pic],
+                resolve_source=self.library_picture_path,
                 interactive=True,
                 engine_override=engine_name,
                 reset_generation=reset_generation,

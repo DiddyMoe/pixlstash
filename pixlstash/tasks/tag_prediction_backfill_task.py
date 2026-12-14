@@ -54,6 +54,7 @@ class TagPredictionBackfillTask(BaseTask):
         database,
         tagging_workflow: TaggingWorkflow,
         pictures: list,
+        resolve_source,
         reset_generation: int | None = None,
         tagger_failures: dict[int, int] | None = None,
     ):
@@ -66,6 +67,7 @@ class TagPredictionBackfillTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._tagging_workflow = tagging_workflow
         self._pictures = pictures or []
         # `database.tag_resets.current()` read BEFORE the pictures were, as for

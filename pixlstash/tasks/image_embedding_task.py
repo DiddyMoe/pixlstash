@@ -71,7 +71,7 @@ class ImageEmbeddingTask(BaseTask):
     # time.monotonic() before which a failed scorer load is not tried again.
     _aesthetic_retry_at = 0.0
 
-    def __init__(self, database, clip_workflow, batch: list):
+    def __init__(self, database, clip_workflow, batch: list, resolve_source):
         """
         Args:
             clip_workflow: A :class:`~pixlstash.inference.workflows.clip_embedding.ClipEmbeddingWorkflow`
@@ -80,6 +80,7 @@ class ImageEmbeddingTask(BaseTask):
             batch: List of ``(picture_id, file_path)`` pairs pre-fetched by the
                 finder.  Images are loaded from disk in ``on_queued()`` so that
                 I/O overlaps with the previous task's GPU inference.
+            resolve_source: ``Vault.library_picture_path``.
         """
         picture_ids = [pid for pid, _ in (batch or [])]
         super().__init__(
@@ -90,6 +91,7 @@ class ImageEmbeddingTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._clip_workflow = clip_workflow
         self._batch = batch or []
         self.model = None

@@ -96,7 +96,12 @@ def test_empty_embedding_blob_is_work_again_after_the_0112_reset(tmp_path):
         assert vault.db.run_task(fetch) == ({missing_id}, 1)
 
         # The task itself now stores NULL for a failure, never an empty blob.
-        task = ImageEmbeddingTask(database=vault.db, clip_workflow=None, batch=[])
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=None,
+            batch=[],
+            resolve_source=vault.library_picture_path,
+        )
         assert task._build_failure_updates({empty_id})[0][1] is None
 
         def reset(session: Session):  # the 0112 one-time NULL-reset
@@ -218,6 +223,7 @@ def test_the_preload_pool_does_the_cpu_work_and_keeps_batch_order(tmp_path):
             database=vault.db,
             clip_workflow=workflow,
             batch=[(i + 1, name) for i, name in enumerate(names)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         preloaded = task._preloaded_images
@@ -280,6 +286,7 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
             database=vault.db,
             clip_workflow=workflow,
             batch=[(i + 1, name) for i, name in enumerate(names)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         preloaded = task._preloaded_images
@@ -412,6 +419,7 @@ def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):
             database=vault.db,
             clip_workflow=_RecordingWorkflow(),
             batch=[(1, "anim.gif"), (2, "still.gif")],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
 
@@ -427,7 +435,12 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
     img = PILImage.new("RGB", (32, 24), "blue")
     with Vault(image_root=str(tmp_path)) as vault:
         workflow = _RecordingWorkflow()
-        task = ImageEmbeddingTask(database=vault.db, clip_workflow=workflow, batch=[])
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=workflow,
+            batch=[],
+            resolve_source=vault.library_picture_path,
+        )
         monkeypatch.setattr(
             ImageEmbeddingTask,
             "_compute_dhash",
@@ -471,7 +484,9 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
             "_aesthetic_config",
             classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
         )
-        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+        ImageEmbeddingTask(
+            database=None, clip_workflow=None, batch=[], resolve_source=None
+        )._ensure_model()
     assert not path.exists()
 
 
@@ -497,7 +512,9 @@ def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
             "_aesthetic_config",
             classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
         )
-        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+        ImageEmbeddingTask(
+            database=None, clip_workflow=None, batch=[], resolve_source=None
+        )._ensure_model()
     assert ImageEmbeddingTask._aesthetic_model is None
     assert list(tmp_path.iterdir()) == []
 
@@ -512,7 +529,9 @@ def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
-    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    task = ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )
     pin = hashlib.sha256(weights.getvalue()).hexdigest()
 
     def load_from(body, status=200):
@@ -571,7 +590,9 @@ def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path)
         ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
     )
 
-    ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )._ensure_model()
 
     assert _CALLS_FROM_SCORER_FILE == []
     assert ImageEmbeddingTask._aesthetic_model is None
@@ -590,7 +611,9 @@ def test_a_scorer_file_with_the_wrong_hash_is_refused_and_replaced(
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
-    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    task = ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )
 
     with serve_bytes(pinned.getvalue()) as url:
         config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
@@ -663,6 +686,7 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
             database=vault.db,
             clip_workflow=workflow,
             batch=[(a_id, "a.png"), (b_id, "b.png")],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         task._run_task()

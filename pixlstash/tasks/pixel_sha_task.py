@@ -35,13 +35,14 @@ class PixelShaTask(BaseTask):
     def priority(self) -> TaskPriority:
         return TaskPriority.LOW
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="PixelShaTask",
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._pictures = pictures or []
 
     def _run_task(self):

@@ -39,8 +39,9 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
     _TRANSIENT = (TaskCancelledError,)
     _WHAT = "Reading the text in pictures"
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__(database)
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
 
     def finder_name(self) -> str:
@@ -66,5 +67,8 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
 
     def _create_task(self, pictures: list):
         return OcrTask(
-            database=self._db, engine=self._engine_getter(), pictures=pictures
+            database=self._db,
+            engine=self._engine_getter(),
+            pictures=pictures,
+            resolve_source=self._resolve_source,
         )

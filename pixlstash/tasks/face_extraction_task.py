@@ -97,7 +97,9 @@ class FaceExtractionTask(BaseTask):
     _last_preload_s: float = 0.0
     _last_batch_size: int = 0
 
-    def __init__(self, database, engine: InferenceEngine, pictures: list):
+    def __init__(
+        self, database, engine: InferenceEngine, pictures: list, resolve_source
+    ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="FaceExtractionTask",
@@ -107,6 +109,7 @@ class FaceExtractionTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._insightface_app = None

@@ -126,6 +126,7 @@ class FaceModelRefreshTask(BaseTask):
         database,
         engine,
         pictures: list,
+        resolve_source,
         redetect: bool = False,
         origin_client_id: str | None = None,
         sensitive: bool = False,
@@ -144,6 +145,7 @@ class FaceModelRefreshTask(BaseTask):
         self._redetect = redetect
         self._det_thresh = SENSITIVE_DET_THRESH if sensitive else None
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._insightface_app = None

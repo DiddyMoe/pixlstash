@@ -30,9 +30,10 @@ from .missing_face_extraction_finder import FACE_EXTRACTION_BATCH_LIMIT
 class MissingFaceModelRefreshFinder(BaseTaskFinder):
     """Find pictures with stale-pack faces and create a refresh task."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
 
     def finder_name(self) -> str:
@@ -72,6 +73,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             database=self._db,
             engine=engine,
             pictures=selected,
+            resolve_source=self._resolve_source,
         )
 
     @staticmethod

@@ -51,7 +51,7 @@ class QualityTask(BaseTask):
     _last_preload_s: float = 0.0  # wall time the preload thread ran
     _last_batch_size: int = 0  # number of pictures in that task
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="QualityTask",
@@ -61,6 +61,7 @@ class QualityTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._pictures = pictures or []
         self._preloaded_images: dict[str, np.ndarray | None] = {}
         self._preload_lock = threading.Lock()

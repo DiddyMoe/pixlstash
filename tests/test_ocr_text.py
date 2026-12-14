@@ -30,6 +30,7 @@ from pixlstash.tasks.ocr_task import OCR_MIN_TEXT_SCORE, OcrTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from tests.utils import joined_picture_path
 
 RECEIPT = (
     "BAKERY No.4\nHARBOUR ST. 12\n14/09/2026 10:42\nSourdough 6.50\n"
@@ -502,7 +503,12 @@ def test_task_stores_text_and_marks_unreadable_pictures_read(
         ).all()
 
     pics = server.vault.db.run_task(load)
-    result = OcrTask(server.vault.db, FakeEngine(), list(pics))._run_task()
+    result = OcrTask(
+        server.vault.db,
+        FakeEngine(),
+        list(pics),
+        resolve_source=joined_picture_path(server.vault.image_root),
+    )._run_task()
 
     assert result["changed_count"] == 2
 
@@ -536,7 +542,12 @@ def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(
             return {shop: lines}
 
     pics = _set_files(server, {pictures["photo"]: shop, pictures["unread"]: str(bad)})
-    OcrTask(server.vault.db, PartialEngine(), list(pics))._run_task()
+    OcrTask(
+        server.vault.db,
+        PartialEngine(),
+        list(pics),
+        resolve_source=joined_picture_path(server.vault.image_root),
+    )._run_task()
 
     def fetch(session: Session):
         return {
@@ -637,7 +648,12 @@ def test_a_batch_the_reader_returns_nothing_for_stays_unread(
     unread.write_bytes(b"a picture")
     pics = _set_files(server, {pictures["unread"]: str(unread)})
     with pytest.raises(RuntimeError):
-        OcrTask(server.vault.db, BrokenEngine(), list(pics))._run_task()
+        OcrTask(
+            server.vault.db,
+            BrokenEngine(),
+            list(pics),
+            resolve_source=joined_picture_path(server.vault.image_root),
+        )._run_task()
 
     def fetch(session: Session):
         return session.get(Picture, pictures["unread"]).ocr_text
@@ -654,7 +670,12 @@ def test_a_batch_of_only_deleted_files_is_stored_empty(server, pictures, tmp_pat
     # The folder is there and lists a file, so the picture's file was deleted.
     (tmp_path / "kept.png").write_bytes(b"a picture")
     pics = _set_files(server, {pictures["unread"]: str(tmp_path / "gone.png")})
-    OcrTask(server.vault.db, Engine(), list(pics)).run()
+    OcrTask(
+        server.vault.db,
+        Engine(),
+        list(pics),
+        resolve_source=joined_picture_path(server.vault.image_root),
+    ).run()
 
     def fetch(session: Session):
         return session.get(Picture, pictures["unread"]).ocr_text
@@ -700,7 +721,11 @@ def test_text_routes_follow_the_token_scope(server, client, pictures):
 def test_a_failed_batch_is_deferred_but_a_cancelled_one_is_not(server, pictures):
 
     _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
-    finder = MissingOcrFinder(server.vault.db, engine_getter=object)
+    finder = MissingOcrFinder(
+        server.vault.db,
+        engine_getter=object,
+        resolve_source=server.vault.library_picture_path,
+    )
     task = SimpleNamespace(params={"picture_ids": [pictures["unread"]]})
 
     def candidate_ids():
@@ -717,7 +742,11 @@ def test_a_failed_batch_is_deferred_before_its_claims_are_released(server, pictu
     # The planner can run find_task the instant a claim is let go, on another
     # thread, so an id released before its deferral is handed straight back.
     _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
-    finder = MissingOcrFinder(server.vault.db, engine_getter=object)
+    finder = MissingOcrFinder(
+        server.vault.db,
+        engine_getter=object,
+        resolve_source=server.vault.library_picture_path,
+    )
     task = SimpleNamespace(params={"picture_ids": [pictures["unread"]]})
     eligible_at_release = []
 
@@ -777,13 +806,19 @@ def test_reading_waits_for_scoring_only_and_runs_with_captioning_off(server, pic
     assert (
         TaskType.DESCRIPTION
         not in MissingOcrFinder(
-            server.vault.db, engine_getter=lambda: None
+            server.vault.db,
+            engine_getter=lambda: None,
+            resolve_source=server.vault.library_picture_path,
         ).depends_on()
     )
 
     _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
     captioning_off = SimpleNamespace(tagger_settings={"active_description_plugin": ""})
-    finder = MissingOcrFinder(server.vault.db, engine_getter=lambda: captioning_off)
+    finder = MissingOcrFinder(
+        server.vault.db,
+        engine_getter=lambda: captioning_off,
+        resolve_source=server.vault.library_picture_path,
+    )
 
     task = finder.find_task()
     assert task is not None
@@ -791,7 +826,11 @@ def test_reading_waits_for_scoring_only_and_runs_with_captioning_off(server, pic
 
     # No engine is the one thing that does stop it: the task needs one to read.
     assert (
-        MissingOcrFinder(server.vault.db, engine_getter=lambda: None).find_task()
+        MissingOcrFinder(
+            server.vault.db,
+            engine_getter=lambda: None,
+            resolve_source=server.vault.library_picture_path,
+        ).find_task()
         is None
     )
 

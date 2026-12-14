@@ -18,9 +18,10 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
     ready-to-write payloads and never touch the serialised DB queue for reads.
     """
 
-    def __init__(self, database):
+    def __init__(self, database, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
 
     def finder_name(self) -> str:
         return "MissingLikenessParametersFinder"
