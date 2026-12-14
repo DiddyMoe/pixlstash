@@ -73,7 +73,6 @@ import hashlib
 import os
 import shutil
 import sqlite3
-import stat
 from typing import Optional, Union
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -132,7 +131,11 @@ from pixlstash.services.trash_undo import (
 )
 from pixlstash.utils.adapter_header import FILE_ENGINE
 from pixlstash.utils.training_run_folder import is_sample_filename
-from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.path_utils import (
+    is_junction,
+    path_is_within,
+    resolve_path_within,
+)
 from pixlstash.utils.system_utils import TRASH_NAME
 from pixlstash.utils.trash_restore import NotInTrash, fingerprint, restore_from_trash
 
@@ -533,10 +536,6 @@ class RemoveFolderResponse(BaseModel):
     trash_name: str = Field(default=TRASH_NAME)
 
 
-# The reparse tag of a Windows junction. ``stat`` names it only on Windows.
-_JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
-
-
 def _is_link(path: str) -> bool:
     """A symbolic link, or a Windows junction, which ``islink`` does not see.
 
@@ -549,9 +548,7 @@ def _is_link(path: str) -> bool:
     Raises:
         OSError: *path* cannot be read, which the caller answers as a refusal.
     """
-    if os.path.islink(path):
-        return True
-    return getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG
+    return os.path.islink(path) or is_junction(path)
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -1119,7 +1116,17 @@ def _remove_samples(model_path: str, *, permanent: bool) -> bool:
     directory = samples_relpath(model_path)
     if not os.path.isdir(directory):
         return False
-    if os.path.islink(directory):
+    try:
+        linked = _is_link(directory)
+    except OSError as exc:
+        logger.warning(
+            "Could not read %s to decide whether it is a link: %s. Leaving it "
+            "in place, which is the answer that cannot destroy anything.",
+            directory,
+            exc,
+        )
+        return False
+    if linked:
         # ``isdir`` follows the link, so without this the removal is decided by
         # which branch runs: ``rmtree`` happens to refuse a symlinked root and
         # ``send2trash`` happens to move the link and spare its target. Neither
