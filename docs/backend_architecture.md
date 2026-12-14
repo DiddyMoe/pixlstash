@@ -2707,7 +2707,9 @@ and on the reads in the list below:
   A sampled-hash delete of a reference original reads through the link and
   unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
-  answers `None` (a missing source) for a refusal or an unreadable folder list:
+  answers `None` (a missing source) for a refusal, or for a path outside
+  `image_root` when the folder list cannot be read (a path under `image_root`
+  needs no list):
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
   runs on, the location views' reads, the import's duplicate check (a
@@ -2715,8 +2717,8 @@ and on the reads in the list below:
   caption workflow's reads (a refused picture gets no caption) and the LoRA
   list of a picture's workflow. The original-file route keeps its own 503 for
   an unreadable list, and the caption workflow passes `raise_if_unknown`: a
-  blank caption is never retried, so an unreadable list fails the batch and
-  leaves its captions as they were.
+  blank caption is never retried, so an unreadable list fails a batch holding a
+  reference picture and leaves its captions as they were.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

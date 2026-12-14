@@ -1542,6 +1542,69 @@ def test_a_ghost_keeps_the_seed_of_a_reference_picture_and_not_an_outside_one(
     assert seeds == {"sha-ok": "4242", "sha-outside": None}
 
 
+def test_an_unreadable_folder_list_keeps_a_library_ghosts_seed(
+    server, tmp_path, monkeypatch
+):
+    """The purge deletes a library picture's file even when the folder list
+    cannot be read, so its retained ghost must keep the seed then too. A file
+    outside the library is still not read."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    library_file = os.path.join(server.vault.image_root, "ghost-seed.png")
+    outside_file = str(tmp_path / "outside" / "elsewhere.png")
+    made = []
+    for path, stored in (
+        (library_file, "ghost-seed.png"),
+        (outside_file, outside_file),
+    ):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        made.append(thumb)
+    made.append(library_file)
+    candidates = [
+        GhostCandidate(1, "sha-library", "instance", None, None, "ghost-seed.png"),
+        GhostCandidate(2, "sha-outside", "instance", None, None, outside_file),
+    ]
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*made)
+    assert seeds == {"sha-library": "4242", "sha-outside": None}
+
+
 def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
     server, tmp_path
 ):
@@ -1582,16 +1645,21 @@ def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
 
 
 def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
-    server, monkeypatch
+    server, tmp_path, monkeypatch
 ):
-    """A folder list that cannot be read says nothing about the picture, so its
-    description stays unset for a later sweep; a blank one is never retried."""
+    """A folder list that cannot be read says nothing about a reference picture,
+    so its description stays unset for a later sweep; a blank one is never
+    retried."""
     import pixlstash.vault as vault_module
     from pixlstash.inference.workflows.description import DescriptionWorkflow
     from pixlstash.tasks.description_task import DescriptionTask
 
-    _write_png(os.path.join(server.vault.image_root, "caption-pending.png"))
-    picture_id = _add_picture(server, "caption-pending.png")
+    folder = tmp_path / "refs"
+    pending = str(folder / "caption-pending.png")
+    _write_png(pending)
+    picture_id = _add_picture(
+        server, pending, _add_reference_folder(server, str(folder))
+    )
 
     def create(resolve_source, **_):
         return types.SimpleNamespace(
@@ -1619,9 +1687,7 @@ def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
         raise LibraryRootsUnavailable("the folder list cannot be read")
 
     monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
-    picture = types.SimpleNamespace(
-        id=picture_id, file_path="caption-pending.png", description=None
-    )
+    picture = types.SimpleNamespace(id=picture_id, file_path=pending, description=None)
     with pytest.raises(LibraryRootsUnavailable):
         DescriptionTask(server.vault.db, workflow, [picture]).run()
 

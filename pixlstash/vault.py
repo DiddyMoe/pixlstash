@@ -1037,8 +1037,9 @@ class Vault:
         Symlinks in the path are not followed: one the owner made inside a root
         is served, by design (§13, "Stored path containment"). Anything else
         answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        source. A path under ``image_root`` is answered without reading the
+        reference folder list; for any other path a list that cannot be read
+        answers ``None`` too: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1051,7 +1052,8 @@ class Vault:
 
         Raises:
             LibraryRootsUnavailable: Only with ``raise_if_unknown``, when the
-                reference folder list could not be read.
+                reference folder list could not be read for a path outside
+                ``image_root``.
         """
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
         if not joined:
@@ -1060,6 +1062,11 @@ class Vault:
         # checked is the value opened: a `..` through a symlinked component
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
+        # Checked before the list is read, so a list that cannot be read does
+        # not refuse a file under image_root: a ghost's seed is read from one
+        # just before the purge deletes it.
+        if lexically_within(resolved, (self.image_root,)):
+            return resolved
         try:
             roots = self.library_picture_roots()
         except LibraryRootsUnavailable as exc:
