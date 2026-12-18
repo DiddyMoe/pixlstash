@@ -51,6 +51,10 @@ SHOTS = {
     "close": "A close-up",
 }
 NEGATIVE = "blurry, distorted faces, extra people, extra limbs, text, watermark"
+# How many of a person's reference pictures, in the app's order, their clearest
+# is picked from. Further down, a cluster's faces are less typical of the
+# person and a rating fallback's are lower rated.
+CLEAREST_POOL = 5
 
 
 @dataclass
@@ -113,6 +117,40 @@ def _stills(session: Session, picture_ids: list[int]) -> list[int]:
     return [pid for pid in picture_ids if pid in kept]
 
 
+def _clearest_first(
+    session: Session, character_id: int, picture_ids: list[int]
+) -> list[int]:
+    """*picture_ids* with the first few in clearest order for the person.
+
+    A picture where their face is the only one comes first, then the closest
+    framed (fewest face heights from the top of their face to the foot of the
+    picture). A shot cites the first, and a model reads a reference at a
+    fixed size, so a far face is small there and another face competes.
+    """
+    pool = picture_ids[:CLEAREST_POOL]
+    faces_in: dict[int, int] = {}
+    room: dict[int, float] = {}
+    for face, picture in session.exec(
+        select(Face, Picture)
+        .join(Picture, Face.picture_id == Picture.id)
+        .where(Face.picture_id.in_(pool))
+    ).all():
+        faces_in[picture.id] = faces_in.get(picture.id, 0) + 1
+        if face.character_id != character_id or not face.bbox:
+            continue
+        measured = face_room(
+            face.bbox,
+            picture.width,
+            picture.height,
+            picture.orientation,
+            picture.format,
+        )
+        if measured is not None:
+            room[picture.id] = min(room.get(picture.id, float("inf")), measured)
+    pool.sort(key=lambda pid: (faces_in.get(pid, 0) > 1, room.get(pid, float("inf"))))
+    return pool + picture_ids[CLEAREST_POOL:]
+
+
 def item(session: Session, set_id: int | None) -> Item | None:
     """The set *set_id* as an item, or None when it is gone."""
     if set_id is None:
@@ -134,7 +172,8 @@ def person(session: Session, character_id: int) -> Person | None:
     (``select_reference_faces_for_character``): the picked reference cluster
     when there is one, else the person's best-rated faces. Reading the
     cluster alone left a person who never had one picked with no reference.
-    Only stills: a face found in a video is no reference picture.
+    Only stills: a face found in a video is no reference picture. Their
+    clearest picture comes first (:func:`_clearest_first`).
     """
     found = session.get(Character, character_id)
     if found is None:
@@ -149,6 +188,7 @@ def person(session: Session, character_id: int) -> Person | None:
             )
         ),
     )
+    refs = _clearest_first(session, character_id, refs)
     if not refs and found.thumbnail_picture_id:
         refs = _stills(session, [found.thumbnail_picture_id])
     loras = list(

@@ -14986,7 +14986,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   so), then the props. A person's references are the app's reference faces
   (`select_reference_faces_for_character`: the picked cluster, else the
   best-rated faces), else their thumbnail; the picked cluster alone left
-  anyone without one with no face. A still whose place is pictured and with anything in
+  anyone without one with no face. Of the first five (`CLEAREST_POOL`), a
+  picture where the person's face is the only one comes first, then the
+  closest framed (`face_room`), since a shot cites only the first. A still whose place is pictured and with anything in
   a box is **laid out**: the prompt pins the place to picture 1 ("stays
   exactly as in that picture, seen from the same camera viewpoint", or looser
   as the camera's `hold` says), says how

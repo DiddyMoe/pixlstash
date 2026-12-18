@@ -19,7 +19,7 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
@@ -910,6 +910,57 @@ def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch)
     ).json()
     [location] = [loc for loc in filtered["locations"] if loc["id"] == set_id]
     assert location["picture_ids"] == stills
+
+
+def test_a_person_s_first_reference_is_their_clearest_picture(env, monkeypatch):
+    """A shot cites a person's first reference picture, and the model reads it
+    at a 1024 px short edge. Of the first few, the pictures where the person
+    is alone come first, then the closest framed: a far face is a few dozen
+    pixels, and a group picture holds someone else's face too."""
+    person = _person(env.client)
+    far, close = [400, 100, 450, 150], [300, 100, 700, 500]
+    someone_else = [800, 100, 850, 150]
+    pictures = {
+        "far_with_someone": [far, someone_else],
+        "far": [far],
+        "close_with_someone": [close, someone_else],
+        "close": [close],
+    }
+
+    def write(session):
+        ids = {}
+        for name, boxes in pictures.items():
+            picture = Picture(
+                file_path=f"{uuid.uuid4().hex}.png", width=1000, height=1000
+            )
+            session.add(picture)
+            session.flush()
+            for index, box in enumerate(boxes):
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        face_index=index,
+                        character_id=person if index == 0 else None,
+                        bbox=box,
+                    )
+                )
+            ids[name] = picture.id
+        session.commit()
+        return ids
+
+    ids = env.server.vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+    # The app's reference faces, most central first.
+    faces = [SimpleNamespace(picture_id=pid) for pid in ids.values()]
+    monkeypatch.setattr(
+        studio_service, "select_reference_faces_for_character", lambda _s, _c: faces
+    )
+    refs = env.server.vault.db.run_task(lambda s: studio_service.person(s, person))
+    assert refs.reference_ids == [
+        ids["close"],
+        ids["far"],
+        ids["close_with_someone"],
+        ids["far_with_someone"],
+    ]
 
 
 def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
