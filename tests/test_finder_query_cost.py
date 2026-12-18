@@ -239,7 +239,10 @@ def test_comfyui_reads_are_served_by_their_partial_index(tmp_path):
 
         with _StatementRecorder(vault.db._engine, _COMFYUI_PROBE) as rec:
             vault.db.run_immediate_read_task(finder._fetch_candidates, 64)
-            vault.db.run_immediate_read_task(vault._count_missing_comfyui_extraction)
+            # No held pictures, so the count's statement is the bare predicate.
+            vault.db.run_immediate_read_task(
+                vault._count_missing_comfyui_extraction, set()
+            )
 
         assert len(rec.statements) == 2, rec.statements
         for statement, parameters in zip(rec.statements, rec.parameters):
