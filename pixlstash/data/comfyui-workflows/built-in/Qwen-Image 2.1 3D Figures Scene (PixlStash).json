@@ -127,7 +127,7 @@
     "q_clip",
     0
    ],
-   "prompt": "Someone stands in the room. Someone is the person in <Picture 2>.",
+   "prompt": "Someone stands in the room. Someone is the person in <image2>.",
    "negative_prompt": "",
    "resolution": 0,
    "vae": [

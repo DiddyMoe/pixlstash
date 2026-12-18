@@ -67,7 +67,7 @@
     "q_clip",
     0
    ],
-   "prompt": "Give the person in <Picture 1> the face of the person in <Picture 2>. Keep the turn of the head, where the eyes look, the light and the background of <Picture 1>.",
+   "prompt": "Give the person in <image1> the face of the person in <image2>. Keep the turn of the head, where the eyes look, the light and the background of <image1>.",
    "negative_prompt": "",
    "resolution": 0,
    "vae": [

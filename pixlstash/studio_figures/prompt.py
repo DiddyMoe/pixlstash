@@ -4,8 +4,8 @@ Four parts only: the scene in plain words, as a Studio user sets it up; one
 clause per person, "<name> wears <outfit set text>."; one line per prop,
 "<prop set text>, <state>, held by <name>."; and the light sentence from
 measurements of the photo (``light``). An outfit or prop whose picture the
-render carries cites it, "(<Picture n>)". The fixed glue is the same for
-every scene: "<name> is the person in <Picture n>.", which ties each name to
+render carries cites it, "(<imageN>)". The fixed glue is the same for
+every scene: "<name> is the person in <imageN>.", which ties each name to
 its head picture, and one background sentence that keeps people out of the
 room's own region. No language model writes any of it.
 
@@ -13,9 +13,9 @@ room's own region. No language model writes any of it.
   glue, each person's clause, each prop's line, the light. Its pictures are
   the canvas, the heads, then the outfits and the props that have one.
 - Each person's region (the first 15 steps): their glue, with their head as
-  <Picture 2>, their clause, the lines of the props they hold, and the light;
+  <image2>, their clause, the lines of the props they hold, and the light;
   its pictures are the canvas, their head, their outfit and those props.
-- Each prop not held by anyone: its line, with its picture as <Picture 2>,
+- Each prop not held by anyone: its line, with its picture as <image2>,
   and the light, for its own region when it has a box.
 - The background region: the background sentence and the light.
 """
@@ -27,23 +27,25 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import count
 
-# The research's background-region sentence (idea 109), word for word.
+# Every sentence names a picture by the label Qwen-Image 2.1's text encoder
+# gives the n-th picture it is fed, `<image{n}>`.
+# The research's background-region sentence (idea 109), its tag aside.
 BACKGROUND = (
     "This part of the picture shows only the place itself, empty: no people "
     "here. No person, no face, no body, nobody standing, sitting, leaning or "
     "passing by; only the place's own floor, walls, furniture and things, "
-    "exactly as they are in <Picture 1>."
+    "exactly as they are in <image1>."
 )
-# The face edit's words: <Picture 1> is the close crop of the render, <Picture
-# 2> the person's own head picture. Then the sentence added for a person who
+# The face edit's words: <image1> is the close crop of the render, <image2>
+# the person's own head picture. Then the sentence added for a person who
 # does not wear glasses, so the edit does not keep a pair the render drew.
 FACE_EDIT = (
-    "Give the person in <Picture 1> the face of the person in <Picture 2>. "
+    "Give the person in <image1> the face of the person in <image2>. "
     "Keep the turn of the head, where the eyes look, the light and the "
-    "background of <Picture 1>."
+    "background of <image1>."
 )
 NO_GLASSES = (
-    " The person in <Picture 2> does not wear glasses, so the face has no glasses."
+    " The person in <image2> does not wear glasses, so the face has no glasses."
 )
 # Words in a person's outfit text that put something on their head (idea 230).
 HEADWEAR = (
@@ -73,7 +75,7 @@ class Thing:
 
 
 def glue(name: str, n: int) -> str:
-    return f"{name} is the person in <Picture {n}>."
+    return f"{name} is the person in <image{n}>."
 
 
 def _lower_first(text: str) -> str:
@@ -90,12 +92,12 @@ def _upper_first(text: str) -> str:
 
 
 def _cite(n: int | None) -> str:
-    return f" (<Picture {n}>)" if n else ""
+    return f" (<image{n}>)" if n else ""
 
 
 def clause(name: str, outfit: str, n: int | None = None) -> str:
     """'<name> wears <outfit>.', the outfit's first letter lower case and its
-    picture cited when it is <Picture *n*>; empty for a person with no outfit
+    picture cited when it is <image*n*>; empty for a person with no outfit
     text."""
     text = (outfit or "").strip().rstrip(".")
     if not text:
@@ -104,7 +106,7 @@ def clause(name: str, outfit: str, n: int | None = None) -> str:
 
 
 def thing_line(thing: Thing, n: int | None, holder: str = "") -> str:
-    """'<what> (<Picture n>), <state>, held by <holder>.', as the Studio's
+    """'<what> (<imageN>), <state>, held by <holder>.', as the Studio's
     own shots say a prop."""
     text = f"{_upper_first(thing.what.strip().rstrip('.'))}{_cite(n)}"
     state = thing.state.strip().rstrip(".")

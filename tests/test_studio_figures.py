@@ -29,15 +29,21 @@ def test_the_words_are_the_three_parts_and_the_fixed_glue():
     )
     words = prompt.texts(scene, people, "The light comes from behind the people.")
     assert words["main"] == (
-        f"{scene} Ann is the person in <Picture 2>. Ben is the person in "
-        "<Picture 3>. Ann wears a light blue shirt with a dark blue bowtie. "
+        f"{scene} Ann is the person in <image2>. Ben is the person in "
+        "<image3>. Ann wears a light blue shirt with a dark blue bowtie. "
         "Ben wears a casual navy blazer. The light comes from behind the people."
     )
     assert words["background"].startswith(prompt.BACKGROUND)
-    # Each region's head is its own <Picture 2>.
-    assert words["person1"].startswith("Ben is the person in <Picture 2>.")
+    assert "exactly as they are in <image1>." in words["background"]
+    # Each region's head is its own <image2>.
+    assert words["person1"].startswith("Ben is the person in <image2>.")
     assert prompt.face_edit_words(people[0]) == prompt.FACE_EDIT
     assert prompt.face_edit_words(people[1]).endswith(prompt.NO_GLASSES)
+    # The crop is the edit's <image1> and the head picture its <image2>.
+    assert prompt.face_edit_words(people[1]).startswith(
+        "Give the person in <image1> the face of the person in <image2>."
+    )
+    assert "The person in <image2> does not wear glasses" in prompt.NO_GLASSES
     assert prompt.clause("Ann", "") == ""
 
 
@@ -99,20 +105,19 @@ def test_outfit_and_prop_pictures_are_cited_in_the_order_the_render_feeds_them()
     ]
     words = prompt.texts("S.", people, "L.", things)
     assert words["main"] == (
-        "S. Ann is the person in <Picture 2>. Ben is the person in <Picture 3>. "
-        "Ann wears a red coat (<Picture 4>). Ben wears a grey suit. "
-        "An umbrella (<Picture 5>), open, held by Ann. A green lamp (<Picture 6>). "
+        "S. Ann is the person in <image2>. Ben is the person in <image3>. "
+        "Ann wears a red coat (<image4>). Ben wears a grey suit. "
+        "An umbrella (<image5>), open, held by Ann. A green lamp (<image6>). "
         "A rug. L."
     )
     assert words["person0"] == (
-        "Ann is the person in <Picture 2>. Ann wears a red coat (<Picture 3>). "
-        "An umbrella (<Picture 4>), open, held by Ann. L."
+        "Ann is the person in <image2>. Ann wears a red coat (<image3>). "
+        "An umbrella (<image4>), open, held by Ann. L."
     )
     assert (
-        words["person1"]
-        == "Ben is the person in <Picture 2>. Ben wears a grey suit. L."
+        words["person1"] == "Ben is the person in <image2>. Ben wears a grey suit. L."
     )
-    assert words["prop1"] == "A green lamp (<Picture 2>). L."
+    assert words["prop1"] == "A green lamp (<image2>). L."
     assert "prop0" not in words  # held: said in Ann's region
 
     g = graphs.render_graph(
@@ -157,7 +162,7 @@ def test_outfit_and_prop_pictures_are_cited_in_the_order_the_render_feeds_them()
     )
     # The placed lamp has its own region, kept out of the background's.
     assert pictures("enc_t1") == [canvas, ["ts1", 0]]
-    assert g["enc_t1"]["inputs"]["prompt"] == "A green lamp (<Picture 2>). L."
+    assert g["enc_t1"]["inputs"]["prompt"] == "A green lamp (<image2>). L."
     assert g["rm_t1"]["inputs"]["x"] == round(0.7 * 1920) - graphs.CLEAR
     assert g["rm_bg"]["inputs"]["mask"] == ["ru_t1", 0]
     assert "enc_t0" not in g and "enc_t2" not in g
