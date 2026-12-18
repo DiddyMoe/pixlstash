@@ -2058,7 +2058,6 @@ class TestResourceScopedReadTokenIsolation:
             deleted_only=False,
             stack_leaders_only=False,
             use_cache=False,
-            assignment_scope=None,
         ):
             # Mirrors the real function's contract: candidate_ids is
             # None (no restriction) unless a set/character/project
