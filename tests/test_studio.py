@@ -174,6 +174,22 @@ def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     assert "[Shot 1] The shot begins from <Picture 1>." in clip["prompt"]
 
 
+def test_a_qwen_image_2_1_shot_names_each_picture_as_its_encoder_reads_it():
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        picture_tag="<image{n}>",
+    )
+    prompt = shot["prompt"]
+    assert "the place shown in <image1>" in prompt
+    assert "short red hair (the person in <image2>)" in prompt
+    assert "(picture " not in prompt
+
+
 def test_a_lora_cast_member_brings_their_lora_and_not_their_reference():
     people, outfits, cast = _three_people()
     cast[0]["brings"] = "lora"
@@ -978,8 +994,8 @@ def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
 
     shot = client.post(f"{API_PREFIX}/studio/scenes/{scene['id']}/shot", json={}).json()
     assert "waving" in shot["prompt"] and "held by" in shot["prompt"]
-    # The pre-flight's tag reaches the prompt writer; only the two known ones
-    # are read.
+    # The pre-flight's tag reaches the prompt writer; only the known ones are
+    # read.
     asked = {}
     real_shot_for = studio_service.shot_for
 
@@ -994,6 +1010,12 @@ def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
     )
     assert asked["picture_tag"] == "<Picture {n}>"
     assert asked["max_references"] == 40
+    qwen = client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",
+        json={"picture_tag": "<image{n}>"},
+    )
+    assert qwen.status_code == 200
+    assert asked["picture_tag"] == "<image{n}>"
     assert asked["grounded"] is False
     client.post(
         f"{API_PREFIX}/studio/scenes/{scene['id']}/shot", json={"grounded": True}

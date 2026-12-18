@@ -126,7 +126,7 @@ class ShotRequest(BaseModel):
     # A workflow input that fans out takes up to 100 (MiniMax H3 Image's).
     max_references: int = Field(default=8, ge=0, le=100)
     # How the workflow's model names a reference: the pre-flight's `picture_tag`.
-    picture_tag: Literal["picture {n}", "<Picture {n}>"] = "picture {n}"
+    picture_tag: Literal["picture {n}", "<Picture {n}>", "<image{n}>"] = "picture {n}"
     # Whether a laid-out still also gets its collage (see `Shot.composition`).
     composition: bool = False
     # Whether the workflow's model reads box lines (the pre-flight's

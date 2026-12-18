@@ -886,7 +886,8 @@ the input can take is a 400 naming the capacity, before anything is uploaded;
 nothing is truncated. Each `RunGroup.picture_inputs` entry gains `more_pictures`
 (the capacity, 0 when it cannot fan out) and `picture_tag` (a template with
 `{n}`: `<Picture {n}>` for a MiniMax H3 image conditioner or video reference
-conditioner, else `picture {n}`), so
+conditioner, `<image{n}>` for Qwen-Image 2.1's text encoder, else
+`picture {n}`), so
 a client can say how many it may send and how a prompt names them. `box_lines`
 is true when the graph's model was trained on box lines (Krea 2 BBOX, read off
 its model file's name); the Studio then asks its shot with `grounded: true`. The extra

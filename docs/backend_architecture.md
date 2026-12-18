@@ -11339,8 +11339,9 @@ server or I/O.
   stands, before any input's clones are wired in. `RunPictureInput.picture_tag`
   is a template with `{n}`: `<Picture {n}>` when a `MiniMaxH3ImageConditioning`
   or a `MiniMaxH3ReferenceToVideo` (its `ref_images`) is fed by the loader,
-  directly or through a chain of single-input nodes such as a resize, else
-  `picture {n}`. `RunPictureInput.box_lines`
+  `<image{n}>` when a `TextEncodeQwenImage21` is, directly or through a chain
+  of single-input nodes such as a resize, else `picture {n}`.
+  `RunPictureInput.box_lines`
   (`reads_box_lines`) is true when a loader's model file name says `bbox`: a
   model trained on box lines, which the Studio writes its shot for.
 - **The path is cloned with its picture.** A node between the loader and a

@@ -45,6 +45,8 @@ MAX_PICTURES = 100
 MINIMAX_CONSUMERS = frozenset(
     {"MiniMaxH3ImageConditioning", "MiniMaxH3ReferenceToVideo"}
 )
+# Qwen-Image 2.1's text encoder, whose prompt names its pictures `<image{n}>`.
+QWEN_IMAGE_21_ENCODER = "TextEncodeQwenImage21"
 
 _AUTOGROW = "COMFY_AUTOGROW_V3"
 _NUMBERED = re.compile(r"(.*?)(\d+)")
@@ -369,9 +371,9 @@ def picture_tag(graph: dict, loader_ids: list[str]) -> str:
 
     A template with ``{n}``: ``<Picture {n}>`` when a node the loaders feed is
     a MiniMax H3 image conditioner or video reference conditioner, which name
-    their pictures that way, else ``picture {n}``. The conditioner may sit
-    behind a path of single-input nodes (a resize on the way in), as fan-out
-    walks it.
+    their pictures that way, ``<image{n}>`` when it is Qwen-Image 2.1's text
+    encoder, else ``picture {n}``. The node may sit behind a path of
+    single-input nodes (a resize on the way in), as fan-out walks it.
     """
     links = _links(graph)
     seen = set(loader_ids)
@@ -382,8 +384,11 @@ def picture_tag(graph: dict, loader_ids: list[str]) -> str:
             if consumer in seen:
                 continue
             seen.add(consumer)
-            if graph[consumer].get("class_type") in MINIMAX_CONSUMERS:
+            class_type = graph[consumer].get("class_type")
+            if class_type in MINIMAX_CONSUMERS:
                 return "<Picture {n}>"
+            if class_type == QWEN_IMAGE_21_ENCODER:
+                return "<image{n}>"
             linked = [
                 key
                 for key, value in (graph[consumer].get("inputs") or {}).items()

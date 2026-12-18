@@ -2737,8 +2737,8 @@ class RunPictureInput(ParameterAddress):
     # object_info is unavailable.
     more_pictures: int = 0
     # How a prompt names the n-th picture for what this input feeds: a template
-    # with `{n}`, `<Picture {n}>` for a MiniMax image conditioner, else
-    # `picture {n}`.
+    # with `{n}`, `<Picture {n}>` for a MiniMax image conditioner, `<image{n}>`
+    # for Qwen-Image 2.1's text encoder, else `picture {n}`.
     picture_tag: str = "picture {n}"
     # Whether the workflow's model was trained on box lines (Krea 2 BBOX), so
     # a prompt places things by writing their boxes.

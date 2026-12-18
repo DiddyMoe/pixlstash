@@ -364,6 +364,11 @@ def test_the_tag_names_pictures_for_a_minimax_consumer_only():
     assert picture_tag(other, ["1"]) == "picture {n}"
 
 
+def test_the_tag_names_pictures_as_qwen_image_2_1_reads_them():
+    graph = _graph("TextEncodeQwenImage21", "images.image_1")
+    assert picture_tag(graph, ["1"]) == "<image{n}>"
+
+
 def test_the_tag_reaches_a_minimax_conditioner_behind_a_resize():
     # A resize between the loader and the conditioner is walked, as fan-out
     # walks it, so the prompt still names the pictures the way MiniMax reads.

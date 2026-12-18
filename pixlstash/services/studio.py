@@ -357,9 +357,9 @@ def _angle(pose: str, view: int) -> int:
     return 0
 
 
-# How a prompt names its n-th reference picture: plainly, or as MiniMax H3
-# Image's conditioning reads it.
-PICTURE_TAGS = ("picture {n}", "<Picture {n}>")
+# How a prompt names its n-th reference picture: plainly, as MiniMax H3
+# Image's conditioning reads it, or as Qwen-Image 2.1's text encoder does.
+PICTURE_TAGS = ("picture {n}", "<Picture {n}>", "<image{n}>")
 # A collage entry that is a person: a grey figure of their size, not a picture.
 FIGURE = "figure"
 
@@ -842,9 +842,10 @@ def _compose_shot(
     """The prompt and the reference pictures for one shot of *scene*.
 
     Each reference is named in the prompt by its number, written as the
-    workflow's model reads it (*picture_tag*, "picture {n}" or MiniMax's
-    "<Picture {n}>"), so only as many as the workflow takes (*max_references*)
-    are named; past that the words alone carry the item. A clip from a still
+    workflow's model reads it (*picture_tag*, "picture {n}", MiniMax's
+    "<Picture {n}>" or Qwen-Image 2.1's "<image{n}>"), so only as many as the
+    workflow takes (*max_references*) are named; past that the words alone
+    carry the item. A clip from a still
     has the still as its one reference: it already holds everyone where they
     stand.
 
