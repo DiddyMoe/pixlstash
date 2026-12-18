@@ -46,6 +46,7 @@ from pixlstash.tasks.missing_tag_prediction_finder import (  # noqa: E402
 from pixlstash.tasks.tag_prediction_backfill_task import (  # noqa: E402
     TagPredictionBackfillTask,
 )
+from pixlstash.utils.image_processing.image_utils import ImageUtils  # noqa: E402
 from pixlstash.vault import Vault  # noqa: E402
 
 
@@ -123,6 +124,11 @@ def main() -> None:
                     database=vault_db,
                     tagging_workflow=workflow,
                     pictures=pictures,
+                    # Run on the owner's host with no vault to list the library's
+                    # folders, so the stored path is joined as it is stored.
+                    resolve_source=lambda stored, raise_if_unknown=False: (
+                        ImageUtils.resolve_picture_path(vault_db.image_root, stored)
+                    ),
                 )
                 result = task._run_task()
                 processed += int(result.get("pictures", 0))

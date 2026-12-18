@@ -18,6 +18,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from pixlstash.db_models import Detection, Picture
 from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.utils import joined_picture_path
 
 
 def _make_engine():
@@ -145,6 +146,7 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
         _Db(),
         inference,
         [SimpleNamespace(id=i, file_path=f"{n}.jpg") for i, n in zip(ids, names)],
+        resolve_source=joined_picture_path(_Db.image_root),
     )
 
     assert task.run()["picture_ids"] == [ids[0]]

@@ -20,7 +20,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 )
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
-from tests.utils import named_pipe
+from tests.utils import joined_picture_path, named_pipe
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -164,6 +164,7 @@ class _RecordingRegistry:
 def _task_for(db):
     task = TagTask.__new__(TagTask)
     task._db = db
+    task._resolve_source = joined_picture_path(db.image_root)
     return task
 
 
@@ -363,6 +364,7 @@ def _prediction_task(db, workflow, pictures):
     task = TagTask.__new__(TagTask)
     task.id = "test-provenance"
     task._db = db
+    task._resolve_source = joined_picture_path(db.image_root)
     task._pictures = pictures
     task._tagging_workflow = workflow
     task._engine_override = None

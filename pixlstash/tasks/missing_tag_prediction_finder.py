@@ -38,8 +38,9 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
     re-tagging (which would replace the curated tag set).
     """
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__(database)
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._reset_generation = 0
         self._paused_until = 0.0
@@ -95,6 +96,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             database=self._db,
             tagging_workflow=engine.tagging_workflow,
             pictures=pictures,
+            resolve_source=self._resolve_source,
             reset_generation=self._reset_generation,
             tagger_failures=self._tagger_failures,
         )

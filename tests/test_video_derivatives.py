@@ -50,7 +50,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import closure_vars, reset_owner_auth
+from tests.utils import closure_vars, joined_picture_path, reset_owner_auth
 
 API = "/api/v1"
 STORYBOARD = API + "/pictures/storyboards/{id}.webp"
@@ -307,10 +307,13 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
     frames, _ = FaceExtractionTask._read_video_frames(path)
     assert [index for index, _ in frames] == [0]
     refresh = FaceModelRefreshTask(
-        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+        database=SimpleNamespace(image_root=str(tmp_path)),
+        engine=None,
+        pictures=[],
+        resolve_source=joined_picture_path(str(tmp_path)),
     )
     picture = SimpleNamespace(id=1, file_path="recorded.mkv")
-    units = refresh._load_detection_units(picture)
+    units = refresh._load_detection_units(picture, path)
     assert [index for index, _, _ in units] == [0]
 
 

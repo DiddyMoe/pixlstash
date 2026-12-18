@@ -135,25 +135,31 @@ class WorkPlanner:
             TaskType.FACE_EXTRACTION: MissingFaceExtractionFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.FACE_MODEL_REFRESH: MissingFaceModelRefreshFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.DRAWN_FACES: MissingDrawnFaceFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.QUALITY: MissingQualityFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.TAGGER: MissingTagFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.TAG_PREDICTION_BACKFILL: MissingTagPredictionFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.DESCRIPTION: MissingDescriptionFinder(
                 database=database,
@@ -166,9 +172,11 @@ class WorkPlanner:
             TaskType.IMAGE_EMBEDDING: MissingImageEmbeddingFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.LIKENESS_PARAMETERS: MissingLikenessParametersFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.LIKENESS: MissingLikenessFinder(
                 database=database,
@@ -183,7 +191,7 @@ class WorkPlanner:
             # CHECKPOINT_HASH are registered there rather than here.
             TaskType.COMFYUI_EXTRACTION: MissingComfyUIExtractionFinder(
                 database=database,
-                image_root=image_root or "",
+                resolve_source=library_picture_path,
             ),
             TaskType.SOURCE_FACE_LIKENESS: MissingSourceFaceLikenessCharacterFinder(
                 database=database,
@@ -201,6 +209,7 @@ class WorkPlanner:
             TaskType.REFERENCE_FOLDER_SCAN: reference_folder_scan_finder,
             TaskType.TEXT_SCORE: MissingTextScoreFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.PROMPT_MATCH: MissingPromptMatchFinder(
                 database=database,
@@ -209,6 +218,7 @@ class WorkPlanner:
             TaskType.OCR: MissingOcrFinder(
                 database=database,
                 engine_getter=engine_getter,
+                resolve_source=library_picture_path,
             ),
             TaskType.THUMBNAIL_GENERATION: MissingThumbnailFinder(
                 database=database,
@@ -217,9 +227,11 @@ class WorkPlanner:
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.ORIENTATION: MissingOrientationFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.COLOUR_SHARES: MissingColourSharesFinder(
                 database=database,

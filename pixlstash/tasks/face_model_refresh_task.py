@@ -126,6 +126,7 @@ class FaceModelRefreshTask(BaseTask):
         database,
         engine,
         pictures: list,
+        resolve_source,
         redetect: bool = False,
         origin_client_id: str | None = None,
         sensitive: bool = False,
@@ -144,6 +145,7 @@ class FaceModelRefreshTask(BaseTask):
         self._redetect = redetect
         self._det_thresh = SENSITIVE_DET_THRESH if sensitive else None
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._insightface_app = None
@@ -176,8 +178,9 @@ class FaceModelRefreshTask(BaseTask):
                 self._engine, cpu_spillover=self._cpu_spillover_enabled
             )
 
-    def _load_detection_units(self, pic) -> list:
-        """Load the frames to run detection on for one picture (no inference).
+    def _load_detection_units(self, pic, file_path: str) -> list:
+        """Load the frames to run detection on for one picture (no inference),
+        from *file_path*, its resolved source.
 
         Returns a list of ``(frame_index, image, inv_scale)`` tuples - one per
         image, or one per sampled frame for a video. The image is a BGR
@@ -189,9 +192,6 @@ class FaceModelRefreshTask(BaseTask):
         recognition pass across every frame in the picture batch in a single
         ONNX call, instead of one call per image as before.
         """
-        file_path = str(
-            ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-        )
         ext = os.path.splitext(file_path)[1].lower()
         units: list[tuple[int, object, float]] = []
         # Same routing as the extractor, so both sample an animated GIF across
@@ -316,10 +316,11 @@ class FaceModelRefreshTask(BaseTask):
         a file that reads but will not decode (``_load_detection_units`` returns
         ``[]`` and logs); the refresh writer turns that into a sentinel row
         stamped with the new pack, so it is not re-selected forever. A picture
-        is OMITTED from the dict when its file cannot be read at all, or on a
-        transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk), so the caller leaves its rows
-        stale for the finder to retry rather than wiping faces on a blip. A file
+        is OMITTED from the dict when its file cannot be read at all or lies
+        outside the library folders, or on a transient failure (an exception
+        while loading frames, or a batched-detection error for its chunk), so
+        the caller leaves its rows stale for the finder to retry rather than
+        wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
         or the file changes, after a few tries when the read can succeed later
         as it is (a network drive failing for a moment); one missing from a
@@ -336,8 +337,15 @@ class FaceModelRefreshTask(BaseTask):
                 break
             if pic.id is None:
                 continue
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if file_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             try:
-                pic_units = self._load_detection_units(pic)
+                pic_units = self._load_detection_units(pic, file_path)
             except Exception as exc:
                 logger.warning(
                     "FaceModelRefreshTask: loading frames failed for picture %s: %s",
@@ -346,9 +354,6 @@ class FaceModelRefreshTask(BaseTask):
                 )
                 continue
             if not pic_units:
-                file_path = str(
-                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-                )
                 try:
                     ImageUtils.require_readable(file_path)
                 except OSError as exc:

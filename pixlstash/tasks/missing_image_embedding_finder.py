@@ -15,9 +15,10 @@ logger = get_logger(__name__)
 class MissingImageEmbeddingFinder(BaseTaskFinder):
     """Find pending image embedding work and create an ImageEmbeddingTask."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
 
     def finder_name(self) -> str:
@@ -66,4 +67,5 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
             database=self._db,
             clip_workflow=engine.clip_embedding_workflow,
             batch=[(row.id, row.file_path) for row in selected],
+            resolve_source=self._resolve_source,
         )

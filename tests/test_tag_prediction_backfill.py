@@ -36,6 +36,7 @@ from pixlstash.tasks.tag_prediction_backfill_task import (
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import joined_picture_path
 
 
 def _make_engine(tmp_path):
@@ -221,7 +222,12 @@ def test_backfill_pins_to_the_pixlstash_tagger_even_when_a_plugin_is_active(tmp_
         pic = session.get(Picture, pic_id)
 
         workflow = _RecordingWorkflow(configured_plugin="thirdparty_tagger")
-        task = TagPredictionBackfillTask(_FakeDB(), workflow, [pic])
+        task = TagPredictionBackfillTask(
+            _FakeDB(),
+            workflow,
+            [pic],
+            resolve_source=joined_picture_path(_FakeDB.image_root),
+        )
         task._run_task()
 
         # Every call pinned the built-in tagger, never the configured plugin.
@@ -265,7 +271,12 @@ def test_backfill_drops_pictures_retagged_since_it_read_them(tmp_path, scored):
                 return {}
 
         db = _Db()
-        task = TagPredictionBackfillTask(db, _RetagMidInference(None), pictures)
+        task = TagPredictionBackfillTask(
+            db,
+            _RetagMidInference(None),
+            pictures,
+            resolve_source=joined_picture_path(db.image_root),
+        )
         task._run_task()
 
         rows = session.exec(select(TagPrediction.picture_id)).all()
@@ -299,7 +310,12 @@ def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_z
 
         db = _Db()
         pictures = [session.get(Picture, pic_id)]
-        TagPredictionBackfillTask(db, _RecordingWorkflow(None), pictures).run()
+        TagPredictionBackfillTask(
+            db,
+            _RecordingWorkflow(None),
+            pictures,
+            resolve_source=joined_picture_path(db.image_root),
+        ).run()
 
         assert session.exec(select(TagPrediction)).all() == []
         assert db.unprocessable_images.active_suppressed_ids() == {pic_id}
@@ -369,7 +385,9 @@ def test_finder_captures_the_reset_generation_before_reading():
         tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
         tagging_workflow=workflow,
     )
-    finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
+    finder = MissingTagPredictionFinder(
+        _Db(), engine_getter=lambda: engine, resolve_source=None
+    )
     task = finder.find_task()
 
     assert registry.reset_since([picture.id, 99], task._reset_generation) == {1}
@@ -391,7 +409,10 @@ def test_a_tagger_that_cannot_load_fails_the_backfill_and_writes_nothing(tmp_pat
         )
         workflow = _pixlstash_workflow(tagger)
         task = TagPredictionBackfillTask(
-            _Db(), workflow, [session.get(Picture, pic_id)]
+            _Db(),
+            workflow,
+            [session.get(Picture, pic_id)],
+            resolve_source=joined_picture_path(_Db.image_root),
         )
         with contextlib.suppress(RuntimeError):
             task.run()
@@ -432,7 +453,12 @@ def test_a_tagger_that_fails_partway_gives_zero_rows_only_to_a_file_that_will_no
         )
         workflow = _pixlstash_workflow(tagger)
         pictures = [session.get(Picture, ids[name]) for name in names]
-        task = TagPredictionBackfillTask(_Db(), workflow, pictures)
+        task = TagPredictionBackfillTask(
+            _Db(),
+            workflow,
+            pictures,
+            resolve_source=joined_picture_path(_Db.image_root),
+        )
         with contextlib.suppress(RuntimeError):
             task.run()
 
@@ -480,7 +506,12 @@ def test_a_file_that_cannot_be_opened_for_now_is_read_again_rather_than_scored_z
             is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
         )
         pictures = [session.get(Picture, ids[name]) for name in names]
-        TagPredictionBackfillTask(_Db(), _pixlstash_workflow(tagger), pictures).run()
+        TagPredictionBackfillTask(
+            _Db(),
+            _pixlstash_workflow(tagger),
+            pictures,
+            resolve_source=joined_picture_path(_Db.image_root),
+        ).run()
 
         rows = session.exec(
             select(TagPrediction.picture_id, TagPrediction.confidence)
@@ -530,7 +561,11 @@ def test_a_picture_the_tagger_always_fails_on_gets_zero_rows_after_the_limit(
             tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
             tagging_workflow=workflow,
         )
-        finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine_state)
+        finder = MissingTagPredictionFinder(
+            _Db(),
+            engine_getter=lambda: engine_state,
+            resolve_source=joined_picture_path(_Db.image_root),
+        )
         for _ in range(TAGGER_FAILURE_LIMIT):
             task = finder.find_task()
             error = None
@@ -577,7 +612,11 @@ def test_a_tagger_that_answers_none_of_several_pictures_gives_only_the_first_zer
         for _ in range(TAGGER_FAILURE_LIMIT):
             pictures = [session.get(Picture, pid) for pid in ids]
             task = TagPredictionBackfillTask(
-                db, workflow, pictures, tagger_failures=failures
+                db,
+                workflow,
+                pictures,
+                tagger_failures=failures,
+                resolve_source=joined_picture_path(db.image_root),
             )
             with contextlib.suppress(RuntimeError):
                 task.run()
@@ -620,7 +659,12 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         db = _Db()
         for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
             pictures = [session.get(Picture, busy)]
-            TagPredictionBackfillTask(db, workflow, pictures).run()
+            TagPredictionBackfillTask(
+                db,
+                workflow,
+                pictures,
+                resolve_source=joined_picture_path(db.image_root),
+            ).run()
 
         rows = session.exec(select(TagPrediction)).all()
         held = db.unprocessable_images.active_suppressed_ids()
@@ -666,7 +710,12 @@ def test_failed_reads_with_a_good_read_between_them_do_not_hold_the_picture(
         for fail in [True, False] + [True] * (limit - 1):
             reads_fail = fail
             pictures = [session.get(Picture, flaky)]
-            TagPredictionBackfillTask(db, workflow, pictures).run()
+            TagPredictionBackfillTask(
+                db,
+                workflow,
+                pictures,
+                resolve_source=joined_picture_path(db.image_root),
+            ).run()
 
         assert db.unprocessable_images.active_suppressed_ids() == set()
 
@@ -700,12 +749,22 @@ def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_pat
         first = [session.get(Picture, ids[name]) for name in ("a.png", "bad.png")]
         with contextlib.suppress(RuntimeError):
             TagPredictionBackfillTask(
-                db, workflow, first, tagger_failures=failures
+                db,
+                workflow,
+                first,
+                tagger_failures=failures,
+                resolve_source=joined_picture_path(db.image_root),
             ).run()
         counted = dict(failures)
         # bad.png is deleted before the next pass, so only c.png is handed out.
         then = [session.get(Picture, ids["c.png"])]
-        TagPredictionBackfillTask(db, workflow, then, tagger_failures=failures).run()
+        TagPredictionBackfillTask(
+            db,
+            workflow,
+            then,
+            tagger_failures=failures,
+            resolve_source=joined_picture_path(db.image_root),
+        ).run()
 
         assert (counted, failures) == ({ids["bad.png"]: 1}, {})
 
@@ -728,7 +787,9 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
         tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
         tagging_workflow=workflow,
     )
-    finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
+    finder = MissingTagPredictionFinder(
+        _Db(), engine_getter=lambda: engine, resolve_source=None
+    )
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
     task = finder.find_task()

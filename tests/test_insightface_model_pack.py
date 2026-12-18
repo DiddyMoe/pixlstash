@@ -32,6 +32,7 @@ from pixlstash.utils.insightface_batched import BatchedFaceRunner
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 import pixlstash.utils.insightface_model_utils as model_utils
 from pixlstash.vault import Vault
+from tests.utils import joined_picture_path
 
 
 @pytest.fixture(autouse=True)
@@ -559,7 +560,12 @@ def test_model_pack_set_on_written_faces_including_sentinel(tmp_path, monkeypatc
     with Session(engine) as session:
         pics = session.exec(select(Picture)).all()
 
-    task = FaceExtractionTask(database=db, engine=inf_engine, pictures=list(pics))
+    task = FaceExtractionTask(
+        database=db,
+        engine=inf_engine,
+        pictures=list(pics),
+        resolve_source=joined_picture_path(db.image_root),
+    )
 
     # Stub the InsightFace init and the per-image loader/detector so no models or
     # files are needed. The "has_face" picture returns one detection; the other
@@ -666,7 +672,7 @@ def test_finder_selects_only_stale_pack_pictures(tmp_path):
 
     db = _FakeDB(engine, str(tmp_path))
     finder = MissingFaceModelRefreshFinder(
-        database=db, engine_getter=lambda: _make_engine("auraface")
+        database=db, engine_getter=lambda: _make_engine("auraface"), resolve_source=None
     )
 
     with Session(engine) as session:
@@ -680,7 +686,9 @@ def test_finder_selects_only_stale_pack_pictures(tmp_path):
 def test_finder_yields_to_face_extraction():
     from pixlstash.tasks.task_type import TaskType
 
-    finder = MissingFaceModelRefreshFinder(database=None, engine_getter=lambda: None)
+    finder = MissingFaceModelRefreshFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
     assert finder.depends_on() == [TaskType.FACE_EXTRACTION]
 
 
@@ -835,7 +843,9 @@ def test_finder_ignores_manual_face_without_embedding(tmp_path):
         _add_manual_face(session, pic_id, [10, 10, 40, 40], face_index=0)
         session.commit()
 
-    finder = MissingFaceModelRefreshFinder(database=None, engine_getter=lambda: None)
+    finder = MissingFaceModelRefreshFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
     with Session(engine) as session:
         selected = finder._fetch_stale_pack_pictures(session, "buffalo_l")
 
@@ -1060,6 +1070,7 @@ def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypat
                 types.SimpleNamespace(id=pid, file_path=path)
                 for pid, path in zip(pic_ids, paths)
             ],
+            resolve_source=vault.library_picture_path,
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         task._run_task()
@@ -1112,6 +1123,7 @@ def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
             vault.db,
             _make_engine("auraface"),
             [types.SimpleNamespace(id=pic_id, file_path=str(path))],
+            resolve_source=vault.library_picture_path,
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         monkeypatch.setattr(
@@ -1450,7 +1462,12 @@ def test_run_task_blocks_until_writes_commit(tmp_path, monkeypatch):
     with Session(engine) as session:
         pics = list(session.exec(select(Picture)).all())
 
-    task = FaceModelRefreshTask(database=db, engine=inf_engine, pictures=pics)
+    task = FaceModelRefreshTask(
+        database=db,
+        engine=inf_engine,
+        pictures=pics,
+        resolve_source=joined_picture_path(db.image_root),
+    )
     _patch_detection(monkeypatch, task)
 
     try:
@@ -1491,7 +1508,12 @@ def test_commit_failure_surfaces_and_excludes_picture(tmp_path, monkeypatch):
     with Session(engine) as session:
         pics = list(session.exec(select(Picture)).all())
 
-    task = FaceModelRefreshTask(database=db, engine=inf_engine, pictures=pics)
+    task = FaceModelRefreshTask(
+        database=db,
+        engine=inf_engine,
+        pictures=pics,
+        resolve_source=joined_picture_path(db.image_root),
+    )
     _patch_detection(monkeypatch, task)
 
     # Force a persistent (non-Integrity) commit failure.

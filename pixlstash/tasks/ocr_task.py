@@ -16,7 +16,6 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.service.scope_table import without_ids
 
@@ -63,6 +62,7 @@ class OcrTask(BaseTask):
         database,
         engine: "InferenceEngine",
         pictures: list,
+        resolve_source,
         interactive: bool = False,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
@@ -71,6 +71,7 @@ class OcrTask(BaseTask):
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._interactive = interactive
@@ -112,9 +113,10 @@ class OcrTask(BaseTask):
         for pic in self._pictures:
             if pic.id is None or not getattr(pic, "file_path", None):
                 continue
-            path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if path is None:
+                # Stored as having no text, like a deleted file.
+                continue
             if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXTS:
                 continue
             # Settled before the read: a batch made only of files on an unplugged

@@ -17,9 +17,10 @@ FACE_EXTRACTION_BATCH_LIMIT = 100
 class MissingFaceExtractionFinder(BaseTaskFinder):
     """Find pictures missing faces and create a feature extraction task."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
 
     def finder_name(self) -> str:
@@ -71,6 +72,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
             database=self._db,
             engine=engine,
             pictures=selected,
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:
