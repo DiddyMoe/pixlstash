@@ -2498,13 +2498,19 @@ _COLUMNS_ADDED_AFTER_0156 = {
 }
 
 
+# Columns whose fixture values a data migration after 0156 resets (0170 clears
+# failed quality scores), so the 0156 test leaves them out of its row compare.
+_COLUMNS_RESET_AFTER_0156 = {("quality", "sharpness")}
+
+
 def _schema_and_rows(conn, known=None):
     """The schema and rows of every table.
 
     ``known`` is an earlier result: given one, only its tables and columns are
     reported, so what a later migration adds is not read as a change. An index
     or trigger on a table it did not have, or naming one (a new table's
-    triggers on its parent), is left out for the same reason.
+    triggers on its parent), is left out for the same reason. The rows leave
+    out ``_COLUMNS_RESET_AFTER_0156``, whose values a later migration clears.
     """
     every_table = [
         row[0]
@@ -2548,7 +2554,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _COLUMNS_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2911,3 +2921,41 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def test_0170_clears_failed_quality_and_text_scores_only():
+    """A picture whose quality and text score failed (-1.0) loses both, so the
+    finders read its file again; a picture scored 0.0 keeps its scores.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in (("failed.jpg", -1.0), ("scored.jpg", 0.0)):
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, sharpness=score
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0169_add_unscored_index'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, picture.text_score, quality.sharpness "
+                    "FROM picture JOIN quality ON quality.picture_id = picture.id"
+                )
+            }
+        assert rows == {"failed.jpg": (None, None), "scored.jpg": (0.0, 0.0)}
