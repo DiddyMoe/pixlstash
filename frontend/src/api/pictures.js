@@ -383,7 +383,7 @@ export async function searchPictures(
   text,
   { topN = 10000, query = "", signal } = {},
 ) {
-  const url = `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`;
+  const url = `/pictures/search?query=${encodeURIComponent(text)}&limit=${topN}${query ? `&${query}` : ""}`;
   return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
