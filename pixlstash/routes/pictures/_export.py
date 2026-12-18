@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 import time
 import uuid
 
@@ -38,6 +39,7 @@ from pixlstash.utils.reference_folder_validator import (
 )
 from pixlstash.utils.sql_chunking import chunked
 
+from ._helpers import MAX_LISTING_PAGINATION
 from ._helpers import _face_cluster_ids
 from ._listing import select_pictures_for_listing
 
@@ -271,6 +273,17 @@ def register_routes(router, server):
         query: str = Query(None),
         set_id: int = Query(None),
         threshold: float = Query(0.0),
+        limit: int = Query(
+            sys.maxsize,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description=(
+                "With `query`, export at most this many matches, the first "
+                "that `GET /pictures/search` returns for the same `limit`. "
+                "Ignored when the export names pictures by `id` or has no "
+                "`query`."
+            ),
+        ),
         caption_mode: str = Query("description"),
         include_character_name: bool = Query(False),
         use_original_file_names: bool = Query(False),
@@ -318,6 +331,7 @@ def register_routes(router, server):
             "query": query,
             "set_id": set_id,
             "threshold": threshold,
+            "limit": limit,
             "caption_mode": caption_mode,
             "include_character_name": include_character_name,
             "use_original_file_names": use_original_file_names,
@@ -361,6 +375,17 @@ def register_routes(router, server):
         query: str = Query(None),
         set_id: int = Query(None),
         threshold: float = Query(0.0),
+        limit: int = Query(
+            sys.maxsize,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description=(
+                "With `query`, export at most this many matches, the first "
+                "that `GET /pictures/search` returns for the same `limit`. "
+                "Ignored when the export names pictures by `id` or has no "
+                "`query`."
+            ),
+        ),
         caption_mode: str = Query("description"),
         include_character_name: bool = Query(False),
         use_original_file_names: bool = Query(False),
@@ -471,6 +496,7 @@ def register_routes(router, server):
             "query": query,
             "set_id": set_id,
             "threshold": threshold,
+            "limit": limit,
             "caption_mode": caption_mode,
             "include_character_name": include_character_name,
             "use_original_file_names": use_original_file_names,
