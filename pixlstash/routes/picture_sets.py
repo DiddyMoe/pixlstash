@@ -88,10 +88,10 @@ from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
     _SQLITE_MAX_INT,
-    _SQLITE_MIN_INT,
     PredicateFilter,
     json_id,
     numeric_id,
+    _SQLITE_MIN_INT,
 )
 
 logger = get_logger(__name__)
