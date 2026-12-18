@@ -53,6 +53,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
     _token_scope_clause,
 )
@@ -78,7 +79,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -86,11 +87,7 @@ from pixlstash.utils.service.smart_set_refresher import (
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import (
-    PredicateFilter,
-    is_truthy_flag,
-    numeric_id,
-)
+from pixlstash.utils.query.predicate_filter import PredicateFilter, numeric_id
 
 logger = get_logger(__name__)
 
@@ -304,7 +301,9 @@ def _in_scope_stack_mates(
     grant. *member_filter*, when given, narrows both *ids* and the members.
     """
     seed_query = select(Picture.stack_id).where(
-        Picture.id.in_(ids),
+        Picture.id.in_(
+            scope_id_subquery(session, ids, name="_pixlstash_stack_mate_seed_ids")
+        ),
         Picture.deleted.is_(False),
         Picture.stack_id.is_not(None),
     )
@@ -313,7 +312,13 @@ def _in_scope_stack_mates(
     stack_ids = list(set(session.exec(seed_query).all()))
     if not stack_ids:
         return set()
-    member_query = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+    member_query = select(Picture.id).where(
+        Picture.stack_id.in_(
+            scope_id_subquery(
+                session, stack_ids, name="_pixlstash_stack_mate_stack_ids"
+            )
+        )
+    )
     if not include_deleted:
         member_query = member_query.where(Picture.deleted.is_(False))
     if member_filter is not None:
@@ -417,22 +422,6 @@ def create_router(server) -> APIRouter:
             )
         )
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if not (
-            is_truthy_flag(request.query_params.get("apply_tag_filter"))
-            and server.auth.is_unscoped_owner_request(request)
-        ):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     def _hidden_tag_condition(hidden_tags: list[str]):
         """SQL predicate: the correlated ``Picture`` carries no hidden tag.
 
@@ -465,9 +454,12 @@ def create_router(server) -> APIRouter:
         if not picture_ids or not hidden_tags:
             return picture_ids
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
+        id_scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_set_hidden_check_ids"
+        )
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(picture_ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(hidden_tag_set),
             )
@@ -523,7 +515,7 @@ def create_router(server) -> APIRouter:
         # A scoped token may read the set but must not learn which *other*
         # projects it belongs to (issue #125 / R1).
         visible_projects = visible_project_ids(server, request)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         project_filter = None
         set_project_id_filter = None  # filters which sets are returned
@@ -1139,7 +1131,7 @@ def create_router(server) -> APIRouter:
         thumbnail_cache_version = 18
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
         scope_clause = _token_scope_clause(request)
         # The file is streamed after this handler returns, so a share link
@@ -1484,7 +1476,7 @@ def create_router(server) -> APIRouter:
         )
         if not picture_set:
             raise HTTPException(status_code=404, detail="Picture set not found")
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         def filter_hidden_ids(session, ids):
             return _filter_hidden_picture_ids(session, ids, hidden_tags)
@@ -1520,7 +1512,9 @@ def create_router(server) -> APIRouter:
         # query. The set is the path's and ``character_id`` is the likeness
         # sort's subject, so the listing skips them. Collapsed, it picks each
         # stack's leader as the grid does, inside ``project_id``; that filter
-        # alone is applied above, so a read with nothing else skips the listing.
+        # alone is applied above, so a read with nothing else skips the listing,
+        # and so does one whose other keys filter nothing (a cache-buster): the
+        # key check names those, and refuses with 400 a key the listing refuses.
         not_filters = {
             "info",
             "sort",
@@ -1534,20 +1528,23 @@ def create_router(server) -> APIRouter:
             "base_set_id",
             "character_id",
         }
-        if request.query_params.keys() - not_filters - {"project_id"}:
+        listing_args = dict(
+            server=server,
+            request=request,
+            sort=None,
+            descending=descending,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            exclude_query_params=not_filters,
+            stack_leaders_only=deduplicate_stacks,
+        )
+        filter_keys = request.query_params.keys() - not_filters - {"project_id"}
+        if filter_keys and filter_keys - select_pictures_for_listing(
+            **listing_args, check_only=True
+        ):
             listed_ids = set(
-                select_pictures_for_listing(
-                    server=server,
-                    request=request,
-                    sort=None,
-                    descending=descending,
-                    offset=0,
-                    limit=sys.maxsize,
-                    metadata_fields=["id"],
-                    return_ids_only=True,
-                    exclude_query_params=not_filters,
-                    stack_leaders_only=deduplicate_stacks,
-                )
+                select_pictures_for_listing(**listing_args, return_ids_only=True)
             )
             picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 

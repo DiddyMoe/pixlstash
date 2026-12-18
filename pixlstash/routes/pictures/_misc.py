@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from collections import defaultdict, deque
@@ -40,6 +41,7 @@ from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
 from pixlstash.services.model_shelf_service import recipe_asset_index
@@ -614,15 +616,13 @@ def register_routes(router, server):
             elif (person_id := numeric_id(character_id)) is not None:
 
                 def fetch_character_ids(session, character_id):
-                    faces = session.exec(
-                        select(Face).where(Face.character_id == character_id)
-                    ).all()
-                    picture_ids = {face.picture_id for face in faces}
-                    if not picture_ids:
-                        return []
                     rows = session.exec(
                         select(Picture.id).where(
-                            Picture.id.in_(picture_ids),
+                            Picture.id.in_(
+                                select(Face.picture_id).where(
+                                    Face.character_id == character_id
+                                )
+                            ),
                             Picture.deleted.is_(False),
                         )
                     ).all()
@@ -795,8 +795,11 @@ def register_routes(router, server):
         if groups:
 
             def fetch_stack_map(session, ids, deleted_only: bool):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_likeness_group_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    Picture.id.in_(id_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -816,8 +819,11 @@ def register_routes(router, server):
             def fetch_stack_members(session, stack_ids, deleted_only: bool):
                 if not stack_ids:
                     return []
+                stack_scope = scope_id_subquery(
+                    session, stack_ids, name="_pixlstash_likeness_group_stack_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.stack_id.in_(stack_ids),
+                    Picture.stack_id.in_(stack_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -925,7 +931,12 @@ def register_routes(router, server):
                 created_from_value=None,
                 created_before_value=None,
             ):
-                query = select(Picture.id).where(Picture.id.in_(candidate_ids_list))
+                id_scope = scope_id_subquery(
+                    session,
+                    candidate_ids_list,
+                    name="_pixlstash_likeness_group_filter_ids",
+                )
+                query = select(Picture.id).where(Picture.id.in_(id_scope))
                 # This post-filter narrows an already-id-bounded set; only the
                 # deleted lifecycle clause plus score/comfyui/tag predicates apply
                 # (no format/buckets/face - those were handled when the candidate
@@ -1314,6 +1325,19 @@ def register_routes(router, server):
         # that stats are restricted to the authorised resource only.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         scoped_picture_ids = list(scope_allowed) if scope_allowed is not None else None
+        face_cluster_ids = _face_cluster_ids(
+            server,
+            request,
+            character_id_raw,
+            request.query_params.get("face_cluster"),
+            request.query_params.get("face_cluster_threshold"),
+        )
+        if face_cluster_ids is not None:
+            # A reference change renumbers the clusters and clears no stats
+            # cache, so the key names the cluster's pictures, not its number:
+            # a digest of their ids, since a cluster can hold thousands.
+            ids_digest = hashlib.sha256(str(sorted(face_cluster_ids)).encode())
+            cache_key += f"|face_cluster:{ids_digest.hexdigest()}"
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"
@@ -1352,6 +1376,7 @@ def register_routes(router, server):
             penalised_tag_set=penalised_tag_set,
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
+            face_cluster_ids=face_cluster_ids,
             assignment_scope=assignment_scope,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)
