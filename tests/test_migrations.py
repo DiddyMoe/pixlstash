@@ -2913,12 +2913,12 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-def test_0166_fills_tag_count_from_a_populated_vault():
+def test_0170_fills_tag_count_from_a_populated_vault():
     """Each tag gets its pictures outside the Scrapheap and its binned ones, and
     a pending-retag sentinel gets no row. A tag row whose picture is gone (99)
     counts nothing. The downgrade drops the table and its triggers, so the tag
     rows below go in without them."""
-    previous = "0165_reset_metadata_hash_derived"
+    previous = "0169_add_unscored_index"
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"

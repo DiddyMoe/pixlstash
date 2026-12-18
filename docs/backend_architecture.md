@@ -1109,7 +1109,7 @@ Quality: id, picture_id, sharpness, edge_density, contrast,
 Tag: id, picture_id, tag
 TagCount: tag (PK), pictures, binned
           → pictures per tag outside and in the Scrapheap, kept by
-            triggers on tag and picture (migration 0166)
+            triggers on tag and picture (migration 0170)
 TagPrediction: id, picture_id, tag, confidence, model_version,
                status, predicted_at  (UNIQUE picture_id+tag)
 
@@ -1312,7 +1312,7 @@ made. A move (`assign`) and an import both write False.
   outside the Scrapheap; `GET /tags` reads it too, narrowed to a share token's
   pictures.
   Unnarrowed, it reads `tag_count`, which triggers on `tag` and `picture` keep
-  (migration 0166), so a read does not walk the tag index; a share token's count
+  (migration 0170), so a read does not walk the tag index; a share token's count
   reads the tag rows of its own pictures.
 - **Undo.** Every write goes through `_write_members`, which sets a whole batch of
   filings in chunks (one DELETE, one UPDATE per (group, provenance) pair, one
@@ -2017,7 +2017,7 @@ combined, 0 pixels different.
   set out of the drawing; the plugin's `people` takes it too, and a layer not in the set is a 422. It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
   the CORS middleware, `expose_headers`).
 - **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
-- **A layer is drawn on a picture once** (`skin_detail_applied`, migration 0166, PK `(picture_id, layer_id)`,
+- **A layer is drawn on a picture once** (`skin_detail_applied`, migration 0170, PK `(picture_id, layer_id)`,
   both keys cascade). `draw_people` returns the layer ids it drew on at least one face; the plugin puts them on
   its picture context as `drawn_layer_ids`, and `apply_plugin_to_pictures` records them on the output picture.
   `import_derived_outputs(keep_skin_detail=True)` copies the source's rows to each new output of any image plugin
