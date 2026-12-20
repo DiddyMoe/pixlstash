@@ -2445,7 +2445,7 @@ User plugin preferences are stored in a single `User.tagger_settings` JSON colum
 {
   "active_description_plugin": "florence2",
   "plugins": {
-    "wd14":             {"enabled": false, "params": {"threshold": 0.85}},
+    "wd14":             {"enabled": false, "params": {"threshold": 0.35}},
     "pixlstash_tagger": {"enabled": true,  "params": {"threshold_offset": 0.0}},
     "florence2":        {                   "params": {"max_new_tokens": 120, "fast_mode": false}}
   }

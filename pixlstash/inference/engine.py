@@ -145,7 +145,7 @@ class InferenceEngine:
                 "plugins": {
                     "wd14": {
                         "enabled": bool(wd14_enabled),
-                        "params": {"threshold": 0.85},
+                        "params": {},
                     },
                     "pixlstash_tagger": {
                         "enabled": bool(pixlstash_tagger_enabled),

@@ -31,8 +31,10 @@ logger = get_logger(__name__)
 
 WD14_HF_REPO = "SmilingWolf/wd-convnext-tagger-v3"
 WD14_CSV_FILE = "selected_tags.csv"
-WD14_GENERAL_THRESHOLD = 0.85
-WD14_UNDESIRED_TAGS = "solo, general, male_focus, meme, sensitive"
+# The default of the model author's own demo and of the kohya_ss tagging script.
+# The model card puts precision = recall at 0.27, so 0.85 dropped most tags.
+WD14_GENERAL_THRESHOLD = 0.35
+WD14_UNDESIRED_TAGS = "solo, general, meme, sensitive"
 WD14_CAPTION_SEPARATOR = ", "
 WD14_DATALOADER_TIMEOUT = 30
 
