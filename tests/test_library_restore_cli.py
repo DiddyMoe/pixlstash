@@ -37,6 +37,7 @@ from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
+from pixlstash.services import library_restore_service
 from pixlstash.services.library_restore_service import (
     SERVER_CONFIG_FILENAME,
     plan_restore,
@@ -895,3 +896,58 @@ def test_restore_refuses_while_the_hub_is_locked(temp_root, capsys):
     finally:
         holder.rollback()
         holder.close()
+
+
+@pytest.mark.parametrize("damage", ["not_a_database", "damaged_page", "empty"])
+def test_restore_over_a_damaged_hub_says_how_to_go_on(
+    temp_root, capsys, monkeypatch, damage
+):
+    """A damaged hub.db is a reason to restore a backup. It is refused before
+    the library is unpacked, and the advice in the message works."""
+    source = _install(temp_root, f"damaged {damage}")
+    archive = os.path.join(temp_root, f"damaged-{damage}.tar.zst")
+    assert _backup(source, archive) == 0
+    hub_path = source["hub_path"]
+    with open(hub_path, "rb") as handle:
+        content = handle.read()
+    damaged = {
+        "not_a_database": bytes(len(content)),
+        "damaged_page": content[:4096] + b"\xff" * (len(content) - 4096),
+        "empty": b"",
+    }[damage]
+    with open(hub_path, "wb") as handle:
+        handle.write(damaged)
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, f"damaged-{damage}-restored")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            library_restore_service,
+            "perform_restore",
+            lambda *_args: pytest.fail("the library was unpacked"),
+        )
+        assert _restore(source, archive, destination) == 1
+    error = capsys.readouterr().err
+    assert "could not be read" in error and "move hub.db out" in error
+    assert not os.path.exists(destination)
+    with open(hub_path, "rb") as handle:
+        assert handle.read() == damaged
+
+    for name in os.listdir(source["config_dir"]):
+        if name.startswith("hub.db"):
+            os.rename(
+                os.path.join(source["config_dir"], name),
+                os.path.join(temp_root, f"{damage}-{name}"),
+            )
+    assert _restore(source, archive, destination) == 0
+    assert _active_library(hub_path).path == destination
+
+
+def test_a_command_on_a_hub_that_is_not_a_database_is_refused(temp_root, capsys):
+    """Every other command says which file it could not open, with no traceback."""
+    source = _install(temp_root, "not a database")
+    with open(source["hub_path"], "wb") as handle:
+        handle.write(bytes(8192))
+
+    assert main(["--hub", source["hub_path"], "libraries", "list"]) == 3
+    assert source["hub_path"] in capsys.readouterr().err
