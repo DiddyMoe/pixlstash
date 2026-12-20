@@ -89,3 +89,31 @@ test('Recovery sections do not overlap in a small window', async ({
   const next = await ghosts.boundingBox()
   expect(snapshots.y + snapshots.height).toBeLessThanOrEqual(next.y)
 })
+
+// Snapshots pile up over the months. The list scrolls in its own box, so the
+// pane around it still fits.
+test('Recovery fits with a long list of snapshots', async ({
+  page,
+  settings,
+}) => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    id: 1000 + i,
+    kind: 'manual',
+    label: `Snapshot ${i}`,
+    created_at: '2026-01-01T12:00:00Z',
+    byte_size: 1024,
+    is_compatible: true,
+    picture_count: 1,
+    picture_set_count: 0,
+    character_count: 0,
+    project_count: 0,
+  }))
+  await page.route(/\/api\/v1\/snapshots(\?|$)/, (route) =>
+    route.fulfill({ json: rows }),
+  )
+  await page.goto('/')
+  await settings.open()
+  await settings.openTab('Recovery')
+  await expect(page.locator('.snapshot-row')).toHaveCount(40)
+  await expectNoScroll(page, 'Recovery with 40 snapshots')
+})
