@@ -1322,6 +1322,7 @@ Because Docker containers have an isolated filesystem, folders on your host mach
 **Example**: mounting a folder into an existing GPU container:
 
 ```bash
+docker stop -t 90 pixlstash-gpu 2>/dev/null || true
 docker rm -f pixlstash-gpu 2>/dev/null || true
 docker run -d \
   --gpus all \
