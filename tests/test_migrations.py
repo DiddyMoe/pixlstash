@@ -2633,6 +2633,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
     ("picture", "display_width"),
     ("picture", "display_height"),
 }
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3016,7 +3017,7 @@ def test_0176_adds_the_display_size_and_clears_every_video_thumbnail():
             conn.commit()
 
         down = run_alembic(
-            ["downgrade", "0170_add_skin_detail_paint"], db_url, MIGRATIONS_DIR
+            ["downgrade", "0171_add_tagger_adds_to_captions"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
