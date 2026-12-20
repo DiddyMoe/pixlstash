@@ -1535,6 +1535,7 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
 
     clock = _LaterClock()
     next_import = {}
+    next_import_answered = threading.Event()
 
     class _Task(dict):
         def __setitem__(self, key, value):
@@ -1553,6 +1554,7 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
                     f"{API}/pictures/import",
                     files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
                 )
+                next_import_answered.set()
 
     class _Tasks(dict):
         def __setitem__(self, key, value):
@@ -1567,6 +1569,8 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
     )
     assert r.status_code == 200, r.text
     assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+    # "completed" is visible above before the next import has its answer.
+    assert next_import_answered.wait(timeout=30)
     response = next_import["response"]
     assert response.status_code == 200, response.text
     next_task_id = response.json()["task_id"]
