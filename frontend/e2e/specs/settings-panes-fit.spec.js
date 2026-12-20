@@ -68,3 +68,24 @@ test('Recovery fits at every ghost retention position', async ({
     await expectNoScroll(page, `Recovery at ${position}`)
   }
 })
+
+// In a window too small for Recovery the pane scrolls. Its sections must not
+// be squeezed until one is drawn over the next.
+test('Recovery sections do not overlap in a small window', async ({
+  page,
+  settings,
+}) => {
+  await page.setViewportSize({ width: 760, height: 800 })
+  await page.goto('/')
+  await settings.open()
+  await settings.openTab('Recovery')
+  await page.waitForLoadState('networkidle')
+  const ghosts = page.locator('[data-guide="undo-recovery.ghosts"]')
+  await expect(ghosts).toBeVisible()
+
+  const snapshots = await page
+    .locator('.snapshots-section > :last-child')
+    .boundingBox()
+  const next = await ghosts.boundingBox()
+  expect(snapshots.y + snapshots.height).toBeLessThanOrEqual(next.y)
+})
