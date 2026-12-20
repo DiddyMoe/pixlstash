@@ -128,6 +128,8 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
             with Session(engine) as session:
                 return func(session, *args)
 
+        run_immediate_read_task = run_task
+
     def detect_objects(paths, prompt=None):
         name = os.path.splitext(os.path.basename(paths[0]))[0]
         if name == "answered":
