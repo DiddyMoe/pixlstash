@@ -270,3 +270,16 @@ describe("a read-only share made from Settings", () => {
     );
   });
 });
+
+// A password manager reads these hints to fill the saved password and to offer
+// a new one.
+describe("the password fields' hints", () => {
+  it("tell the saved password from the new one", async () => {
+    const wrapper = await table();
+    const hint = (label) =>
+      wrapper.find(`app-input-stub[label="${label}"]`).attributes("autocomplete");
+
+    expect(hint("Current password")).toBe("current-password");
+    expect(hint("New password")).toBe("new-password");
+  });
+});
