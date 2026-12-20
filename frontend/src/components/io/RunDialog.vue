@@ -1842,7 +1842,7 @@ import { errorMessage } from "../../utils/apiError";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
-import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
+import { editLorasRoute, loraBase, loraStem, optionsNamedApart } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
 import {
   DETAILER_TYPES,
@@ -3183,7 +3183,7 @@ function onFaceTabKey(event) {
 function faceLoraOptions(row) {
   return row === faceLoraRow.value
     ? personLoraOptions(row)
-    : favouriteModelsFirst(lorasOfFace(openFace.value).map(adapterOption));
+    : favouriteModelsFirst(optionsNamedApart(lorasOfFace(openFace.value), adapterOption));
 }
 
 /** Later faces of the open face's person that still start with its LoRA. */
@@ -3937,17 +3937,17 @@ const workflowOptions = computed(() => {
  */
 const adapterOptions = computed(() =>
   favouriteModelsFirst(
-    [
-      ...adapters.value,
-      // An attached LoRA the shelf classes `unknown` is not in `adapters`,
-      // which reads `file_kind=adapter` only.
-      ...attachedLoras.value.filter(
-        (row) => !adapters.value.some((adapter) => adapter.sha256 === row.sha256),
-      ),
-    ]
-      .filter((adapter) => adapter?.sha256 && !adapter.hidden)
-      .map(adapterOption)
-      .sort((a, b) => a.label.localeCompare(b.label)),
+    optionsNamedApart(
+      [
+        ...adapters.value,
+        // An attached LoRA the shelf classes `unknown` is not in `adapters`,
+        // which reads `file_kind=adapter` only.
+        ...attachedLoras.value.filter(
+          (row) => !adapters.value.some((adapter) => adapter.sha256 === row.sha256),
+        ),
+      ].filter((adapter) => adapter?.sha256 && !adapter.hidden),
+      adapterOption,
+    ).sort((a, b) => a.label.localeCompare(b.label)),
   ),
 );
 
@@ -4089,7 +4089,10 @@ function personLoraOptions(row) {
       .map((other) => other.sha256),
   );
   return favouriteModelsFirst(
-    own.filter((lora) => !taken.has(lora.sha256)).map(adapterOption),
+    optionsNamedApart(
+      own.filter((lora) => !taken.has(lora.sha256)),
+      adapterOption,
+    ),
   );
 }
 
