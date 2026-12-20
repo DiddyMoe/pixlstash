@@ -112,6 +112,7 @@ class PixelatePlugin(ImagePlugin):
                 ),
             },
             {
+                "name": "debug",
                 "label": "Debug mask",
                 "type": "boolean",
                 "default": False,

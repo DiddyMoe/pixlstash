@@ -31,7 +31,10 @@ from pixlstash.utils.accelerator import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.service.caption_utils import merge_video_frame_tags
+from pixlstash.utils.service.caption_utils import (
+    merge_video_frame_tags,
+    strip_frame_marker,
+)
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -686,7 +689,7 @@ class TaggingWorkflow:
                 )
             )
             for key, scores in scores_by_key.items():
-                orig = key.split("#frame")[0] if "#frame" in key else key
+                orig = strip_frame_marker(key)
                 existing = out_raw_scores.get(orig, {})
                 for label, conf in scores.items():
                     if conf > existing.get(label, 0.0):
