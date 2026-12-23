@@ -429,12 +429,17 @@ class ReferenceFolderScanTask(BaseTask):
         # REMEMBERED, not merely skipped: a kept row costs one stale record
         # until the next scan, a wrong delete costs the pictures.
         unscanned_roots: list[str] = []
+        # The ones among them that could not be looked in, as opposed to left
+        # out on purpose. What lies under one may be the empty folder an absent
+        # drive leaves behind, so the caption pass below stays away from it.
+        away_roots: list[str] = []
 
         def _walk_error(exc: OSError) -> None:
             # os.walk swallows listdir/scandir failures silently by default,
             # which turns an unreadable directory into an empty one.
             failed = getattr(exc, "filename", None) or resolved
             unscanned_roots.append(failed)
+            away_roots.append(failed)
             logger.warning(
                 "Reference folder %s: could not list %s (%s); the records under "
                 "it are kept rather than removed.",
@@ -508,6 +513,7 @@ class ReferenceFolderScanTask(BaseTask):
                     # so a link whose target is missing lands here even when it
                     # is a folder on an unplugged drive.
                     unscanned_roots.append(full_path)
+                    away_roots.append(full_path)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
                     if self._is_root:
@@ -537,6 +543,10 @@ class ReferenceFolderScanTask(BaseTask):
                 )
         if found_mounts - recorded_mounts:
             self._record_mount_points(recorded_mounts | found_mounts)
+        mounts = tuple(
+            os.path.normpath(os.path.join(resolved, relative))
+            for relative in recorded_mounts | found_mounts
+        )
 
         # Fetch all picture paths already indexed for this reference folder,
         # including scrapheap (deleted=True) pictures.  Scrapheap pictures must
@@ -705,6 +715,7 @@ class ReferenceFolderScanTask(BaseTask):
                 len(removed_paths),
             )
             removed_paths = set()
+            away_roots.append(resolved)
 
         # --- Override the ledger on an explicit re-import ---
         # Clear the permanent-deletion ledger rows for the re-imported paths so a
@@ -961,10 +972,6 @@ class ReferenceFolderScanTask(BaseTask):
             # read as deleted. Both are looked at again just before the write
             # is queued. Here rather than inside the write: a stat on a hung
             # share would hold up every write.
-            mounts = tuple(
-                os.path.normpath(os.path.join(resolved, relative))
-                for relative in recorded_mounts | found_mounts
-            )
             removals: list[tuple[int, str]] = []
             unplugged = 0
             # A path that is gone, link included, is judged by its folder
@@ -1131,6 +1138,16 @@ class ReferenceFolderScanTask(BaseTask):
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
+                continue
+            # A picture whose drive is away is left alone, whatever lies in the
+            # folder the drive leaves behind: a caption written or read there
+            # is not the picture's. The mounts are asked again for each
+            # picture, since a drive can drop while this pass runs.
+            if any(path_is_within(file_path, away) for away in away_roots) or any(
+                path_is_within(file_path, mount)
+                and not os.path.ismount(os.path.realpath(mount))
+                for mount in mounts
+            ):
                 continue
             update: dict = {"pic_id": pic.id}
             self._reconcile_sidecar(
@@ -1586,10 +1603,13 @@ class ReferenceFolderScanTask(BaseTask):
             picture = existing_by_path.get(path)
             if picture is None:
                 continue
+            if any(path_is_within(path, root) for root in unscanned_roots):
+                # Not looked for, so its row is kept and its edit waits too. A
+                # file of the same name in the folder an absent drive leaves
+                # behind is another file, so this comes before disk_paths.
+                unread.add(path)
+                continue
             if path not in disk_paths:
-                # Not looked for, so its row is kept and its edit waits too.
-                if any(path_is_within(path, root) for root in unscanned_roots):
-                    unread.add(path)
                 continue
             try:
                 size_bytes = os.path.getsize(path)

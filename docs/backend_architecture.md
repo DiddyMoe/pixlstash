@@ -3074,6 +3074,14 @@ and on the reads named in the list below:
   reads that record once the running tasks have stopped and their queued writes
   are done, since a scan among them can record a drive. A folder not yet
   scanned with its drive present is judged as before.
+- **A scan leaves a picture whose drive is away alone.** Besides keeping the
+  row, it reads, writes and clears no caption file for it, and does not store
+  the hash of a file that lies under its name. The folder a drive leaves behind
+  can hold other files, and a caption written there is hidden once the drive is
+  back. This holds for a mount point that is not mounted now, a link whose
+  target is missing, a folder that could not be listed, and a scan that finds
+  no files at all. The caption pass asks about the mount points for each
+  picture, because a drive can drop while it runs.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
