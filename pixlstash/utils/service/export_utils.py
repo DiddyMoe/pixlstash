@@ -267,6 +267,9 @@ class _StripGenerationDataSink:
     file, a resized re-encode, a trainer PNG, a face crop - in one place. A
     format :func:`strip_generation_data` does not handle (videos, GIF, TIFF)
     goes through unchanged, as it does for share copies.
+
+    ``write`` and ``writestr`` answer ``False`` when the picture was left out,
+    so the caller can count it.
     """
 
     def __init__(self, sink):
@@ -294,29 +297,27 @@ class _StripGenerationDataSink:
             )
             return False
 
-    def write(self, full_path: str, arcname: str) -> None:
+    def write(self, full_path: str, arcname: str) -> bool | None:
         if not self._strippable(arcname):
-            self._sink.write(full_path, arcname=arcname)
-            return
+            return self._sink.write(full_path, arcname=arcname)
         # ponytail: reads the whole image into memory; fine for pictures, a
         # streaming chunk walker if huge originals ever show up here.
         with open(full_path, "rb") as fh:
             stripped = self._strip(fh.read(), arcname, full_path)
         if stripped is False:
-            return
+            return False
         if stripped is None:
-            self._sink.write(full_path, arcname=arcname)
-            return
-        self._sink.writestr(arcname, stripped)
+            return self._sink.write(full_path, arcname=arcname)
+        return self._sink.writestr(arcname, stripped)
 
-    def writestr(self, arcname: str, data) -> None:
+    def writestr(self, arcname: str, data) -> bool | None:
         if isinstance(data, (bytes, bytearray)) and self._strippable(arcname):
             stripped = self._strip(bytes(data), arcname, "re-encoded")
             if stripped is False:
-                return
+                return False
             if stripped is not None:
                 data = stripped
-        self._sink.writestr(arcname, data)
+        return self._sink.writestr(arcname, data)
 
 
 class _WatermarkSink:
@@ -326,14 +327,15 @@ class _WatermarkSink:
     ``GET /pictures/{id}.{ext}`` and the share link; this holds its exports to
     the same. Text members (captions, sidecars) pass through. A picture that
     cannot be watermarked (a video, an animated image, an unreadable file) is
-    left out rather than sent as it is.
+    left out rather than sent as it is, and ``write`` and ``writestr`` answer
+    ``False`` for it.
     """
 
     def __init__(self, sink, watermark_bytes: bytes):
         self._sink = sink
         self._watermark_bytes = watermark_bytes
 
-    def _write_watermarked(self, source, arcname: str) -> None:
+    def _write_watermarked(self, source, arcname: str) -> bool | None:
         # share_copies imports this module at its top.
         from pixlstash.utils.service.share_copies import _REENCODE_EXT, _reencode
 
@@ -346,27 +348,26 @@ class _WatermarkSink:
             logger.warning(
                 "Left %s out of the export: could not watermark it: %s", arcname, exc
             )
-            return
+            return False
         if reencoded is None:
             logger.warning(
                 "Left %s out of the export: an animated picture is not watermarked",
                 arcname,
             )
-            return
+            return False
         data, fmt, _resized = reencoded
         stem, ext = os.path.splitext(arcname)
         if Image.registered_extensions().get(ext.lower()) != fmt:
             arcname = f"{stem}{_REENCODE_EXT[fmt]}"
-        self._sink.writestr(arcname, data)
+        return self._sink.writestr(arcname, data)
 
-    def write(self, full_path: str, arcname: str) -> None:
-        self._write_watermarked(full_path, arcname)
+    def write(self, full_path: str, arcname: str) -> bool | None:
+        return self._write_watermarked(full_path, arcname)
 
-    def writestr(self, arcname: str, data) -> None:
+    def writestr(self, arcname: str, data) -> bool | None:
         if isinstance(data, str):
-            self._sink.writestr(arcname, data)
-            return
-        self._write_watermarked(BytesIO(data), arcname)
+            return self._sink.writestr(arcname, data)
+        return self._write_watermarked(BytesIO(data), arcname)
 
 
 class ExportUtils:
@@ -376,7 +377,14 @@ class ExportUtils:
     def _export_features_to_zip(
         img, base_name, features, tags_by_feature, feature_type, zip_file, scale=1.0
     ):
-        """Export face/hand crops and tags to a zip file."""
+        """Export face/hand crops and tags to a zip file.
+
+        Returns:
+            int: The number of crops written. The "no face" marker row, a row
+            with no box and a face found on a later frame are skipped, so this
+            can be fewer than ``len(features)``.
+        """
+        written = 0
         for feature in features:
             index = getattr(feature, f"{feature_type}_index", 0)
             if index < 0 or not feature.bbox:
@@ -401,6 +409,8 @@ class ExportUtils:
                     f"{base_name}_{feature_type}_{(index + 1):03d}.txt",
                     ", ".join(tags) + "\n",
                 )
+            written += 1
+        return written
 
     @staticmethod
     def _write_image_to_zip(
@@ -410,6 +420,9 @@ class ExportUtils:
 
         An animated GIF, WebP or PNG keeps every frame, with its frame
         durations and loop count.
+
+        Returns what *zip_file*'s ``writestr`` answers: ``False`` when a
+        wrapping sink left the picture out.
         """
         from io import BytesIO
 
@@ -460,7 +473,7 @@ class ExportUtils:
             new_height = max(1, int(img.height * scale))
             img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
-        zip_file.writestr(arcname, buffer.getvalue())
+        return zip_file.writestr(arcname, buffer.getvalue())
 
     @staticmethod
     def _gif_frame(frame):
@@ -1230,6 +1243,10 @@ class ExportUtils:
         watermarks every picture member. With ``params["contained_copy_dir"]``
         (a share link's export) each picture is read from a copy made there by
         :meth:`_contained_copy`.
+
+        Returns how many of *pics* were left out: their file is missing or
+        cannot be read, or this export cannot convert it. Each one is logged
+        with its reason. ``processed`` counts the images written.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
@@ -1245,6 +1262,7 @@ class ExportUtils:
         copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
         used_names: dict = {}
+        left_out = 0
 
         for idx, pic in enumerate(pics, start=1):
             ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
@@ -1287,10 +1305,9 @@ class ExportUtils:
                         ExportUtils._needs_trainer_conversion(full_path, ext)
                     ):
                         arcname = f"{name_stem}.png"
-                        if not ExportUtils._write_trainer_png(
+                        written = ExportUtils._write_trainer_png(
                             full_path, arcname, sink, scale_factor
-                        ):
-                            continue
+                        )
                     elif scale_factor < 1.0 and not VideoUtils.is_video_file(full_path):
                         try:
                             with Image.open(full_path) as img:
@@ -1322,7 +1339,7 @@ class ExportUtils:
                                                 # undecodable key IS correct.
                                                 continue
                                     save_kwargs["pnginfo"] = pnginfo
-                                ExportUtils._write_image_to_zip(
+                                written = ExportUtils._write_image_to_zip(
                                     img,
                                     arcname,
                                     sink,
@@ -1336,9 +1353,14 @@ class ExportUtils:
                                 full_path,
                                 exc,
                             )
-                            sink.write(full_path, arcname=arcname)
+                            written = sink.write(full_path, arcname=arcname)
                     else:
-                        sink.write(full_path, arcname=arcname)
+                        written = sink.write(full_path, arcname=arcname)
+                    if written is False:
+                        # A wrapping sink left it out: no caption or box file
+                        # for a picture that is not there.
+                        left_out += 1
+                        continue
 
                     caption_text = None
                     if caption_mode_d == "description":
@@ -1400,6 +1422,12 @@ class ExportUtils:
                     export_tasks[task_id]["processed"] += 1
                 else:
                     if VideoUtils.is_video_file(full_path):
+                        logger.warning(
+                            "Left %s out of the export: faces are not cropped "
+                            "from a video.",
+                            full_path,
+                        )
+                        left_out += 1
                         continue
                     try:
                         with Image.open(full_path) as img:
@@ -1415,22 +1443,33 @@ class ExportUtils:
                                         face.bbox = ImageUtils.clamp_bbox(
                                             face.bbox, img.width, img.height
                                         )
-                                ExportUtils._export_features_to_zip(
-                                    img,
-                                    base_name,
-                                    faces,
-                                    face_tags_by_face,
-                                    "face",
-                                    sink,
-                                    scale=scale_factor,
+                                export_tasks[task_id]["processed"] += (
+                                    ExportUtils._export_features_to_zip(
+                                        img,
+                                        base_name,
+                                        faces,
+                                        face_tags_by_face,
+                                        "face",
+                                        sink,
+                                        scale=scale_factor,
+                                    )
                                 )
-                                export_tasks[task_id]["processed"] += len(faces)
                     except Exception as exc:
                         logger.warning(
                             "Failed to export features for %s (%s).",
                             full_path,
                             exc,
                         )
+                        left_out += 1
+            else:
+                logger.warning(
+                    "Left picture id=%s (%s) out of the export: its file is "
+                    "missing or cannot be reached.",
+                    pic.id,
+                    getattr(pic, "file_path", None),
+                )
+                left_out += 1
+        return left_out
 
     @staticmethod
     def _contained_copy(server, pic, folder: str) -> str | None:
@@ -1852,8 +1891,6 @@ class ExportUtils:
                 filename_parts.append(f"search_{query[:20]}")
 
             filename = "_".join(filename_parts) if filename_parts else "pictures"
-            filename = f"{filename}_{len(pics)}_images.zip"
-            export_tasks[task_id]["filename"] = filename
 
             temp_export_dir = tempfile.mkdtemp(prefix=f"pixlstash_export_{task_id}_")
             os.chmod(temp_export_dir, 0o700)
@@ -1885,7 +1922,7 @@ class ExportUtils:
             ):
                 if copy_dir is not None:
                     params["contained_copy_dir"] = copy_dir
-                ExportUtils._write_export_pictures(
+                skipped = ExportUtils._write_export_pictures(
                     zip_file,
                     server,
                     task_id,
@@ -1908,7 +1945,12 @@ class ExportUtils:
                 task_id,
                 len(pics),
                 file_path=zip_path,
+                # Named after what the ZIP holds, not after the selection.
+                filename=(
+                    f"{filename}_{export_tasks[task_id]['processed']}_images.zip"
+                ),
                 private_dir=temp_export_dir,
+                skipped=skipped,
                 status="completed",
             )
         except ExportCancelled as exc:
@@ -1972,7 +2014,7 @@ class ExportUtils:
             export_tasks[task_id]["processed"] = 0
 
             with _FolderSink(destination) as sink:
-                ExportUtils._write_export_pictures(
+                skipped = ExportUtils._write_export_pictures(
                     sink,
                     server,
                     task_id,
@@ -1986,11 +2028,12 @@ class ExportUtils:
             # Every picture is written. From here the folder is opened, which
             # can take a while, and a cancel is answered as too late.
             ExportUtils._pass_last_cancel_point(
-                export_tasks, task_id, len(pics), finishing=True
+                export_tasks, task_id, len(pics), finishing=True, skipped=skipped
             )
 
             logger.debug(
-                f"Export task {task_id}: {len(pics)} pictures written to {destination}."
+                f"Export task {task_id}: {len(pics) - skipped} pictures written "
+                f"to {destination}."
             )
 
             # Named rather than swallowed (mirrors models/{id}/open-location):
