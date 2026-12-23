@@ -518,6 +518,9 @@ function buildTrayMenu(): Menu {
       label: 'Enable server',
       type: 'checkbox',
       checked: serverEnabled,
+      // Off until setup has written the config: turning it on would write one
+      // without a library folder, and setup would never be shown again.
+      enabled: existsSync(serverConfigPath()),
       // Flipping this restarts the backend so the external listener is bound (or
       // dropped); the window reloads onto the new loopback URL, same as Apply.
       click: () => void toggleServerEnabled(!serverEnabled),
@@ -1114,6 +1117,8 @@ async function openServer(
  */
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
+  // Setup is over once the window goes to the app, so the tray item comes on.
+  refreshTrayMenu();
   sendPhase({ phase: 'ready', url: runningServer.url });
   await mainWindow?.loadURL(runningServer.url);
 }
