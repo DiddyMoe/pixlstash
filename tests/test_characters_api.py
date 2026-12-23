@@ -734,8 +734,10 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields(
         real_notify = server.vault.notify
 
         def _capture(event_type, data=None):
-            # A caption run sends a bare id list; the rename sends a dict.
-            if event_type == EventType.CHANGED_DESCRIPTIONS and isinstance(data, dict):
+            # A caption run records no undo step and says so; the rename does not.
+            if event_type == EventType.CHANGED_DESCRIPTIONS and not data.get(
+                "history_unchanged"
+            ):
                 announced.append(data["picture_ids"])
             return real_notify(event_type, data)
 

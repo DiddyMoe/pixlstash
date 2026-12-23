@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 from fastapi import HTTPException
 from sqlalchemy import case, func, or_
 from sqlalchemy import event as sa_event
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -209,6 +210,10 @@ PURGED_STATUS_CODE = 410
 
 # How many operations the API will ever return in one page.
 MAX_LIST_LIMIT = 500
+
+# For a read that only names steps. The recorded state of one step can cover a
+# whole library; an undo or redo loads it from the row when it restores.
+_WITHOUT_STATE = (defer(Operation.before_state), defer(Operation.after_state))
 
 # The op types that send pictures to the Scrapheap. Their rows can also name
 # pictures that stayed (a renumbered stack sibling, a kept cover), so the
@@ -957,6 +962,7 @@ def _latest_undoable(session: Session) -> Optional[Operation]:
     """The newest applied undoable operation, or ``None`` when there is none."""
     return session.exec(
         select(Operation)
+        .options(*_WITHOUT_STATE)
         .where(Operation.status == STATUS_APPLIED)
         .where(Operation.undoable.is_(True))
         .order_by(Operation.id.desc())
@@ -3292,6 +3298,7 @@ def _next_redo_in_session(session: Session) -> Optional[Operation]:
     """
     return session.exec(
         select(Operation)
+        .options(*_WITHOUT_STATE)
         .where(Operation.status == STATUS_UNDONE)
         .order_by(Operation.id.asc())
         .limit(1)
@@ -3342,7 +3349,7 @@ def list_operations_in_session(
     op_type: Optional[str] = None,
 ) -> list[dict]:
     """Return recorded operations, newest first (the activity feed's read)."""
-    statement = select(Operation)
+    statement = select(Operation).options(*_WITHOUT_STATE)
     if status:
         statement = statement.where(Operation.status == status)
     if batch_id:
