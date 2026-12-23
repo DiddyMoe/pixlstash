@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy import bindparam as sa_bindparam, update as sa_update
 from sqlmodel import select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
@@ -185,7 +186,12 @@ class SnapshotService:
     # Public API
     # ------------------------------------------------------------------
 
-    def create_snapshot(self, kind: str, label: Optional[str] = None) -> Snapshot:
+    def create_snapshot(
+        self,
+        kind: str,
+        label: Optional[str] = None,
+        keep_snapshot_id: Optional[int] = None,
+    ) -> Snapshot:
         """Create a full SQLite snapshot of the live vault database.
 
         The snapshot is written to
@@ -200,6 +206,8 @@ class SnapshotService:
                 ``'MANUAL'``, or ``'OPPORTUNISTIC'``.
             label: Optional user label (only meaningful for MANUAL
                 snapshots).
+            keep_snapshot_id: A snapshot this run's retention must not remove:
+                the one a restore is about to read.
 
         Returns:
             The newly created ``Snapshot`` row.
@@ -329,7 +337,7 @@ class SnapshotService:
         snapshot = db.run_task(_create_and_record, priority=DBPriority.IMMEDIATE)
 
         # --- GFS retention ------------------------------------------------
-        self._apply_gfs_retention(now)
+        self._apply_gfs_retention(now, keep_snapshot_id)
 
         # --- Emit event ---------------------------------------------------
         try:
@@ -780,7 +788,8 @@ class SnapshotService:
         """Build the manifest dict and the per-picture hash map.
 
         Args:
-            session: An active read session.
+            session: The writer task's session. The hashes computed for NULL
+                rows are stored through it; the caller's commit saves them.
 
         Returns:
             ``(manifest, picture_hashes)``. The manifest holds resource counts
@@ -805,6 +814,16 @@ class SnapshotService:
                 _compute_picture_metadata_hashes(
                     session, null_ids[start : start + _NULL_HASH_BATCH]
                 )
+            )
+        if computed:
+            # Stored so later snapshots and restore previews read them instead
+            # of hashing these pictures again.
+            table = Picture.__table__
+            session.execute(
+                sa_update(table)
+                .where(table.c.id == sa_bindparam("_pid"))
+                .values(metadata_hash=sa_bindparam("_hash")),
+                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
             )
         picture_hashes: dict[str, str] = {}
         for pid, h in hash_rows:
@@ -839,7 +858,9 @@ class SnapshotService:
         }
         return manifest, picture_hashes
 
-    def _apply_gfs_retention(self, now: datetime) -> None:
+    def _apply_gfs_retention(
+        self, now: datetime, keep_snapshot_id: Optional[int] = None
+    ) -> None:
         """Prune snapshots beyond GFS retention limits.
 
         Keeps:
@@ -851,6 +872,8 @@ class SnapshotService:
 
         Args:
             now: Current UTC datetime (used only for logging).
+            keep_snapshot_id: A snapshot to keep even beyond its limit. A
+                later run removes it as usual.
         """
 
         def _prune(session):
@@ -865,7 +888,7 @@ class SnapshotService:
                     .where(Snapshot.kind == kind)
                     .order_by(Snapshot.created_at.desc())
                 ).all()
-                to_delete = rows[keep:]
+                to_delete = [cp for cp in rows[keep:] if cp.id != keep_snapshot_id]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
                     _remove_snapshot_maps(
