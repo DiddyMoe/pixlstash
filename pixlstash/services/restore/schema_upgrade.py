@@ -28,7 +28,11 @@ from sqlalchemy import (
 from sqlalchemy.engine import URL
 
 from pixlstash import schema_compat
-from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.database import (
+    _HASH_SKIP_COLS,
+    CAPTION_MARK_COLUMNS,
+    create_configured_engine,
+)
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
@@ -61,8 +65,7 @@ _LOCATION_COLUMNS = (
     "file_path",
     "reference_folder_id",
     "original_file_name",
-    "tags_file",
-    "description_file",
+    *CAPTION_MARK_COLUMNS,
 )
 
 
@@ -360,13 +363,17 @@ class SchemaUpgradeMixin:
         return cp
 
     def _follow_live_files(self, snapshot_path: str) -> None:
-        """Give the scratch copy's pictures the place their files are in now.
+        """Tell the scratch copy what the live library knows about the files.
 
         A file moved since the snapshot (a renamed project, another folder
         layout, a move in the file manager) has its new path on the live row
         only. By the old path it would count as deleted, and the restore would
         drop the picture. Only a row known to be the same picture is followed,
         and only to a file that was not deleted.
+
+        A caption file written since the snapshot is no news either. With the
+        older time stamp from the snapshot, the next scan would read it as an
+        edit made outside, over the restored tags or description.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -393,31 +400,36 @@ class SchemaUpgradeMixin:
                 }
                 for pid, live in same.items():
                     snap = pictures[pid]
-                    if live["file_path"] in (None, snap["file_path"]):
+                    if live["file_path"] is None:
                         continue
-                    path = os.path.normpath(
-                        ImageUtils.resolve_picture_path(image_root, live["file_path"])
-                    )
-                    if not lexically_within(path, roots) or picture_file_is_gone(
-                        path, roots, mounts
-                    ):
-                        continue
-                    folder = live_folders.get(live["reference_folder_id"])
-                    if folder is not None and not _bring_folder(
-                        connection, folder, folders, kept_folder_ids
-                    ):
-                        continue
+                    carried = CAPTION_MARK_COLUMNS
+                    if live["file_path"] != snap["file_path"]:
+                        path = os.path.normpath(
+                            ImageUtils.resolve_picture_path(
+                                image_root, live["file_path"]
+                            )
+                        )
+                        if not lexically_within(path, roots) or picture_file_is_gone(
+                            path, roots, mounts
+                        ):
+                            continue
+                        folder = live_folders.get(live["reference_folder_id"])
+                        if folder is not None and not _bring_folder(
+                            connection, folder, folders, kept_folder_ids
+                        ):
+                            continue
+                        carried = _LOCATION_COLUMNS
+                        followed += 1
                     changed = {
-                        name: live[name]
-                        for name in _LOCATION_COLUMNS
-                        if live[name] != snap[name]
+                        name: live[name] for name in carried if live[name] != snap[name]
                     }
+                    if not changed:
+                        continue
                     if changed.keys() - _HASH_SKIP_COLS:
                         changed["metadata_hash"] = None
                     connection.execute(
                         sa_update(picture).where(picture.c.id == pid).values(changed)
                     )
-                    followed += 1
         finally:
             engine.dispose()
         if followed:

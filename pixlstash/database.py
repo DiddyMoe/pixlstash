@@ -63,6 +63,15 @@ from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
 # Picture metadata-hash helpers
 # ---------------------------------------------------------------------------
 
+# Which caption files PixlStash last read or wrote, and when. The folder scan
+# reads a file in again when this differs from the disk.
+CAPTION_MARK_COLUMNS = (
+    "tags_file",
+    "tags_file_mtime",
+    "description_file",
+    "description_file_mtime",
+)
+
 # Columns excluded from the metadata hash. The restore preview's
 # ``_diff_picture`` skips the same set, so the hash detects exactly what the
 # preview lists.
@@ -105,6 +114,9 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "pixel_sha",
         # The layout-check scheduler's due time: internal bookkeeping.
         "layout_check_due_at",
+        # Bookkeeping of the caption files, whose text is hashed as the tags and
+        # the description. Writing the same text again changes the times.
+        *CAPTION_MARK_COLUMNS,
         # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
         # ``run_workflow_version`` stays hashed: it records which version of a
         # workflow made the picture, and nothing can recompute that.
@@ -218,6 +230,11 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
         col_vals: dict = {}
         for col_attr in sa_inspect(type(pic)).column_attrs:
             col = col_attr.key
+            if col in CAPTION_MARK_COLUMNS:
+                # Left out later than the rest: the empty key keeps the digest
+                # of a picture without caption files what it always was.
+                col_vals[col] = None
+                continue
             if col in _HASH_SKIP_COLS:
                 continue
             val = getattr(pic, col, None)

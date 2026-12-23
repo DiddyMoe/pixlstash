@@ -19,6 +19,7 @@ from sqlalchemy import (
     select as sa_select,
 )
 
+from pixlstash.database import CAPTION_MARK_COLUMNS
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -451,6 +452,7 @@ class ResourceRestoreMixin:
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
+                            total.picture_ids.extend(sub.picture_ids)
                             total.errors.extend(sub.errors)
                         except Exception as exc:
                             msg = f"{rtype}/{rid}: {exc}"
@@ -659,6 +661,7 @@ class ResourceRestoreMixin:
         for share_type, ids in unshare.items():
             self._vault.revoke_share_links(share_type, ids)
         report.upserted_count = upserted
+        report.picture_ids = valid_picture_ids
         return report
 
     def _collect_batch_candidate_parents(
@@ -1136,6 +1139,13 @@ class ResourceRestoreMixin:
                 merged_picture_set,
                 snap_rows.get("picture_set_project_ids", []),
             )
+
+        # Caption files may have been written since the copy was made.
+        for pic in snap_rows.get("pictures", []):
+            live = session.get(Picture, pic.id)
+            if live is not None and live.file_path == pic.file_path:
+                for name in CAPTION_MARK_COLUMNS:
+                    setattr(pic, name, getattr(live, name))
 
         # Scrapheap rows carry the snapshot's ORIGINAL ``deleted_at``. Merging
         # that verbatim hands the retention auto-purge an already-expired

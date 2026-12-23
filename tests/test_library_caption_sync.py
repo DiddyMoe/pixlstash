@@ -22,6 +22,7 @@ from pixlstash.db_models.folder_mapping_commit import (
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
 from pixlstash.services.library_settings_service import (
@@ -42,6 +43,10 @@ _CONFLICTING_FINDERS = (
     TaskType.REFERENCE_FOLDER_SCAN,
     TaskType.MISSING_FILE_PURGE,
     TaskType.TAGGER,
+    # These fill in values that a snapshot compare covers.
+    TaskType.COMFYUI_EXTRACTION,
+    TaskType.FACE_EXTRACTION,
+    TaskType.ORIENTATION,
 )
 
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
@@ -75,12 +80,16 @@ def env():
             from starlette.testclient import TestClient
 
             owner = TestClient(srv.api, raise_server_exceptions=True)
-            login = owner.post(
-                f"{API}/login",
-                json={"username": "owner", "password": "example-owner-password"},
-            )
-            assert login.status_code == 200, login.text
+            _log_in(owner)
             yield {"server": srv, "owner": owner}
+
+
+def _log_in(owner):
+    login = owner.post(
+        f"{API}/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
 
 
 def _settle(path):
@@ -433,3 +442,118 @@ def test_a_reference_folder_cannot_be_given_one_suffix_for_both(env):
             },
         )
         assert made.status_code == 400 and "share a suffix" in made.text
+
+
+@pytest.mark.parametrize("mode", ["picture", "batch", "full"])
+def test_a_restore_writes_the_restored_captions_to_their_files(
+    env, tmp_path, mode, monkeypatch
+):
+    """A restore put the older tags back, left the newer caption files as they
+    were, and the next scan read those in over the restored tags. The files now
+    follow the restore, in the library and in a reference folder. A file edited
+    outside PixlStash and not read in yet still wins, as it does over an edit.
+    A caption file PixlStash writes while the restore reads the snapshot, for an
+    earlier edit or restore, is not taken for such an outside edit."""
+    server, owner = env["server"], env["owner"]
+    restorer = server.vault.restore_service
+    root = os.path.join(server.vault.image_root, f"restored-{mode}")
+    shade = {"picture": 100, "batch": 110, "full": 120}[mode]
+    own = os.path.join(root, "own.png")
+    edited = os.path.join(root, "edited.png")
+    theirs = str(tmp_path / "theirs.png")
+    for offset, path in enumerate((own, edited, theirs)):
+        _make_image(path, (shade + offset, 5, 5))
+    captions = {"sync_tags": True, "sync_descriptions": True}
+    captions |= {"tags_suffix": ".txt", "description_suffix": ".caption"}
+    _set_sync(server, **captions)
+
+    def add_folder(session: Session):
+        folder = ReferenceFolder(folder=str(tmp_path), status="active", **captions)
+        session.add(folder)
+        session.commit()
+        return folder.id
+
+    folder_id = server.vault.db.run_task(add_folder)
+
+    def scan():
+        _run_root_scan(server)
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=str(tmp_path),
+            resolved_path=str(tmp_path),
+        )._run_task()
+
+    def drop_folder(session: Session):
+        for pic in session.exec(
+            select(Picture).where(Picture.reference_folder_id == folder_id)
+        ).all():
+            session.delete(pic)
+        session.delete(session.get(ReferenceFolder, folder_id))
+        session.commit()
+
+    def captions_of(path):
+        stem, texts = os.path.splitext(path)[0], []
+        for suffix in (".txt", ".caption"):
+            with open(stem + suffix, encoding="utf-8") as fh:
+                texts.append(fh.read().strip())
+        return texts
+
+    stored = {
+        path: os.path.relpath(path, server.vault.image_root) for path in (own, edited)
+    }
+    stored[theirs] = theirs
+    try:
+        scan()
+        ids = {path: _picture(server, stored[path])[0] for path in stored}
+        for pic_id in ids.values():
+            _give(server, pic_id, "before", description="Before.")
+            sync_picture_sidecar(server, pic_id)
+        snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+        for path, pic_id in ids.items():
+            _give(server, pic_id, "after", description="After.")
+            sync_picture_sidecar(server, pic_id)
+            assert captions_of(path) == ["after", "After."]
+        for suffix in (".txt", ".caption"):
+            _write(
+                os.path.join(root, f"edited{suffix}"), "outside", when=time.time() + 5
+            )
+        for pic_id in ids.values():
+            _give(server, pic_id, "later", description="Later.")
+
+        def read_snapshot(*args, _read=restorer._upgrade_snapshot_schema, **kwargs):
+            copy = _read(*args, **kwargs)
+            for pic_id in ids.values():
+                sync_picture_sidecar(server, pic_id)
+            return copy
+
+        monkeypatch.setattr(restorer, "_upgrade_snapshot_schema", read_snapshot)
+
+        base = f"{API}/snapshots/{snapshot.id}/restore"
+        if mode == "full":
+            answers = [owner.post(base, json={"dry_run": False})]
+        elif mode == "batch":
+            picked = [{"type": "picture", "id": pic_id} for pic_id in ids.values()]
+            answers = [owner.post(f"{base}/batch", json={"resources": picked})]
+        else:
+            answers = [
+                owner.post(f"{base}/picture/{pic_id}", json={})
+                for pic_id in ids.values()
+            ]
+        assert [answer.status_code for answer in answers] == [200] * len(answers), [
+            answer.text for answer in answers
+        ]
+        scan()
+
+        for path, words in ((own, "before"), (theirs, "before"), (edited, "outside")):
+            text = words if words == "outside" else "Before."
+            _, description, _, tags = _picture(server, stored[path])
+            assert (tags, description) == ([words], text), path
+            assert captions_of(path) == [words, text], path
+        # The new times of the files do not make a restored picture "changed".
+        compared = restorer.compare_hashes(snapshot.id, list(ids.values()))
+        assert set(compared["identical_ids"]) == {ids[own], ids[theirs]}
+    finally:
+        server.vault.db.run_task(drop_folder)
+        if mode == "full":
+            _log_in(owner)

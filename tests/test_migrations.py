@@ -3121,6 +3121,42 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
+def test_0173_clears_the_metadata_hash_of_a_picture_with_caption_files():
+    """The hash leaves out the names and times of caption files, so a hash that
+    covers them is cleared. Any other picture still matches its snapshots."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        marks = {
+            "tags_file": "a.txt",
+            "tags_file_mtime": 1.5,
+            "description_file": "a.caption",
+            "description_file_mtime": 1.5,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for name, mark in (("none", {}), *((m, {m: marks[m]}) for m in marks)):
+                insert_minimal_row(
+                    conn, "picture", file_path=name, metadata_hash="ab" * 32, **mark
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            kept = conn.execute(
+                "SELECT file_path FROM picture WHERE metadata_hash IS NOT NULL"
+            ).fetchall()
+        assert kept == [("none",)]
+
+
 def _freckle_layer_json(draw):
     """A saved freckle layer around a drawing rule, complete enough for apply.check_layer."""
     from pixlstash.skin_detail import (
