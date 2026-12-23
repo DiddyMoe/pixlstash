@@ -282,6 +282,15 @@ describe("a range picked while the grid is still loading", () => {
     expect(wrapper.vm.selectedImageIds).toEqual(ALL);
   });
 
+  // A reload in place keeps the old cells on screen until the new ones arrive.
+  it("Ctrl+A on a filled grid takes the pictures its reload adds", async () => {
+    const wrapper = await loadingGrid(ALL.map((_, i) => i));
+    wrapper.vm.handleKeyDown(ctrlA());
+    expect(wrapper.vm.selectedImageIds).toEqual(ALL);
+    await endLoad(wrapper, [900, ...ALL]);
+    expect(wrapper.vm.selectedImageIds).toEqual([900, ...ALL]);
+  });
+
   it("a Shift+click takes the pictures missing between its ends", async () => {
     const wrapper = await loadingGrid([1, 6]);
     clickCell(wrapper, 1);

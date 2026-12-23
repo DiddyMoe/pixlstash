@@ -9246,8 +9246,10 @@ function rememberRange(start, end) {
   unfinishedRange = null;
   if (!imagesLoading.value) return;
   const cells = allGridImages.value.slice(start, end + 1);
-  if (cells.length && cells.every((cell) => cell?.id)) return;
+  // A reload in place shows the old cells until it ends, so a filled grid can
+  // still get pictures: only a range between two pictures is complete here.
   const whole = end === Infinity;
+  if (!whole && cells.length && cells.every((cell) => cell?.id)) return;
   unfinishedRange = {
     selection: selectedImageIds.value,
     view: buildGridFetchKey(),
