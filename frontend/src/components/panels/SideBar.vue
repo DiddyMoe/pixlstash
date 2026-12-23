@@ -1896,8 +1896,8 @@ function currentScopeContext() {
     : { mode: "global", projectId: null };
 }
 
-// The Folders branch each person of a mix was picked in: a mix is shown in the
-// whole library, so the scope no longer says it.
+// The Folders branch each person of the last mix was picked in: a mix is shown
+// in the whole library, so the scope no longer says it.
 let pickedIn = new Map();
 
 /**
@@ -1907,18 +1907,25 @@ let pickedIn = new Map();
  * from several open the whole library, the only scope that holds them all.
  */
 function severalPeopleContext(ids, added) {
+  const mix = pickedIn;
+  pickedIn = new Map();
   if (!scopeOverride) return currentScopeContext();
   const inView =
     projectViewMode.value === "project"
       ? (selectedProjectId.value ?? null)
       : undefined;
-  pickedIn = new Map(
+  // Back, a link or a plain click can have put other people in view since.
+  const picked = selectedCharacterIdSet.value;
+  const isMix =
+    picked.size === mix.size && [...picked].every((id) => mix.has(id));
+  const branches = new Map(
     ids.map((id) => {
       if (id === added) return [id, scopeOverride.projectId];
-      return [id, inView !== undefined ? inView : pickedIn.get(id)];
+      return [id, inView === undefined && isMix ? mix.get(id) : inView];
     }),
   );
-  const [branch, ...others] = new Set(pickedIn.values());
+  const [branch, ...others] = new Set(branches.values());
+  if (others.length) pickedIn = branches;
   return branch === undefined || others.length
     ? { mode: "global", projectId: null }
     : { mode: "project", projectId: branch };
@@ -1933,7 +1940,6 @@ function selectCharacter(id, label = null, event = null) {
   const isMultiToggle = !isSpecial && Boolean(event?.ctrlKey || event?.metaKey);
 
   if (!isMultiToggle) {
-    pickedIn.clear();
     const numId = Number(id);
     // Compute the full project context so App.vue can apply everything
     // atomically without relying on any pre-existing store state.

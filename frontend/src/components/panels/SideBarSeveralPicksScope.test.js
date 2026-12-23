@@ -179,6 +179,16 @@ async function clickFolder(path, init = {}) {
   await navigate(row.kind === "set" ? "select-set" : "select-character");
 }
 
+/** Show the view the `n`th click opened again, as Back and Forward do. */
+async function goToEntry(n) {
+  useViewStore().applyRoute({
+    query: {},
+    params: {},
+    ...push.mock.calls[n][0],
+  });
+  await flushPromises();
+}
+
 async function showFolders() {
   wrapper.vm.setTreeMode("folders");
   await flushPromises();
@@ -283,6 +293,61 @@ describe("several picks in Folders", () => {
     await showFolders();
     await clickFolder("Two/Cleo", CTRL);
     expect(gridQuery()).toEqual({ picked: [5, 7], project: null });
+  });
+
+  it.each([
+    ["a mix", ["One/Dora"]],
+    ["the one person left of a mix", ["One/Dora", "One/Dora"]],
+  ])("stay in the whole library after Back from %s", async (_what, toggled) => {
+    // Ada is in view library-wide again; Two is where a later view had them.
+    await click("Ada");
+    await showFolders();
+    await clickFolder("Two/Ada");
+    for (const path of toggled) await clickFolder(path, CTRL);
+    await goToEntry(0);
+    expect(gridQuery()).toEqual({ picked: [5], project: null });
+    await clickFolder("Two/Cleo", CTRL);
+    expect(gridQuery()).toEqual({ picked: [5, 7], project: null });
+  });
+
+  it("stay in the project in view after Back from a mix of the same people", async () => {
+    await showFolders();
+    await clickFolder("One/Ada");
+    await clickFolder("One/Dora", CTRL);
+    await clickFolder("Two/Ada");
+    await clickFolder("One/Dora", CTRL);
+    await goToEntry(1);
+    expect(gridQuery()).toEqual({ picked: [5, 8], project: "1" });
+    await clickFolder("One/Dora", CTRL);
+    expect(gridQuery()).toEqual({ picked: [5], project: "1" });
+  });
+
+  it("stay in the whole library when a mix was picked again in Library", async () => {
+    await showFolders();
+    await clickFolder("Two/Ada");
+    await clickFolder("One/Dora", CTRL);
+    wrapper.vm.setTreeMode("library");
+    await flushPromises();
+    await click("Dora", CTRL);
+    await click("Dora", CTRL);
+    expect(gridQuery()).toEqual({ picked: [5, 8], project: null });
+    await showFolders();
+    await clickFolder("One/Dora", CTRL);
+    expect(gridQuery()).toEqual({ picked: [5], project: null });
+  });
+
+  it.each([
+    ["Back", ["Global/Eve"], [1]],
+    ["Back and Forward", [], [0, 1]],
+  ])("know the projects of a mix again after %s", async (_what, opened, entries) => {
+    await showFolders();
+    await clickFolder("Two/Ada");
+    await clickFolder("One/Dora", CTRL);
+    for (const path of opened) await clickFolder(path);
+    for (const n of entries) await goToEntry(n);
+    expect(gridQuery()).toEqual({ picked: [5, 8], project: null });
+    await clickFolder("One/Dora", CTRL);
+    expect(gridQuery()).toEqual({ picked: [5], project: "2" });
   });
 
   it("open sets whole, also beside one picked inside a project", async () => {
