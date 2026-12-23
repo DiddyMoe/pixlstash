@@ -250,7 +250,8 @@ def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[C
     stored workflow is never folded into the one-offs.
     """
     rows = hub.fetchall(
-        "SELECT d.workflow_id, d.origin, d.from_name, d.document, d.created_at, "
+        "SELECT d.workflow_id, d.origin, d.from_name, d.document, d.api_document, "
+        "d.created_at, "
         "MAX(1, (SELECT COUNT(*) FROM workflow_version v "
         "WHERE v.workflow_id = d.workflow_id)) AS versions, "
         "COALESCE((SELECT v.created_at FROM workflow_version v "
@@ -295,7 +296,14 @@ def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[C
             _manual_facts_of(
                 row["workflow_id"],
                 row["document"],
-                (row["current_version"], row["version_at"]),
+                # And whether a conversion is stored: it lands on a version
+                # that may have been read already.
+                (
+                    row["current_version"],
+                    row["version_at"],
+                    row["api_document"] is not None,
+                ),
+                row["api_document"],
             ),
         )
     ]
@@ -310,21 +318,25 @@ _MANUAL_FACTS: dict[str, tuple[object, tuple, int, bool]] = {}
 
 
 def _manual_facts_of(
-    workflow_id: str, document: str, version: object = None
+    workflow_id: str,
+    document: str,
+    version: object = None,
+    api_document: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[tuple[str, ...]]]:
     """``(workflow_type, traits)`` of a manual workflow, parsed once per version.
 
-    *version* names the current version: ``(number, stored at)`` from the
-    grid, the time because a workflow made from a file reuses its id
+    *version* names the current version: ``(number, stored at, converted)``
+    from the grid, the time because a workflow made from a file reuses its id
     (`hub/workflow_group_convert.py`), so a deleted one's version 1 and its
-    successor's differ only in when they were stored. Both ``None`` for a
+    successor's differ only in when they were stored. *api_document* is the
+    stored conversion of an editor file, if there is one. Both ``None`` for a
     graph that will not reduce, as for an automatic card the backfill has not
     reached.
     """
     cached = _MANUAL_FACTS.get(workflow_id)
     if cached is not None and cached[0] == version:
         return cached[1]
-    nodes, declared = _manual_reduction(workflow_id, document)
+    nodes, declared = _manual_reduction(workflow_id, document, api_document)
     facts = (None, None) if nodes is None else _manual_facts(workflow_id, nodes)
     if declared is not None and facts[0] == "inpaint":
         # A file's own word for what it is (a face detailer, which its nodes
@@ -386,15 +398,19 @@ def _manual_facts(
 
 
 def _manual_reduction(
-    workflow_id: str, document: str
+    workflow_id: str, document: str, api_document: Optional[str] = None
 ) -> tuple[Optional[dict], Optional[str]]:
     """A manual workflow's own graph, reduced, and the type its file declares
     (``declared_workflow_type``); ``(None, None)`` (logged) if it won't reduce.
 
-    Either serialisation: an editor file reduces as the UI graph it is.
+    Off the stored API conversion where there is one: it is the graph a run
+    submits, and it links what an editor file's Set and Get nodes only pass on
+    by name. An editor file without one reduces as the UI graph it is.
     """
     try:
-        parsed = json.loads(document)
+        parsed = with_converted_graph(
+            json.loads(document), json.loads(api_document) if api_document else None
+        )
         graph = api_graph(parsed)
         nodes = (
             reduce_api_graph(graph) if graph is not None else reduce_ui_graph(parsed)

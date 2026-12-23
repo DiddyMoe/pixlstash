@@ -3925,8 +3925,9 @@ leaves it `ui_format`. `workflow_defaults` samples the document's own API graph
 once and addresses it by **its own slot labels, never `core:`**, with model names read
 off the graph (each loader a row of `default_recipe.models`, by slot label), its
 stages the ones the graph has, and the `workflow_group_default` edits over it; a
-document with no API graph samples nothing. The grid reads its models off the stored API conversion where
-there is one, else off the document (`routes/workflows._manual_model_widgets`,
+document with no API graph samples nothing. The grid reads its models, its type and its traits off the stored API
+conversion where there is one, else off the document
+(`routes/workflows._manual_model_widgets`, `workflow_card_reads._manual_facts_of`,
 cached per id: a row's document is never rewritten, and the cache key says
 whether a conversion is stored, since one lands on a version after it is first
 read). The conversion names every widget; an editor file's bare
