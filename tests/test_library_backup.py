@@ -282,17 +282,30 @@ class TestConsistencyAndSafety:
 
         assert not destination.exists()
 
+    @pytest.mark.parametrize(
+        "purged",
+        [
+            pytest.param(["1.png"], id="picture"),
+            pytest.param(["projects/3/attachments/brief.pdf"], id="project-upload"),
+            pytest.param(["training/run.safetensors", "vault.db"], id="unplugged"),
+        ],
+    )
     def test_picture_purged_between_collection_and_stream_refuses_to_publish(
-        self, registry, library, tmp_path, monkeypatch
+        self, registry, library, tmp_path, monkeypatch, purged
     ):
         import pixlstash.services.library_backup_service as backup_module
 
+        for name in ("projects/3/attachments/brief.pdf", "training/run.safetensors"):
+            path = Path(library.path, name)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"the owner's")
         destination = tmp_path / "purged-during-backup.tar.zst"
         real_write = backup_module._write_archive
 
-        def purge_then_write(payload, output, compress, payload_bytes):
-            os.remove(os.path.join(library.path, "1.png"))
-            return real_write(payload, output, compress, payload_bytes)
+        def purge_then_write(*args):
+            for name in purged:
+                os.remove(os.path.join(library.path, name))
+            return real_write(*args)
 
         monkeypatch.setattr(backup_module, "_write_archive", purge_then_write)
         with pytest.raises(BackupError, match="Could not read backup payload"):
@@ -300,6 +313,62 @@ class TestConsistencyAndSafety:
 
         assert not destination.exists()
         assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    @pytest.mark.parametrize(
+        ("remove_at", "after_check"),
+        [
+            pytest.param("library payload", False, id="while-listing"),
+            pytest.param("backup payload", False, id="before-its-turn"),
+            pytest.param("backup payload", True, id="on-its-turn"),
+        ],
+    )
+    def test_a_file_pixlstash_removes_meanwhile_is_left_out(
+        self, registry, library, tmp_path, monkeypatch, caplog, remove_at, after_check
+    ):
+        """An open library still drops old snapshots, caches and temp files."""
+        removed = [
+            os.path.join(library.path, *name.split("/"))
+            for name in (
+                ".thumb-x1.webp",
+                "snapshots/old.sqlite.zst",
+                ".pixlstash-thumbnails/7.webp",
+                "tmp/face_thumbnails/1.png",
+            )
+        ]
+        for path in removed:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            Path(path).write_bytes(b"PixlStash's own")
+        real_check = backup_module._validate_regular_file
+
+        def check_while_pixlstash_works(path, *, label):
+            due = path in removed and label == remove_at
+            if due and not after_check:
+                os.remove(path)
+            info = real_check(path, label=label)
+            if due:
+                os.remove(path)
+            return info
+
+        monkeypatch.setattr(
+            backup_module, "_validate_regular_file", check_while_pixlstash_works
+        )
+
+        result = create_backup(
+            library, str(tmp_path / "out.tar.zst"), registry.hub_path
+        )
+
+        entries = read_archive(result.path)
+        assert sorted(entries) == [
+            "hub.db",
+            "images/0.png",
+            "images/1.png",
+            "images/2.png",
+            "manifest.json",
+            "vault.db",
+        ]
+        assert result.file_count == len(entries)
+        for path in removed:
+            assert f"Backup leaves out {path}" in caplog.text
 
     def test_stream_failure_leaves_no_final_and_retry_succeeds(
         self, registry, library, tmp_path, monkeypatch

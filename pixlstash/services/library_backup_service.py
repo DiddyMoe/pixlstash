@@ -37,7 +37,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, Collection, Optional
 
 import zstandard
 from tqdm import tqdm
@@ -265,7 +265,9 @@ def _reference_folders(connection: sqlite3.Connection) -> list[str]:
         return []
 
 
-def _library_files(library_root: str) -> list[tuple[str, str]]:
+def _library_files(
+    library_root: str, required: Collection[str] = ()
+) -> list[tuple[str, str]]:
     """Return every regular non-database file, refusing ambiguous payloads."""
     collected: list[tuple[str, str]] = []
     for directory, subdirs, filenames in os.walk(library_root, followlinks=False):
@@ -285,25 +287,74 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
             subdirs[:] = []
             continue
         for dirname in subdirs:
-            _validate_regular_directory(
-                os.path.join(directory, dirname), label="library payload directory"
-            )
+            absolute = os.path.join(directory, dirname)
+            try:
+                _validate_regular_directory(absolute, label="library payload directory")
+            except FileNotFoundError as exc:
+                arcname = os.path.join(
+                    "images", os.path.relpath(absolute, library_root)
+                )
+                _skip_removed_entry(absolute, arcname, exc, library_root, required)
         for filename in filenames:
             if os.path.relpath(directory, library_root) == "." and (
                 filename in _DATABASE_FILES
             ):
                 continue
             absolute = os.path.join(directory, filename)
-            _validate_regular_file(absolute, label="library payload")
-            relative = os.path.relpath(absolute, library_root)
-            collected.append((absolute, os.path.join("images", relative)))
+            arcname = os.path.join("images", os.path.relpath(absolute, library_root))
+            try:
+                _validate_regular_file(absolute, label="library payload")
+            except FileNotFoundError as exc:
+                _skip_removed_entry(absolute, arcname, exc, library_root, required)
+                continue
+            collected.append((absolute, arcname))
     return collected
 
 
+def _skip_removed_entry(
+    path: str,
+    arcname: str,
+    exc: FileNotFoundError,
+    library_root: str,
+    required: Collection[str],
+) -> None:
+    """Go on without a file that is gone since the backup began, or refuse.
+
+    PixlStash keeps working while it is backed up: it removes old snapshots and
+    cached renders and renames its temporary files. The archive is complete
+    without them, so that is logged. What the copied catalogue names is in
+    *required* and is still refused. So are a project's uploads, which only
+    their owner removes, and any file once the library's own database is gone
+    too: that library was disconnected, not tidied.
+
+    Raises:
+        BackupError: The archive would be incomplete without *path*.
+    """
+    parts = arcname.split(os.sep)
+    if (
+        parts[0] != "images"
+        or (parts[1] == "projects" and parts[3:4] == ["attachments"])
+        or os.path.normcase(os.path.abspath(path)) in required
+        or not os.path.isfile(os.path.join(library_root, VAULT_FILENAME))
+    ):
+        raise BackupError(f"Could not read backup payload {path}: {exc}") from exc
+    logger.warning(
+        "Backup leaves out %s, which was removed while the backup ran and is not "
+        "a picture in the catalogue: %s",
+        path,
+        exc,
+    )
+
+
 def _validate_regular_directory(path: str, *, label: str) -> None:
-    """Refuse symlinked or non-directory path components in an archive walk."""
+    """Refuse symlinked or non-directory path components in an archive walk.
+
+    A path that is gone raises ``FileNotFoundError``, for the caller to judge.
+    """
     try:
         info = os.lstat(path)
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise BackupError(f"Could not inspect {label} {path}: {exc}") from exc
     if stat.S_ISLNK(info.st_mode):
@@ -313,9 +364,14 @@ def _validate_regular_directory(path: str, *, label: str) -> None:
 
 
 def _validate_regular_file(path: str, *, label: str) -> os.stat_result:
-    """Return an lstat for a regular file or fail without following symlinks."""
+    """Return an lstat for a regular file or fail without following symlinks.
+
+    A path that is gone raises ``FileNotFoundError``, for the caller to judge.
+    """
     try:
         info = os.lstat(path)
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise BackupError(f"Could not read {label} {path}: {exc}") from exc
     if stat.S_ISLNK(info.st_mode):
@@ -574,7 +630,7 @@ def create_backup(
         # was decided about orphans.
         library_payload: list[tuple[str, str]] = []
         if not metadata_only:
-            library_payload = _library_files(library.path)
+            library_payload = _library_files(library.path, required_files)
             _verify_required_files(required_files, library_payload)
             orphans, renders = _orphaned_media(
                 library.path, library_payload, required_files
@@ -628,13 +684,14 @@ def create_backup(
         payload = [(manifest_copy, "manifest.json"), (vault_copy, VAULT_FILENAME)]
         payload.append((hub_copy, "hub.db"))
         payload.extend(library_payload)
-        file_count = len(payload)
 
         payload_bytes = _payload_bytes(payload)
         _confirm_free_space(destination, payload_bytes, confirm)
-        _announce_start(destination, file_count, payload_bytes, compress)
+        _announce_start(destination, len(payload), payload_bytes, compress)
 
-        byte_size = _write_archive(payload, destination, compress, payload_bytes)
+        byte_size, file_count = _write_archive(
+            payload, destination, compress, payload_bytes, library.path, required_files
+        )
     finally:
         hub_source.close()
         hub_guard.close()
@@ -803,8 +860,8 @@ def _payload_bytes(payload: list[tuple[str, str]]) -> int:
     """Total size of everything to be archived, for the space check and the bar.
 
     A missing file is counted as zero rather than raised on: this is a
-    denominator, and ``_validate_regular_file`` is what turns a vanished payload
-    into an error with a path in it, a moment later.
+    denominator, and ``_add_payload`` is what logs or refuses a vanished payload,
+    with its path, a moment later.
     """
     total = 0
     for absolute, _ in payload:
@@ -871,9 +928,16 @@ def _announce_start(
 
 
 def _add_payload(
-    tar: tarfile.TarFile, payload: list[tuple[str, str]], total: int
-) -> None:
-    """Add every payload file to *tar*, reporting progress while it happens.
+    tar: tarfile.TarFile,
+    payload: list[tuple[str, str]],
+    total: int,
+    library_root: str,
+    required: set[str],
+) -> int:
+    """Add every payload file to *tar* and return how many went in.
+
+    Fewer than *payload* holds when PixlStash removed one of its own files in
+    the meantime (see :func:`_skip_removed_entry`).
 
     Measured in bytes rather than files. A library is a 6 GB checkpoint sitting
     next to ten thousand thumbnails, so "file 300 of 10000" can read 97% done
@@ -884,6 +948,7 @@ def _add_payload(
     keeps a cron backup's mail from being a wall of redrawn bars. It draws on
     stderr, so the report on stdout stays clean and pipeable.
     """
+    added = 0
     with tqdm(
         total=total,
         unit="B",
@@ -894,9 +959,17 @@ def _add_payload(
         leave=False,
     ) as bar:
         for absolute, arcname in payload:
-            info = _validate_regular_file(absolute, label="backup payload")
-            tar.add(absolute, arcname=arcname)
+            try:
+                info = _validate_regular_file(absolute, label="backup payload")
+                # Opens the file before it writes the header, so a file that is
+                # gone leaves nothing half-written in the archive.
+                tar.add(absolute, arcname=arcname)
+            except FileNotFoundError as exc:
+                _skip_removed_entry(absolute, arcname, exc, library_root, required)
+                continue
+            added += 1
             bar.update(info.st_size)
+    return added
 
 
 def _write_archive(
@@ -904,8 +977,13 @@ def _write_archive(
     destination: str,
     compress: bool,
     payload_bytes: int,
-) -> int:
-    """Stream to a private adjacent temp, then publish atomically."""
+    library_root: str,
+    required: set[str],
+) -> tuple[int, int]:
+    """Stream to a private adjacent temp, then publish atomically.
+
+    Returns the archive's size and the number of files in it.
+    """
     destination_dir = os.path.dirname(destination) or "."
     if os.path.lexists(destination):
         raise _destination_exists_error(destination)
@@ -923,7 +1001,9 @@ def _write_archive(
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with tarfile.open(fileobj=raw, mode="w") as tar:
-                    _add_payload(tar, payload, payload_bytes)
+                    file_count = _add_payload(
+                        tar, payload, payload_bytes, library_root, required
+                    )
                 raw.flush()
                 os.fsync(raw.fileno())
                 expected = os.fstat(raw.fileno())
@@ -933,7 +1013,9 @@ def _write_archive(
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:
                     with tarfile.open(mode="w|", fileobj=stream) as tar:
-                        _add_payload(tar, payload, payload_bytes)
+                        file_count = _add_payload(
+                            tar, payload, payload_bytes, library_root, required
+                        )
                 raw.flush()
                 os.fsync(raw.fileno())
                 expected = os.fstat(raw.fileno())
@@ -944,7 +1026,7 @@ def _write_archive(
             raise BackupError("The private backup temp changed while it was written.")
         _publish_private_temp(temp_path, destination, completed)
         temp_path = None
-        return completed.st_size
+        return completed.st_size, file_count
     except BackupError:
         raise
     except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:

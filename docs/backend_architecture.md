@@ -3268,6 +3268,13 @@ would let SQLite consume a pre-positioned `-wal` sidecar that `_open_guarded_sou
 exists to refuse. A scrub that fails aborts the backup rather than writing a
 tarball holding credentials.
 
+**A file that disappears while `create_backup` runs is judged by the copied
+catalogue.** An open library keeps pruning snapshots, dropping cached renders and
+renaming its temporary files. `_skip_removed_entry` logs such a file and goes on.
+It still refuses a picture the copied `vault.db` names, a project's upload, and
+any file once the library's own `vault.db` is gone too, since that is a
+disconnected drive.
+
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
 database after schema upgrade, so an old or externally supplied archive cannot
