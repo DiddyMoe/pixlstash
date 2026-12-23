@@ -1097,6 +1097,21 @@ def test_reference_root_refuses_the_filesystem_root_and_account_containers():
     assert validate_reference_folder_path("/home") is None
 
 
+@pytest.mark.parametrize("place", ["/run/user/1000/gvfs", "/run/user/1000/doc"])
+def test_reference_root_takes_a_share_but_not_the_folder_that_holds_them_all(place):
+    """Wrong if the folder of every share can be scanned as one: a disconnected
+    share is only a missing folder in it, and its pictures' rows were removed."""
+    refusal = validate_reference_root(place)
+    assert refusal is not None and "Choose one share" in refusal
+    assert validate_reference_root(place + "/") == refusal
+
+    share = place + "/smb-share:server=nas,share=photos"
+    assert validate_reference_root(share) is None
+    assert validate_reference_root(share + "/2024") is None
+    # Browsing walks through it to reach a share.
+    assert validate_reference_folder_path(place) is None
+
+
 def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_path):
     assert validate_reference_root(str(tmp_path)) is None
     assert validate_reference_root(os.path.join(os.sep, "home", "x", "Photos")) is None
