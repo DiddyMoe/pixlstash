@@ -4594,11 +4594,10 @@ def test_full_restore_rebuilds_the_live_engine_with_the_startup_configuration(
     The reference is a fresh ``create_configured_engine``, the exact
     expression ``VaultDatabase.__init__`` uses, rather than the live engine
     read before the restore. The live engine's pool hands back *recycled*
-    connections, and this module's ``clean_db`` fixture runs
-    ``PRAGMA foreign_keys = OFF`` on one of them, which sticks for that
-    connection's lifetime. That reference is not circular with respect to what
-    is under test here: ``_swap_database`` reverting to a bare
-    ``create_engine`` breaks the comparison. The other link in the chain,
+    connections, and any earlier test may have changed a pragma on one of them,
+    which sticks for that connection's lifetime. That reference is not circular
+    with respect to what is under test here: ``_swap_database`` reverting to a
+    bare ``create_engine`` breaks the comparison. The other link in the chain,
     helper == real startup engine, is asserted in
     ``tests/test_database_engine_config.py``.
 
