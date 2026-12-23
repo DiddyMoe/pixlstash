@@ -350,7 +350,8 @@ class Florence2Service:
             _retry_on_cpu: When True, retry on CPU if a GPU error occurs.
 
         Returns:
-            Caption string, or None on failure.
+            Caption string. Empty when the file cannot be read or the model
+            has nothing to say about it, None when the model failed.
         """
         logger.debug(
             "_generate_florence_caption called: image_path=%s, _retry_on_cpu=%s",
@@ -363,26 +364,30 @@ class Florence2Service:
 
         try:
             ext = os.path.splitext(image_path)[1].lower()
-            caption = None
             if ext in _VIDEO_EXTS or VideoUtils.is_animated_gif(image_path):
-                frames = VideoUtils.extract_representative_video_frames(
+                max_dim = 512
+                images = VideoUtils.extract_representative_video_frames(
                     image_path, count=3
                 )
-                for idx, pil_img in enumerate(frames):
-                    pil_img = _resize_to_max_dim(pil_img, max_dim=512)
-                    caption = self._infer_single(pil_img)
-                    if caption:
-                        logger.debug("Florence-2 caption (frame %d): %s", idx, caption)
-                        break
             else:
-                image = Image.open(image_path).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=640)
+                max_dim = 640
+                images = [Image.open(image_path).convert("RGB")]
+        except Exception as e:
+            logger.error("Florence-2 could not read %s: %s", image_path, e)
+            logger.debug(traceback.format_exc())
+            return ""
+
+        try:
+            caption = None
+            for idx, image in enumerate(images):
+                image = _resize_to_max_dim(image, max_dim=max_dim)
                 caption = self._infer_single(image)
                 if caption:
-                    logger.debug("Florence-2 caption: %s", caption)
+                    logger.debug("Florence-2 caption (frame %d): %s", idx, caption)
+                    break
 
             logger.debug("Final Florence-2 caption returned: %s", caption)
-            return caption
+            return caption or ""
 
         except Exception as e:
             if _retry_on_cpu and self._is_device_error(e):
@@ -411,7 +416,8 @@ class Florence2Service:
                 inference mid-batch.
 
         Returns:
-            Dict mapping file path → caption string (or None on failure).
+            Dict mapping file path → caption string, as
+            :meth:`generate_caption` returns it.
         """
         import torch
 
@@ -422,6 +428,7 @@ class Florence2Service:
             logger.error("Florence-2 model is not initialised")
             return {}
 
+        captions: dict[str, str | None] = {}
         try:
             valid_items = []
             for image_path in image_paths:
@@ -440,9 +447,10 @@ class Florence2Service:
                         image_path,
                         image_error,
                     )
+                    captions[image_path] = ""
 
             if not valid_items:
-                return {}
+                return captions
 
             images = [img for _, img in valid_items]
             inputs = self._processor(
@@ -474,9 +482,8 @@ class Florence2Service:
                 generated_ids, skip_special_tokens=False
             )
 
-            captions = {}
             for (image_path, _), generated_text in zip(valid_items, generated_texts):
-                captions[image_path] = self._parse_caption(generated_text)
+                captions[image_path] = self._parse_caption(generated_text) or ""
             return captions
 
         except Exception as e:
@@ -492,7 +499,6 @@ class Florence2Service:
 
             logger.error("Florence-2 batch captioning failed: %s", e)
             logger.debug(traceback.format_exc())
-            captions = {}
             for image_path in image_paths:
                 if stop_event and stop_event.is_set():
                     logger.debug(
@@ -1198,7 +1204,8 @@ class Florence2Plugin(TaggerPlugin):
                 the captions produced so far rather than running the batch out.
 
         Returns:
-            ``{path: caption_str}`` - value is ``None`` on per-image failure.
+            ``{path: caption_str}`` - value is ``None`` when the model failed,
+            ``""`` when the file cannot be captioned.
             A cancelled batch simply omits the paths it never reached.
         """
         _VIDEO_EXTS = frozenset(
@@ -1220,9 +1227,7 @@ class Florence2Plugin(TaggerPlugin):
             path_str = str(path)
             ext = os.path.splitext(path_str)[1].lower()
             if ext in _VIDEO_EXTS or VideoUtils.is_animated_gif(path_str):
-                results[path_str] = self.service.generate_caption(
-                    path_str, _retry_on_cpu=False
-                )
+                results[path_str] = self.service.generate_caption(path_str)
             else:
                 batch_items.append(path_str)
 

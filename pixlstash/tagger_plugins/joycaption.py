@@ -122,7 +122,8 @@ class JoyCaptionService:
                 max_new_tokens, suppress_tokens).
 
         Returns:
-            Generated text string, or None on failure.
+            Generated text string (empty when the model said nothing), or None
+            on failure.
         """
         if self._model is None or self._processor is None:
             logger.error("JoyCaption model not loaded - call ensure_ready() first")
@@ -198,7 +199,7 @@ class JoyCaptionService:
             input_len = inputs["input_ids"].shape[1]
             new_ids = output_ids[0, input_len:]
             text = self._processor.decode(new_ids, skip_special_tokens=True)
-            return text.strip() or None
+            return text.strip()
         except Exception as exc:
             logger.error("JoyCaption inference error: %s", exc)
             logger.error(traceback.format_exc())
@@ -306,7 +307,7 @@ class JoyCaptionService:
             for i in range(len(images)):
                 new_ids = output_ids[i, input_len:]
                 decoded = self._processor.decode(new_ids, skip_special_tokens=True)
-                results.append(decoded.strip() or None)
+                results.append(decoded.strip())
             return results
         except Exception as exc:
             logger.error("JoyCaption batch inference error: %s", exc)
@@ -907,7 +908,11 @@ class JoyCaptionPlugin(TaggerPlugin):
             stop_event: If set, processing stops after the current batch.
 
         Returns:
-            ``{path: list[TagResult]}`` - empty list on per-image failure.
+            ``{path: list[TagResult]}`` - empty list for a file that cannot be
+            tagged.
+
+        Raises:
+            RuntimeError: When the model failed on a batch.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
         tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
@@ -935,6 +940,9 @@ class JoyCaptionPlugin(TaggerPlugin):
             captions = self.service.generate_captions_batch(
                 batch_images, tag_prompt, tag_params
             )
+            if None in captions:
+                # An empty list would record the pictures as tagged.
+                raise RuntimeError("JoyCaption inference failed; see the log above")
             for path_str, raw in zip(batch_paths, captions):
                 tags = _parse_tags(raw) if raw else []
                 logger.debug("[JoyCaption] Tagged %s → %d tag(s)", path_str, len(tags))
@@ -956,15 +964,16 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = Image.open(path_str).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=512)
-                batch_paths.append(path_str)
-                batch_images.append(image)
-                if len(batch_paths) >= tag_batch_size:
-                    _flush_batch()
             except Exception as exc:
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )
                 results[path_str] = []
+                continue
+            batch_paths.append(path_str)
+            batch_images.append(image)
+            if len(batch_paths) >= tag_batch_size:
+                _flush_batch()
 
         _flush_batch()  # process any remaining images
 
@@ -985,7 +994,8 @@ class JoyCaptionPlugin(TaggerPlugin):
             stop_event: If set, processing stops after the current image.
 
         Returns:
-            ``{path: caption_str}`` - value is ``None`` on failure.
+            ``{path: caption_str}`` - value is ``None`` when the model failed,
+            ``""`` when the file cannot be captioned.
         """
         desc_prompt = str(
             parameters.get("description_prompt", _DEFAULT_DESCRIPTION_PROMPT)
@@ -1004,7 +1014,7 @@ class JoyCaptionPlugin(TaggerPlugin):
             path_str = str(path)
             ext = os.path.splitext(path_str)[1].lower()
             if ext in _VIDEO_EXTS:
-                results[path_str] = None
+                results[path_str] = ""
                 continue
             try:
                 image = Image.open(path_str).convert("RGB")
@@ -1020,7 +1030,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )
-                results[path_str] = None
+                results[path_str] = ""
 
         logger.debug(
             "[JoyCaption] generate_descriptions() complete - %d results", len(results)

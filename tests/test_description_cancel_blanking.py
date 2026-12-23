@@ -4,10 +4,11 @@ Cancelling mid-batch makes the workflow return early with a partial result. If
 ``DescriptionTask`` then writes ``""`` to every picture the workflow did not
 caption, those pictures are permanently uncaptionable: ``MissingDescriptionFinder``
 selects only ``NULL`` or a ``__description::`` sentinel, and an empty string is
-neither. So a cancel must persist nothing for the pictures it skipped, while a
-genuine failure must still blank - that is what stops an uncaptionable picture
-being retried for ever. Either write goes only over the description the batch
-read, so a caption a person writes while the batch runs is kept.
+neither. So a cancel must persist nothing for the pictures it skipped, and nor
+must a captioner that failed on a picture. A picture that cannot be captioned
+must still blank - that is what stops it being retried for ever. Either write
+goes only over the description the batch read, so a caption a person writes
+while the batch runs is kept.
 
 Three tests cover the routing rather than the writes: the cancel event is the
 task's own (the workflow object running a batch is not always the one the task
@@ -28,6 +29,8 @@ import threading
 import types
 
 import pytest
+import torch
+from PIL import Image
 from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Picture, make_description_sentinel
@@ -35,11 +38,13 @@ from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.florence2 import Florence2Service
+from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks import missing_description_finder
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
@@ -178,33 +183,252 @@ def test_cancelled_batch_does_not_destroy_a_pending_recaption_request():
     assert pending in _selectable(db)
 
 
-@pytest.mark.parametrize("per_picture", [False, True], ids=["empty", "per-picture"])
-def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
-    """Guard against over-correcting. Blanking on a real failure is deliberate -
-    it is what stops a picture the model cannot caption being retried for ever -
-    so the fix must key on cancellation, not on 'no caption came back'."""
+def _seed_files(db, root, count):
+    """*count* pictures with a file each, which the captioner can open."""
+    ids = _seed(db, count)
+
+    def point_at_files(session):
+        for pid in ids:
+            path = root / f"{pid}.png"
+            Image.new("RGB", (32, 32)).save(path)
+            session.get(Picture, pid).file_path = str(path)
+        session.commit()
+
+    db.run_task(point_at_files)
+    return ids
+
+
+def _florence(infer, device="cpu"):
+    """A loaded Florence-2 service with *infer* in place of the model."""
+    service = Florence2Service(device=device)
+    service._model = object()
+    service._processor = lambda **_: _fail()  # a batch falls back to one by one
+    service._model_device = torch.device(device)
+    service._infer_single = infer
+    return service
+
+
+def _fail(*args, **kwargs):
+    raise RuntimeError("fake: unspecified launch failure")
+
+
+def _fails_first(answers):
+    """A model call that raises once, then gives *answers*."""
+    answers = iter([None, *answers])
+
+    def call(*args, **kwargs):
+        answer = next(answers)
+        return _fail() if answer is None else answer
+
+    return call
+
+
+def _joycaption(generate):
+    """JoyCaption with *generate* in place of the model's answer text."""
+
+    class _Processor:
+        tokenizer = types.SimpleNamespace(padding_side="right")
+
+        def apply_chat_template(self, messages, **kwargs):
+            return "prompt"
+
+        def __call__(self, text, **kwargs):
+            count = 1 if isinstance(text, str) else len(text)
+            return {"input_ids": torch.zeros((count, 1), dtype=torch.long)}
+
+        def decode(self, ids, skip_special_tokens=True):
+            return generate()
+
+    plugin = JoyCaptionPlugin()
+    plugin.setup(device="cpu")
+    plugin.service._model_device = torch.device("cpu")
+    plugin.service._processor = _Processor()
+    plugin.service._model = types.SimpleNamespace(
+        generate=lambda input_ids, **kwargs: torch.zeros((len(input_ids), 2))
+    )
+    plugin.init = lambda parameters: None
+    return plugin
+
+
+class _Captioner:
+    """A third-party captioner that answers a picture at a time with *answer*."""
+
+    supports_descriptions = True
+
+    def __init__(self, answer):
+        self._answer = answer
+
+    def default_params(self):
+        return {}
+
+    def init(self, parameters):
+        return None
+
+    def generate_descriptions(self, paths, parameters, stop_event=None):
+        return {path: self._answer(path) for path in paths}
+
+
+def _captioning_engine(monkeypatch, plugin=None, florence=None):
+    """The engine a finder reads, with *plugin* or *florence* as the captioner."""
+    monkeypatch.setattr(
+        registry,
+        "get_tagger_plugin_manager",
+        lambda: types.SimpleNamespace(get_plugin=lambda name: plugin),
+    )
+    engine = types.SimpleNamespace(
+        tagger_settings={
+            "active_description_plugin": "florence2" if florence else "captioner"
+        },
+        device="cpu",
+        ensure_captioning_ready=lambda: None,
+        florence_service=florence,
+        description_batch_size=lambda: 8,
+    )
+    engine.description_workflow = DescriptionWorkflow(engine, image_root=None)
+    return engine
+
+
+def _raises_on(name):
+    """An answer that raises on the file *name* and captions every other one."""
+    return lambda path: _fail() if path.endswith(name) else "fake-caption"
+
+
+@pytest.mark.parametrize(
+    "captioner",
+    [
+        pytest.param(
+            lambda: {"plugin": _Captioner(_raises_on("1.png"))}, id="plugin-raises"
+        ),
+        pytest.param(
+            lambda: {
+                "plugin": _Captioner(
+                    lambda path: None if path.endswith("1.png") else "fake-caption"
+                )
+            },
+            id="plugin-answers-none",
+        ),
+        pytest.param(
+            lambda: {"plugin": _joycaption(_fails_first(["fake-caption"] * 2))},
+            id="joycaption",
+        ),
+        pytest.param(
+            lambda: {"florence": _florence(_fails_first(["fake-caption"] * 2))},
+            id="florence2",
+        ),
+    ],
+)
+def test_a_picture_the_captioner_failed_on_waits_for_another_try(
+    tmp_path, monkeypatch, captioner
+):
+    """A captioner that fails on a picture (a driver error, a crash in a plugin)
+    has said nothing about it, so its description is left as it was. That
+    captioner is not handed the picture again until PixlStash restarts, or it
+    would be tried on every sweep. Another captioner is handed it at once."""
     db = _StubDB()
-    (failed,) = _seed(db, 1)
+    ids = _seed_files(db, tmp_path, 3)
+    engine = _captioning_engine(monkeypatch, **captioner())
+    finder = MissingDescriptionFinder(db, lambda: engine)
 
-    class _FailingWorkflow:
-        tagger_settings = {"active_description_plugin": "florence2"}
+    task = finder.find_task()
+    task.run()
+    finder.on_task_complete(task, None)
 
-        def generate_batch(self, pictures, engine_override=None, stop_event=None):
-            # Florence answers None for each file it cannot open.
-            return {pic.id: None for pic in pictures} if per_picture else {}
+    assert _descriptions(db, ids) == [None, "fake-caption", "fake-caption"]
+    assert finder.find_task() is None, "the picture was handed out again at once"
+    engine.tagger_settings["active_description_plugin"] = "other_captioner"
+    assert finder.find_task().params["picture_ids"] == ids[:1]
 
-        def estimate_vram_mb(self, image_count, plugin_name=None):
-            return 0
 
+def test_a_captioner_that_raises_on_every_picture_fails_the_batch(
+    tmp_path, monkeypatch
+):
+    """Nothing came back, so the captioner is taken to be broken: the task
+    fails, which makes the finder wait before it tries the next pictures."""
+    db = _StubDB()
+    ids = _seed_files(db, tmp_path, 2)
+    engine = _captioning_engine(monkeypatch, plugin=_Captioner(_fail))
+    finder = MissingDescriptionFinder(db, lambda: engine)
+
+    task = finder.find_task()
+    error = None
+    try:
+        task.run()
+    except RuntimeError as exc:
+        error = exc
+    finder.on_task_complete(task, error)
+
+    assert _descriptions(db, ids) == [None, None]
+    assert task.status == TaskStatus.FAILED
+    _seed_files(db, tmp_path, 1)
+    assert finder.find_task() is None
+
+
+def test_a_tag_batch_joycaption_failed_on_is_not_answered_with_no_tags(tmp_path):
+    """No tags is what a picture with nothing to tag gets, and it is not tagged
+    again. A raise leaves the batch waiting and pauses the tagger."""
+    path = tmp_path / "1.png"
+    Image.new("RGB", (32, 32)).save(path)
+
+    with pytest.raises(RuntimeError):
+        _joycaption(_fail).tag_images([str(path)], {})
+
+
+def test_a_video_is_captioned_on_the_cpu_when_the_gpu_is_full(tmp_path, monkeypatch):
+    """As a still is: with no caption the video would never get one."""
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake-video-bytes")
+    monkeypatch.setattr(
+        VideoUtils,
+        "extract_representative_video_frames",
+        staticmethod(lambda path, count=3: [Image.new("RGB", (32, 32))]),
+    )
+
+    def infer(image):
+        if service._model_device.type == "cuda":
+            raise torch.OutOfMemoryError("fake: CUDA out of memory")
+        return "fake-caption"
+
+    def reload_on_cpu(cause=None):
+        service._model_device = torch.device("cpu")
+        return True
+
+    service = _florence(infer, device="cuda")
+    service._reload_on_cpu = reload_on_cpu
+    engine = _captioning_engine(monkeypatch, florence=service)
+
+    results = engine.description_workflow.generate_batch(
+        [types.SimpleNamespace(id=1, file_path=str(video))]
+    )
+
+    assert results == {1: "fake-caption"}
+
+
+@pytest.mark.parametrize(
+    "captioner",
+    [
+        pytest.param(lambda: {"plugin": _joycaption(_fail)}, id="joycaption"),
+        pytest.param(lambda: {"florence": _florence(_fail)}, id="florence2"),
+    ],
+)
+@pytest.mark.parametrize("name", ["still.png", "clip.mp4"])
+def test_a_file_that_cannot_be_captioned_still_clears_the_description(
+    tmp_path, monkeypatch, captioner, name
+):
+    """Guard against over-correcting. Blanking a file that cannot be read is
+    deliberate - it is what stops it being retried for ever - so the fix must
+    key on the model's failure, not on 'no caption came back'."""
+    db = _StubDB()
+    (pid,) = _seed(db, 1)
     # In a folder that is there: one that is missing is an unplugged drive.
-    path = tmp_path / "failed.png"
+    path = tmp_path / name
     path.write_bytes(b"not a picture")
-    pics = [types.SimpleNamespace(id=failed, description=None, file_path=str(path))]
-    DescriptionTask(db, _FailingWorkflow(), pics)._run_task()
+    pics = [types.SimpleNamespace(id=pid, description=None, file_path=str(path))]
+    engine = _captioning_engine(monkeypatch, **captioner())
 
-    (got,) = _descriptions(db, [failed])
-    assert got == ""
-    assert failed not in _selectable(db)
+    DescriptionTask(db, engine.description_workflow, pics)._run_task()
+
+    assert _descriptions(db, [pid]) == [""]
+    assert pid not in _selectable(db)
 
 
 def test_a_captioner_that_cannot_load_leaves_the_pictures_waiting(
@@ -648,7 +872,7 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
         tagger_settings = {"active_description_plugin": "florence2"}
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
-            return {pic.id: None for pic in pictures}
+            return {pic.id: "" for pic in pictures}
 
         def estimate_vram_mb(self, image_count, plugin_name=None):
             return 0
@@ -679,7 +903,7 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
     ("persons_value", "model_gives_it"),
     [
         ("fake-person-caption", "fake-caption"),
-        ("fake-person-caption", None),
+        ("fake-person-caption", ""),
         (make_description_sentinel("fake-engine"), "fake-caption"),
     ],
     ids=["caption-over-caption", "blank-over-caption", "caption-over-request"],

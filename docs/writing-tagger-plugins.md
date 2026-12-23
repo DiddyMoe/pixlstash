@@ -242,6 +242,13 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
   the rest of the batch is still stored. Raising instead loses the whole batch, and
   tagging with your plugin pauses for ten minutes before it tries again. A finished
   `download()` of your plugin, or a save of the tagger settings, ends the pause at once.
+- **For a description, `""` and `None` mean different things.** `""` is a final answer:
+  the image cannot be described (a file you cannot open, a video you do not handle), and
+  it is not sent again. `None` says your plugin failed on the image. It keeps the
+  description it had, and is not sent to your plugin again until PixlStash restarts. If
+  `generate_descriptions` raises, it is called again with one image at a time, and an
+  image it raises on alone counts as `None`. If it raises on every image of the batch,
+  describing with your plugin also pauses for ten minutes.
 - `stop_event` is a `threading.Event` set when the user cancels or the server shuts
   down. **Check it between images and return what you have** — a batch that runs to
   the end regardless holds up shutdown for as long as your slowest image takes.
