@@ -87,8 +87,8 @@ def _find_reused_ids(
     session: Session, snap_rows: dict, candidate_parents: dict[str, list[dict]]
 ) -> dict[str, list[int]]:
     """Project and picture ids the restore would write that a different live
-    object now holds: the root, every picture, and every project they are
-    filed under."""
+    object now holds: the root, every picture, and every project they, or the
+    people and sets brought back with them, are filed under."""
     project_rows: dict[int, dict] = {
         int(p["id"]): p for p in candidate_parents.get("projects", [])
     }
@@ -231,6 +231,15 @@ def _refuse_changes_to_locked_sets(
         enforce_set_not_locked(
             session, session.get(PictureSet, set_id), "add pictures to a locked set"
         )
+
+
+def _project_ids_of(parent: dict) -> set[int]:
+    """Return every project a candidate person or set is filed under."""
+    return {
+        pid
+        for pid in (parent["project_id"], *parent[_PROJECT_IDS_KEY])
+        if pid is not None
+    }
 
 
 def _column_values(obj) -> dict | None:
@@ -509,11 +518,26 @@ class ResourceRestoreMixin:
                     union_candidates = self._collect_batch_candidate_parents(
                         upgraded_snapshot, resources, vault_root
                     )
-                    batch_missing = self._vault.db.run_immediate_read_task(
-                        lambda session: self._find_missing_parent_ids(
-                            session, union_candidates
-                        )
-                    )
+
+                    def _preflight(session):
+                        # A person or set filed under a project id that a newer
+                        # project holds is not brought back here: the items that
+                        # need it are refused below.
+                        taken = _find_reused_ids(
+                            session,
+                            {},
+                            {"projects": union_candidates["projects_of_parents"]},
+                        ).get("projects", [])
+                        for key in ("characters", "picture_sets"):
+                            union_candidates[key] = [
+                                parent
+                                for parent in union_candidates[key]
+                                if _project_ids_of(parent).isdisjoint(taken)
+                            ]
+                        self._add_projects_of_missing_parents(session, union_candidates)
+                        return self._find_missing_parent_ids(session, union_candidates)
+
+                    batch_missing = self._vault.db.run_immediate_read_task(_preflight)
                     if batch_missing and not confirm_restore_dependencies:
                         raise MissingDependenciesError(batch_missing)
                     if batch_missing:
@@ -726,6 +750,7 @@ class ResourceRestoreMixin:
         # mid-flight failure rolls back both the parent inserts and the
         # subsequent upsert.
         def _check_deps_and_upsert(session):
+            self._add_projects_of_missing_parents(session, candidate_parents)
             # Before anything is written: a different object holding one of
             # the ids would be overwritten, and its share links would open
             # what is restored.
@@ -776,8 +801,8 @@ class ResourceRestoreMixin:
                 per-item restore, so their FK refs don't matter).
 
         Returns:
-            ``{"characters": [{...}, ...], "picture_sets": [...],
-              "projects": [...]}``, deduplicated by parent id.
+            The same lists as :meth:`_collect_candidate_parents`, deduplicated
+            by parent id.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -785,11 +810,13 @@ class ResourceRestoreMixin:
             "characters": set(),
             "picture_sets": set(),
             "projects": set(),
+            "projects_of_parents": set(),
         }
         union: dict[str, list[dict]] = {
             "characters": [],
             "picture_sets": [],
             "projects": [],
+            "projects_of_parents": [],
         }
 
         roots = (vault_root, *self._vault.reference_folder_roots())
@@ -845,8 +872,8 @@ class ResourceRestoreMixin:
                     candidates = self._collect_candidate_parents(
                         snap_session, snap_rows
                     )
-                    for key in ("characters", "picture_sets", "projects"):
-                        for parent in candidates.get(key, []):
+                    for key in union:
+                        for parent in candidates[key]:
                             pid = parent["id"]
                             if pid not in seen_ids[key]:
                                 seen_ids[key].add(pid)
@@ -872,9 +899,12 @@ class ResourceRestoreMixin:
 
         Returns:
             ``{"characters": [{...}, ...], "picture_sets": [...],
-              "projects": [...]}`` - one dict per parent referenced
-            anywhere in ``snap_rows``. Character and picture-set dicts carry an
-            extra :data:`_PROJECT_IDS_KEY` entry holding the entity's project
+              "projects": [...], "projects_of_parents": [...]}`` - one dict per
+            parent referenced anywhere in ``snap_rows``, and the projects those
+            characters and picture sets are filed under, which matter only if
+            they are missing: see :meth:`_add_projects_of_missing_parents`.
+            Character and picture-set dicts carry an extra
+            :data:`_PROJECT_IDS_KEY` entry holding the entity's project
             membership from the snapshot; :meth:`_restore_parent_rows` pops it
             and rebuilds the join rows. Without it a restored entity would come
             back with its scalar ``project_id`` set but no membership row, i.e.
@@ -933,16 +963,55 @@ class ResourceRestoreMixin:
             for sid in sorted(set_ids)
             if snap_session.get(PictureSet, sid) is not None
         ]
-        projects = [
-            _column_values(snap_session.get(Project, pid))
-            for pid in sorted(proj_ids)
-            if snap_session.get(Project, pid) is not None
-        ]
+
+        def _projects(project_ids):
+            rows = [
+                _column_values(snap_session.get(Project, pid))
+                for pid in sorted(project_ids)
+            ]
+            return [row for row in rows if row is not None]
+
         return {
             "characters": characters,
-            "picture_sets": [s for s in picture_sets if s is not None],
-            "projects": [p for p in projects if p is not None],
+            "picture_sets": picture_sets,
+            "projects": _projects(proj_ids),
+            "projects_of_parents": _projects(
+                {
+                    pid
+                    for p in (*characters, *picture_sets)
+                    for pid in _project_ids_of(p)
+                }
+            ),
         }
+
+    def _add_projects_of_missing_parents(
+        self, live_session: Session, candidate_parents: dict[str, list[dict]]
+    ) -> None:
+        """Make the projects of a missing person or set candidates themselves.
+
+        Bringing one back writes its project links as well, so these projects
+        are parents just like the picture's own. A person or set that is still
+        there is not written, and the project it was in may stay deleted.
+
+        Args:
+            live_session: Session on the live DB.
+            candidate_parents: Output of ``_collect_candidate_parents``; its
+                ``projects`` list is extended in place.
+        """
+        missing = self._find_missing_parent_ids(live_session, candidate_parents)
+        wanted = {
+            pid
+            for key in ("characters", "picture_sets")
+            for parent in candidate_parents[key]
+            if parent["id"] in missing.get(key, ())
+            for pid in _project_ids_of(parent)
+        }
+        wanted -= {project["id"] for project in candidate_parents["projects"]}
+        candidate_parents["projects"].extend(
+            project
+            for project in candidate_parents["projects_of_parents"]
+            if project["id"] in wanted
+        )
 
     @staticmethod
     def _find_missing_parent_ids(
@@ -995,9 +1064,9 @@ class ResourceRestoreMixin:
         A restored character or picture set also gets its project-membership
         join rows rebuilt from the snapshot (issue #125). The join is the read
         model, so merging the row alone would restore an entity that is
-        unreachable from the project it belongs to. Only memberships whose
-        project actually exists live are re-created - a project the user did not
-        restore would violate the foreign key.
+        unreachable from the project it belongs to. Its deleted projects are in
+        ``missing_ids`` too; one deleted since that was worked out is skipped,
+        because the row would violate the foreign key.
 
         Args:
             live_session: Live writer session.

@@ -1808,6 +1808,186 @@ def test_restore_two_deleted_people_of_a_deleted_project(server):
     ]
 
 
+def _file_picture_under_person_and_set(server, filename, person_projects, set_projects):
+    """Add a picture that is in no project itself, with a person and a set that
+    are; returns the picture, person and set ids and the id of the person's
+    reference set."""
+    from pixlstash.services.project_membership_service import (
+        set_character_projects,
+        set_picture_set_projects,
+    )
+
+    _create_file(server, filename)
+    pic = _add_picture(server, filename=filename)
+    person_id, reference_set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _do(session):
+        album = PictureSet(name="Album")
+        session.add(album)
+        session.flush()
+        session.add(Face(picture_id=pic.id, face_index=0, character_id=person_id))
+        session.add(PictureSetMember(picture_id=pic.id, set_id=album.id))
+        person = session.get(Character, person_id)
+        set_character_projects(session, person, person_projects)
+        set_picture_set_projects(session, album, set_projects)
+        session.commit()
+        return album.id
+
+    return pic.id, person_id, server.vault.db.run_task(_do), reference_set_id
+
+
+def _delete_person_and_set(server, person_id, set_id, reference_set_id):
+    _delete_person_with_reference_set(server, person_id, reference_set_id)
+
+    def _do(session):
+        session.delete(session.get(PictureSet, set_id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def _add_projects(server, *names):
+    def _do(session):
+        projects = [Project(name=name) for name in names]
+        session.add_all(projects)
+        session.commit()
+        return [project.id for project in projects]
+
+    return server.vault.db.run_task(_do)
+
+
+def _restore_picture(server, snapshot_id, picture_id, batch, confirm=False):
+    """Restore one picture through the per-resource or the batch path."""
+    service = server.vault.restore_service
+    if batch:
+        return service.restore_batch(
+            snapshot_id,
+            [{"type": "picture", "id": picture_id}],
+            confirm_restore_dependencies=confirm,
+        )
+    return service.restore_resource(
+        snapshot_id, "picture", picture_id, confirm_restore_dependencies=confirm
+    )
+
+
+def _filed_under(server, person_id, set_id):
+    """The primary project and all projects of the person, then of the set."""
+
+    def _do(session):
+        return [
+            (
+                row and row.project_id,
+                sorted(
+                    session.exec(select(link.project_id).where(column == row_id)).all()
+                ),
+            )
+            for row, link, column, row_id in (
+                (
+                    session.get(Character, person_id),
+                    CharacterProjectMember,
+                    CharacterProjectMember.character_id,
+                    person_id,
+                ),
+                (
+                    session.get(PictureSet, set_id),
+                    PictureSetProjectMember,
+                    PictureSetProjectMember.set_id,
+                    set_id,
+                ),
+            )
+        ]
+
+    return server.vault.db.run_immediate_read_task(_do)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("kept", [[], ["Home"]])
+def test_restore_brings_back_the_project_of_a_deleted_person_and_set(
+    server, kept, batch
+):
+    """The picture is not in a project itself, only its person and its set are,
+    each in another one. With "Home" still there, the link to the deleted
+    project is the one at stake."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    kept_ids = _add_projects(server, *kept)
+    trip, party = _add_projects(server, "Trip", "Party")
+    pic, person, album, reference_set = _file_picture_under_person_and_set(
+        server, "trip.jpg", [*kept_ids, trip], [*kept_ids, party]
+    )
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_and_set(server, person, album, reference_set)
+    server.vault.db.run_task(delete_projects, [trip, party])
+
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        _restore_picture(server, cp.id, pic, batch)
+    assert exc_info.value.missing == {
+        "characters": [person],
+        "picture_sets": [album],
+        "projects": [trip, party],
+    }
+
+    report = _restore_picture(server, cp.id, pic, batch, confirm=True)
+    assert not report.errors, report.errors
+    assert _filed_under(server, person, album) == [
+        ((kept_ids or [trip])[0], [*kept_ids, trip]),
+        ((kept_ids or [party])[0], [*kept_ids, party]),
+    ]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_restore_does_not_ask_for_the_project_of_a_person_who_is_still_there(
+    server, batch
+):
+    """The restore does not write a person or a set that still exists, so the
+    project they were in may stay deleted, whoever has its id now."""
+    (trip,) = _add_projects(server, "Trip")
+    pic, person, album, _ = _file_picture_under_person_and_set(
+        server, "s.jpg", [trip], [trip]
+    )
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_projects, [trip])
+
+    report = _restore_picture(server, cp.id, pic, batch)
+    assert not report.errors, report.errors
+    assert _filed_under(server, person, album) == [(None, [])] * 2
+
+    let_next_insert_reuse_id(server, Project, trip)
+    assert _add_projects(server, "Newer") == [trip]
+    report = _restore_picture(server, cp.id, pic, batch)
+    assert not report.errors, report.errors
+    assert _filed_under(server, person, album) == [(None, [])] * 2
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_a_restored_person_is_not_filed_under_a_newer_project_with_the_old_id(
+    server, batch
+):
+    """The rule for the picture's own project: the restore is refused, and
+    nobody turns up in the newer project."""
+    from pixlstash.services.restore import ReusedIdError
+
+    (trip,) = _add_projects(server, "Trip")
+    pic, person, album, reference_set = _file_picture_under_person_and_set(
+        server, "newer.jpg", [trip], [trip]
+    )
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_and_set(server, person, album, reference_set)
+    server.vault.db.run_task(delete_projects, [trip])
+    let_next_insert_reuse_id(server, Project, trip)
+    assert _add_projects(server, "Newer") == [trip]
+
+    if batch:
+        report = _restore_picture(server, cp.id, pic, batch, confirm=True)
+        (error,) = report.errors
+        assert str({"projects": [trip]}) in error
+    else:
+        with pytest.raises(ReusedIdError) as exc_info:
+            _restore_picture(server, cp.id, pic, batch, confirm=True)
+        assert exc_info.value.reused == {"projects": [trip]}
+    assert _filed_under(server, person, album) == [(None, [])] * 2
+
+
 # ---------------------------------------------------------------------------
 # Concurrent restore is rejected with RestoreInProgressError (C2 guardrail)
 # ---------------------------------------------------------------------------
