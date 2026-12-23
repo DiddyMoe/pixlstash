@@ -1909,8 +1909,7 @@ const selectedWordSet = computed(
 // unstack first. Whole-stack edits happen from the collapsed grid tile.
 const stackGroupingLockReason = computed(() => {
   if (!image.value) return null;
-  const count = Number(image.value.stackCount ?? image.value.stack_count ?? 0);
-  return count > 1
+  return getLightboxStackCount(image.value) > 1
     ? "Unstack first to change the project or set of an individual stack picture."
     : null;
 });
@@ -3015,6 +3014,10 @@ function getLightboxStackCount(item) {
   const expanded = lightboxExpandedStackMembers.value.get(stackId);
   const ids = Array.isArray(expanded?.ids) ? expanded.ids : [];
   if (ids.length) return ids.length;
+  // A folded stack is one row, its cover, and that row carries the count.
+  const cover = getLightboxLocalStackMembers(stackId)[0];
+  const coverCount = Number(cover?.stackCount ?? cover?.stack_count ?? 0);
+  if (coverCount > 0) return coverCount;
   return lightboxStackCounts.value.get(stackId) || 0;
 }
 
