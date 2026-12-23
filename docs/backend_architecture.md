@@ -3095,10 +3095,12 @@ and on the reads named in the list below:
   check and stays inside it. The scan resolves the folder at its start, reads and
   writes caption files inside that place only, and gives up when the folder leads
   elsewhere before the walk's finds are recorded, before the captions, or before
-  the removals. The metadata export and import do the same for their caption
-  files. Serving judges the folder by the resolved path it opens
-  (`reference_link_refusal`, `Vault._root_holding_target`), and delete-forever by
-  the folder the file is really in, which also covers a linked sub-folder.
+  the removals. A scan that gives up still reports what it had committed, so
+  that it is announced, and records the caption files it had written. The
+  metadata export and import also stay in the place they judged. Serving judges
+  the folder by the resolved path it opens (`reference_link_refusal`,
+  `Vault._root_holding_target`), and delete-forever by the folder the file is
+  really in, which also covers a linked sub-folder.
   A reader that takes a path and opens it by name later (thumbnails, crops)
   keeps a short window, and so do a delete and the writing of a caption file. A
   bind mount leaves no link to see:

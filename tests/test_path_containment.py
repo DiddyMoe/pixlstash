@@ -48,6 +48,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
+from pixlstash.event_types import EventType
 from pixlstash.hub import bootstrap as hub_bootstrap
 from pixlstash.hub import registry as hub_registry
 from pixlstash.server import Server
@@ -55,6 +56,7 @@ from pixlstash.services import folder_structure_commit_service, share_service
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks import reference_folder_scan_task
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionResult,
@@ -69,6 +71,7 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
 )
+from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
@@ -3312,6 +3315,157 @@ def test_a_scan_keeps_to_the_captions_of_the_folder_it_began_in(
     assert "from a file" in _tags(server, first["ordinary"])
     written = swapped.folders["ordinary"] / "private_description.txt"
     assert written.exists() is sync
+
+
+def test_an_edit_is_kept_after_a_scan_that_stopped_once_it_wrote_the_caption_file(
+    server, swapped, monkeypatch
+):
+    """The folder is replaced right after the scan wrote the tags file, and put
+    back before the next scan. A tag edit made in between goes into that file,
+    so the next scan does not read the old tags in over it. The description
+    file the picture had looked deleted behind the link and is not forgotten."""
+    folder, folder_id = swapped.folders["replaced"], swapped.folder_ids["replaced"]
+    pid = swapped.picture_ids["replaced"]
+    described = folder / "private_description.txt"
+    described.write_text("my own words")
+    _own_captions(server, pid)
+
+    def sync_both(session):
+        row = session.get(ReferenceFolder, folder_id)
+        row.sync_tags = row.sync_descriptions = True
+        picture = session.get(Picture, pid)
+        picture.description_file = str(described)
+        picture.description_file_mtime = described.stat().st_mtime
+        session.commit()
+
+    server.vault.db.run_task(sync_both)
+    real = ReferenceFolderScanTask._write_sidecar
+
+    def swap_after_the_write(task, *args):
+        written = real(task, *args)
+        if not os.path.islink(folder):
+            swapped.swap()
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReferenceFolderScanTask, "_write_sidecar", swap_after_the_write)
+        assert _scan(server, folder_id, folder)["status"] == "mount_error"
+    swapped.put_back()
+    tags_file = folder / "private_tags.txt"
+    assert tags_file.read_text() == "my own tag"
+
+    def retag(session):
+        session.exec(delete(Tag).where(Tag.picture_id == pid))
+        session.add(Tag(picture_id=pid, tag="a later tag"))
+        session.commit()
+        return session.get(Picture, pid).description_file
+
+    assert server.vault.db.run_task(retag) == str(described)
+    sync_picture_sidecar(server, pid, edited_tags=["my own tag", "a later tag"])
+    assert _scan(server, folder_id, folder)["status"] == "active"
+
+    assert _tags(server, pid) == ["a later tag"]
+    assert tags_file.read_text() == "a later tag"
+    assert _description(server, pid) == "my own words"
+
+
+@pytest.mark.parametrize(
+    "when, step, removed, imported, captioned",
+    [
+        ("removals", (MissingFilePurgeTask, "_separate_our_own_moves"), 0, 0, 0),
+        ("captions", (ReferenceFolderScanTask, "_insert_pictures"), 1, 1, 0),
+        ("end", (ReferenceFolderScanTask, "_write_sidecar"), 1, 1, 1),
+    ],
+)
+def test_a_scan_that_stops_part_way_announces_what_it_had_done(
+    server, swapped, monkeypatch, when, step, removed, imported, captioned
+):
+    """The folder is replaced before the scan's look ahead of the removals, of
+    the captions or of its end. What the scan did by then is in the library, so
+    it is announced as after a whole scan. Positive control: the same scan of
+    the ordinary folder does and announces all of it."""
+    old = time.time() - 3600
+    moved, gone = {}, {}
+    for name in ("replaced", "ordinary"):
+        folder, folder_id = swapped.folders[name], swapped.folder_ids[name]
+        for number, stem in enumerate(("after", "new"), 1):
+            side = 32 * number
+            Image.new("RGB", (side, side), (0, side, 0)).save(folder / f"{stem}.png")
+            os.utime(folder / f"{stem}.png", (old, old))
+        after = str(folder / "after.png")
+        moved[name] = _add_picture(
+            server,
+            str(folder / "before.png"),
+            folder_id,
+            format="png",
+            pixel_sha=ImageUtils.calculate_hash_from_file_path(after),
+            size_bytes=os.path.getsize(after),
+        )
+        gone[name] = _add_picture(
+            server, str(folder / "gone.png"), folder_id, format="png"
+        )
+        _own_captions(server, swapped.picture_ids[name])
+
+    def lay_out(session):
+        for folder_id in swapped.folder_ids.values():
+            row = session.get(ReferenceFolder, folder_id)
+            row.sync_tags = True
+            row.layout = format_layout(DEFAULT_LAYOUT)
+        session.commit()
+
+    server.vault.db.run_task(lay_out)
+    real = getattr(*step)
+
+    def swap_after_the_step(*args):
+        done = real(*args)
+        if not os.path.islink(swapped.folders["replaced"]):
+            swapped.swap()
+        return done
+
+    monkeypatch.setattr(*step, swap_after_the_step)
+    announced = []
+    monkeypatch.setattr(
+        server.vault, "notify", lambda event, data=None: announced.append((event, data))
+    )
+    monkeypatch.setattr(
+        server.vault,
+        "_queue_changed_tags_notification",
+        lambda ids: announced.append((EventType.CHANGED_TAGS, ids)),
+    )
+    for name, status, counts in (
+        ("replaced", "mount_error", (removed, imported, captioned)),
+        ("ordinary", "active", (1, 1, 1)),
+    ):
+        announced.clear()
+        result = _scan(server, swapped.folder_ids[name], swapped.folders[name])
+        server.vault._on_task_completed(
+            types.SimpleNamespace(
+                type="ReferenceFolderScanTask",
+                status=TaskStatus.COMPLETED,
+                result=result,
+            ),
+            None,
+        )
+
+        assert result["status"] == status
+        by_path = {path: pid for pid, path in _picture_paths(server).items()}
+        folder = swapped.folders[name]
+        new = [by_path[p] for p in (str(folder / "new.png"),) if p in by_path]
+        assert by_path[str(folder / "after.png")] == moved[name]
+        assert (gone[name] not in by_path.values(), len(new)) == counts[:2]
+        assert result["removed_count"] == counts[0]
+        expected = [
+            (EventType.CHANGED_PICTURES, [moved[name]]),
+            (EventType.EXTERNAL_MOVES_PENDING, [moved[name]]),
+        ]
+        if counts[1]:
+            expected += [
+                (EventType.CHANGED_PICTURES, new),
+                (EventType.PICTURE_IMPORTED, new),
+            ]
+        if counts[2]:
+            expected += [(EventType.CHANGED_TAGS, [swapped.picture_ids[name]])]
+        assert sorted(announced, key=str) == sorted(expected, key=str)
 
 
 @pytest.mark.parametrize("target_is_a_mount", [False, True])

@@ -783,12 +783,42 @@ class ReferenceFolderScanTask(BaseTask):
         moved_paths = self._match_moved_paths(
             existing_by_path, new_paths, removed_paths
         )
+        # What this scan has done so far. One that stops part-way reports it too:
+        # it is in the library by then, and nothing else announces it.
         moved_picture_ids: list[int] = []
         # The moves this scan attributes to the OWNER, i.e. everything the move
         # journal did not claim. v1.11 Phase 5 reconciles these into assignment
         # changes; Phase 4b's job is only to make sure PixlStash's own writes
         # are never in the list.
         external_moved_picture_ids: list[int] = []
+        removed_ids: list[int] = []
+        imported_picture_ids: list[int] = []
+        caption_updated_picture_ids: list[int] = []
+        description_updated_picture_ids: list[int] = []
+
+        def report(status: str) -> dict:
+            return {
+                "status": status,
+                "folder_id": folder_id,
+                "new_count": len(imported_picture_ids),
+                # What was actually deleted, not what merely vanished from the
+                # listing: a repaired or deferred row is neither.
+                "removed_count": len(removed_ids),
+                "caption_updated_count": len(caption_updated_picture_ids),
+                "caption_updated_picture_ids": caption_updated_picture_ids,
+                # The subset whose description was read in, for descriptions_changed.
+                "description_updated_picture_ids": description_updated_picture_ids,
+                "imported_picture_ids": imported_picture_ids,
+                "moved_picture_ids": moved_picture_ids,
+                "external_moved_picture_ids": external_moved_picture_ids,
+                # v1.11 Phase 5: which of those were actually queued for
+                # reconciliation review - empty whenever this root has no layout,
+                # even though external_moved_picture_ids is not.
+                "external_moves_queued_for_review": (
+                    external_moved_picture_ids if self._layout is not None else []
+                ),
+            }
+
         if moved_paths:
             # The thumbnail is stored under sha256(file_path), so the bitmap
             # follows the file rather than being abandoned at the old name.
@@ -932,7 +962,6 @@ class ReferenceFolderScanTask(BaseTask):
             new_paths -= set(moved_paths.values())
 
         # --- Handle removed files ---
-        removed_ids: list[int] = []
         if removed_paths:
             candidates = [
                 existing_by_path[p]
@@ -1085,7 +1114,7 @@ class ReferenceFolderScanTask(BaseTask):
             # Asked again: in a folder replaced by a link during this scan, no
             # file is where its record says, and nothing was deleted.
             if removals and self._folder_refused():
-                return {"status": "mount_error", "folder_id": folder_id}
+                return report("mount_error")
 
             if removals:
                 # A file at a render's name may be a picture, as on a move above,
@@ -1126,7 +1155,6 @@ class ReferenceFolderScanTask(BaseTask):
             # listed above so that a picture renamed to one is followed as a
             # move, and are never imported as pictures of their own.
             new_paths = {p for p in new_paths if not is_cached_render(p)}
-        imported_picture_ids: list[int] = []
         if new_paths:
             pending_paths = sorted(new_paths)
             for i in range(0, len(pending_paths), _BUILD_CHUNK_SIZE):
@@ -1146,7 +1174,7 @@ class ReferenceFolderScanTask(BaseTask):
         # Asked again: hashing and importing take long, and the captions of a
         # folder replaced meanwhile are not this folder's.
         if self._folder_refused():
-            return {"status": "mount_error", "folder_id": folder_id}
+            return report("mount_error")
 
         # --- Handle sidecar changes (and exports) for existing pictures ---
         # For each picture we reconcile the tags sidecar and the description
@@ -1229,12 +1257,16 @@ class ReferenceFolderScanTask(BaseTask):
                     update["read_description"] = pic.description
                 caption_updates.append(update)
 
-        caption_updated_picture_ids: list[int] = []
-        description_updated_picture_ids: list[int] = []
         # In a folder replaced during the loop above, each caption file looks
         # deleted, and forgetting it would read it in again over later edits.
-        if caption_updates and self._folder_refused():
-            return {"status": "mount_error", "folder_id": folder_id}
+        # The files the loop wrote are recorded for the same reason.
+        refused = bool(caption_updates) and self._folder_refused()
+        if refused:
+            caption_updates = [
+                {"pic_id": u["pic_id"], "read": u["read"], **u["written"]}
+                for u in caption_updates
+                if "written" in u
+            ]
         if caption_updates:
 
             def apply_caption_updates(
@@ -1337,6 +1369,9 @@ class ReferenceFolderScanTask(BaseTask):
                 len(caption_updated_picture_ids),
             )
 
+        if refused:
+            return report("mount_error")
+
         # Clear the one-shot explicit-re-import flag now that a scan has
         # consumed it (same transaction as the status update). A mount_error
         # exit above does NOT clear it, so the explicit intent survives until a
@@ -1346,27 +1381,7 @@ class ReferenceFolderScanTask(BaseTask):
             update_last_scanned=True,
             clear_pending_reimport=is_explicit_import,
         )
-        return {
-            "status": "active",
-            "folder_id": folder_id,
-            "new_count": len(imported_picture_ids),
-            # What was actually deleted, not what merely vanished from the
-            # listing: a repaired or deferred row is neither.
-            "removed_count": len(removed_ids),
-            "caption_updated_count": len(caption_updated_picture_ids),
-            "caption_updated_picture_ids": caption_updated_picture_ids,
-            # The subset whose description was read in, for descriptions_changed.
-            "description_updated_picture_ids": description_updated_picture_ids,
-            "imported_picture_ids": imported_picture_ids,
-            "moved_picture_ids": moved_picture_ids,
-            "external_moved_picture_ids": external_moved_picture_ids,
-            # v1.11 Phase 5: which of those were actually queued for
-            # reconciliation review - empty whenever this root has no layout,
-            # even though external_moved_picture_ids is not.
-            "external_moves_queued_for_review": (
-                external_moved_picture_ids if self._layout is not None else []
-            ),
-        }
+        return report("active")
 
     def _on_disk(self, stored: str) -> str:
         """The walked path for a stored ``Picture.file_path``, inverse of :meth:`_stored`."""
@@ -1500,8 +1515,10 @@ class ReferenceFolderScanTask(BaseTask):
                 return
             new_mtime = self._write_sidecar(target, export_content)
             if new_mtime is not None:
-                update[path_key] = target
-                update[mtime_key] = new_mtime
+                written = {path_key: target, mtime_key: new_mtime}
+                update.update(written)
+                # Also apart from what was read, for a scan that stops here.
+                update.setdefault("written", {}).update(written)
 
     def _restore_misread_captions(
         self,
