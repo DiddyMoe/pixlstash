@@ -3509,6 +3509,78 @@ def test_the_folder_routes_refuse_a_folder_replaced_by_a_link(
     assert accepted.status_code == 200, accepted.text
 
 
+@pytest.mark.parametrize("swapped", ["library"], indirect=True)
+@pytest.mark.parametrize("act", ["export", "import"])
+def test_a_folder_replaced_during_a_caption_export_or_import_is_left_alone(
+    server, swapped, monkeypatch, act
+):
+    """The link appears right after the route checked the folder. Positive
+    control: the same request about the ordinary folder."""
+    library, folder = swapped.secret.parent, swapped.folders["replaced"]
+    _own_captions(server, *swapped.picture_ids.values())
+    for place in (library, swapped.folders["ordinary"]):
+        (place / "private.txt").write_text("red square, from a file")
+    checked = server.vault.reference_root_refusal
+
+    def swap_after_the_check(stored, *place):
+        refusal = checked(stored, *place)
+        if stored == str(folder) and not os.path.islink(folder):
+            swapped.swap()
+        return refusal
+
+    monkeypatch.setattr(server.vault, "reference_root_refusal", swap_after_the_check)
+    owner = _log_in(server)
+    try:
+        for name in ("replaced", "ordinary"):
+            answer = owner.post(
+                f"/reference-folders/{swapped.folder_ids[name]}/metadata/{act}",
+                json={"types": ["tags"]},
+            )
+            assert answer.status_code == 200, answer.text
+        in_library = {
+            path.name: path.read_text() for path in library.glob("private*.txt")
+        }
+    finally:
+        owner.close()
+        for path in library.glob("private*.txt"):
+            path.unlink()
+
+    assert os.path.islink(folder)
+    assert in_library == {"private.txt": "red square, from a file"}
+    assert _tags(server, swapped.picture_ids["replaced"]) == ["my own tag"]
+    if act == "export":
+        written = swapped.folders["ordinary"] / "private_tags.txt"
+        assert written.read_text() == "my own tag"
+    else:
+        assert "from a file" in _tags(server, swapped.picture_ids["ordinary"])
+
+
+def test_a_folder_route_answers_503_when_the_library_list_cannot_be_read(
+    server, swapped, monkeypatch
+):
+    """It cannot tell then whether the link leads into a library. Positive
+    control: the ordinary folder needs no list and is exported."""
+    swapped.swap()
+
+    def unreadable():
+        raise LibraryRootsUnavailable("the hub is locked")
+
+    owner = _log_in(server)
+    monkeypatch.setattr(server.vault, "data_folders", unreadable)
+    try:
+        answers = {
+            name: owner.post(
+                f"/reference-folders/{swapped.folder_ids[name]}/metadata/export",
+                json={"types": ["tags"]},
+            ).status_code
+            for name in ("replaced", "ordinary")
+        }
+    finally:
+        owner.close()
+
+    assert answers == {"replaced": 503, "ordinary": 200}
+
+
 # "above" leads inside the settings folder but over no library: the check for
 # folders that overlap a library already refuses the other places.
 @pytest.mark.parametrize("swapped", ["above"], indirect=True)

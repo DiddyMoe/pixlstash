@@ -73,7 +73,12 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    path_is_within,
+    real_path,
+    resolve_path_within,
+)
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -467,11 +472,24 @@ def create_router(server) -> APIRouter:
                 detail="Scope path is outside the reference folder.",
             ) from exc
 
-    def _require_usable_root(rf: ReferenceFolder) -> None:
-        """400 when *rf* may not be used as it is on disk now."""
-        refusal = server.vault.reference_root_refusal(rf.folder)
+    def _require_usable_root(rf: ReferenceFolder) -> str:
+        """Where *rf* leads on disk now; 400 when it may not be used there."""
+        place = real_path(server.path_mapper.resolve(rf.folder))
+        try:
+            refusal = server.vault.reference_root_refusal(rf.folder, place)
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Refusing to use reference folder %s: the library's folders could "
+                "not be listed: %s",
+                rf.folder,
+                exc,
+            )
+            raise HTTPException(
+                status_code=503, detail="The library's folders could not be checked."
+            ) from exc
         if refusal:
             raise HTTPException(status_code=400, detail=refusal)
+        return place
 
     def _validate_destination_dir(root: str, subpath: Optional[str]) -> str:
         destination = _resolve_scope_path(root, subpath)
@@ -1802,7 +1820,9 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
-            _require_usable_root(rf)
+            # Caption files are written inside the place checked here, wherever a
+            # link in place of the folder leads by then.
+            place = _require_usable_root(rf)
             # Under a path map the folder is saved by its host path, its
             # pictures by their container paths.
             root = server.path_mapper.resolve(rf.folder)
@@ -1836,7 +1856,7 @@ def create_router(server) -> APIRouter:
                             pic.tags_file,
                         )
                         mtime = (
-                            write_sidecar(target, ", ".join(tags), root)
+                            write_sidecar(target, ", ".join(tags), place, resolved=True)
                             if target is not None
                             else None
                         )
@@ -1855,7 +1875,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file,
                         )
                         mtime = (
-                            write_sidecar(target, description, root)
+                            write_sidecar(target, description, place, resolved=True)
                             if target is not None
                             else None
                         )
@@ -1901,7 +1921,9 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
-            _require_usable_root(rf)
+            # Caption files are read inside the place checked here, as they are
+            # written in the export.
+            place = _require_usable_root(rf)
             root = server.path_mapper.resolve(rf.folder)
             scope = _resolve_scope_path(root, payload.scope_path)
             pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
@@ -1937,10 +1959,16 @@ def create_router(server) -> APIRouter:
                     dirty = False
                     if SIDECAR_TYPE_TAGS in requested_types:
                         tags_path = resolve_typed_sidecar(
-                            pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
+                            pic.file_path,
+                            SIDECAR_TYPE_TAGS,
+                            rf.tags_suffix,
+                            place,
+                            resolved=True,
                         )
                         raw_tags = (
-                            read_caption_text(tags_path, root) if tags_path else None
+                            read_caption_text(tags_path, place, resolved=True)
+                            if tags_path
+                            else None
                         )
                         # Only after a successful read: the `[]` an unreadable file
                         # would parse to deletes the picture's tags.
@@ -1965,10 +1993,11 @@ def create_router(server) -> APIRouter:
                             pic.file_path,
                             SIDECAR_TYPE_DESCRIPTION,
                             rf.description_suffix,
-                            root,
+                            place,
+                            resolved=True,
                         )
                         raw_description = (
-                            read_caption_text(description_path, root)
+                            read_caption_text(description_path, place, resolved=True)
                             if description_path
                             else None
                         )

@@ -3088,14 +3088,26 @@ and on the reads named in the list below:
   row, in its host-side and path-mapped forms. Asked each time by the validated
   roots (and so by serving, share links, thumbnails, exports and the scrapheap
   delete), the scan finder and task, the FS watch, the caption files, and the
-  folder routes that move, read or write files. Do not check a stored row with
-  `validate_reference_root` alone.
+  folder routes that move, read or write files (503 when the hub cannot be read,
+  as in serving). Do not check a stored row with `validate_reference_root` alone.
+  **Judge the place that is then used.** The folder can be replaced between the
+  check and the use, so a caller resolves it once, passes that `place` to the
+  check and stays inside it. The scan resolves the folder at its start, reads and
+  writes caption files inside that place only, and gives up when the folder leads
+  elsewhere before the walk's finds are recorded, before the captions, or before
+  the removals. The metadata export and import do the same for their caption
+  files. Serving judges the folder by the resolved path it opens
+  (`reference_link_refusal`, `Vault._root_holding_target`), and delete-forever by
+  the folder the file is really in, which also covers a linked sub-folder.
+  A reader that takes a path and opens it by name later (thumbnails, crops)
+  keeps a short window, and so does a delete. A bind mount leaves no link to see:
+  that includes a Docker volume whose host folder was replaced before the
+  container started.
   **Its pictures keep their rows**, as on an unplugged drive: the scan marks the
-  folder `mount_error`, and asks again before it removes a row, because the link
-  can appear while it runs. `Vault.reference_folder_mount_points()` also gives
-  the refused folder as the link it is now, so every reader of that list takes
-  its missing files as unreachable, whether or not the link leads to a mount
-  point.
+  folder `mount_error`, also when the link appears while it runs.
+  `Vault.reference_folder_mount_points()` also gives the refused folder as the
+  link it is now, so every reader of that list takes its missing files as
+  unreachable, whether or not the link leads to a mount point.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**
   Once unplugged it leaves an ordinary-looking subfolder, possibly holding a
   guard file, so listing cannot tell it from a folder whose files were deleted.
