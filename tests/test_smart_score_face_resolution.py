@@ -19,6 +19,7 @@ from pixlstash.db_models import Face, Picture, Quality
 from pixlstash.scoring import fetch_main_face_mpx
 from pixlstash.scoring.smart_score import _STORED_FACE_BOX_SCALE
 from pixlstash.server import Server
+from pixlstash.tasks import smart_score_task
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
@@ -257,8 +258,14 @@ def _embed(session, pic_id):
     ImageEmbeddingTask._save_results(session, [(pic_id, embedding, 2.0, None)])
 
 
+def _replace_embedding(session, pic_id):
+    """The embedding moves alone: the aesthetic scorer gave no value."""
+    embedding = np.random.rand(512).astype(np.float32).tobytes()
+    ImageEmbeddingTask._save_results(session, [(pic_id, embedding, None, None)])
+
+
 _METRIC_WRITERS = pytest.mark.parametrize(
-    "write_metric", [_measure_quality, _measure_text, _embed]
+    "write_metric", [_measure_quality, _measure_text, _embed, _replace_embedding]
 )
 
 
@@ -282,6 +289,22 @@ def test_a_score_computed_before_a_metric_was_stored_is_not_written(
         SmartScoreTask._persist_scores, {pic_id: 4.0}, before
     )
     assert (persisted, _smart_score(server, pic_id)) == ([], None)
+
+
+def test_a_metric_stored_while_the_scorer_reads_its_inputs_is_not_missed(
+    server, monkeypatch
+):
+    pic_id = _make_picture(server, "midread.png", score=None)
+    builtin_anchors = smart_score_task._load_builtin_anchors
+
+    def measure_then_load():
+        server.vault.db.run_task(_measure_text, pic_id)
+        return builtin_anchors()
+
+    # The scorer asks for these after it has read the picture.
+    monkeypatch.setattr(smart_score_task, "_load_builtin_anchors", measure_then_load)
+    SmartScoreTask(server.vault, [Picture(id=pic_id)])._run_task()
+    assert _smart_score(server, pic_id) is None
 
 
 def test_a_picture_loaded_in_the_session_sees_the_cleared_score(server):
