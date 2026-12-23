@@ -520,7 +520,8 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
     face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[0, 0, 40, 40])
     server = SimpleNamespace(
         vault=SimpleNamespace(
-            library_picture_path=lambda stored: str(tmp_path / stored)
+            reference_folder_roots=lambda: (),
+            library_picture_path=lambda stored, _folders: str(tmp_path / stored),
         )
     )
     ExportUtils._write_export_pictures(
@@ -555,7 +556,10 @@ def _export_at_half_size(folder, name):
         "keep_generation_data": False,
     }
     server = SimpleNamespace(
-        vault=SimpleNamespace(library_picture_path=lambda stored: str(folder / stored))
+        vault=SimpleNamespace(
+            reference_folder_roots=lambda: (),
+            library_picture_path=lambda stored, _folders: str(folder / stored),
+        )
     )
     ExportUtils._write_export_pictures(
         Sink(),

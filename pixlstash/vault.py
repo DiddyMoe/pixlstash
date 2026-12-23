@@ -1201,7 +1201,11 @@ class Vault:
         """
         return (self.image_root, *self.reference_folder_roots())
 
-    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+    def library_picture_path(
+        self,
+        stored_path: Optional[str],
+        reference_folders: Optional[tuple[str, ...]] = None,
+    ) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
         The one resolution for a sink that reads a picture's original or builds
@@ -1217,6 +1221,8 @@ class Vault:
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
+            reference_folders: :meth:`reference_folder_roots`, from a caller
+                that has already read them for many pictures.
 
         Returns:
             The path to open, or ``None``.
@@ -1229,7 +1235,8 @@ class Vault:
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
         try:
-            roots = self.library_picture_roots()
+            if reference_folders is None:
+                reference_folders = self.reference_folder_roots()
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
@@ -1237,7 +1244,7 @@ class Vault:
                 exc,
             )
             return None
-        if lexically_within(resolved, roots):
+        if lexically_within(resolved, (self.image_root, *reference_folders)):
             return resolved
         logger.error(
             "Refusing picture %s: it resolves outside the library and its reference folders",

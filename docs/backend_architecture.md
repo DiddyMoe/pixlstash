@@ -3040,6 +3040,9 @@ and on the reads named in the list below:
   reference folder that does not hold `image_root`). Those routes then read the file
   by path, so the check and the read are two steps; what they send is built
   from the file, never the file itself.
+  The zip and folder exports and the training picture counts read the reference
+  folders once and pass them to `library_picture_path`. For them an unreadable
+  list is an error, not a library without pictures.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's

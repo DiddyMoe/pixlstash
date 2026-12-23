@@ -892,7 +892,7 @@ class ExportUtils:
             return found
 
         members: dict = {}
-        for pic in server.vault.db.run_task(fetch):
+        for pic in server.vault.db.run_immediate_read_task(fetch):
             if pic.stack_id is not None:
                 members.setdefault((pic.stack_id, bool(pic.deleted)), []).append(pic)
         for stack in members.values():
@@ -970,7 +970,7 @@ class ExportUtils:
         if picture_ids:
             # Named pictures, in or out of the Scrapheap: a selection's ``id=``
             # parameters come without the Scrapheap view's ``character_id``.
-            pics = server.vault.db.run_task(
+            pics = server.vault.db.run_immediate_read_task(
                 Picture.find,
                 id=picture_ids,
                 select_fields=select_fields,
@@ -1052,7 +1052,7 @@ class ExportUtils:
                 exclude_query_params=EXPORT_OPTION_PARAMS,
             )
             if ordered_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=ordered_ids,
                     select_fields=select_fields,
@@ -1120,7 +1120,7 @@ class ExportUtils:
                     grouped.setdefault(det.picture_id, []).append(det)
                 return grouped
 
-            detections_by_pic = server.vault.db.run_task(
+            detections_by_pic = server.vault.db.run_immediate_read_task(
                 fetch_detections, [pic.id for pic in pics]
             )
 
@@ -1130,7 +1130,7 @@ class ExportUtils:
                 _,
                 face_tags_by_face,
                 _,
-            ) = server.vault.db.run_task(
+            ) = server.vault.db.run_immediate_read_task(
                 Picture.fetch_features,
                 [pic.id for pic in pics],
             )
@@ -1139,9 +1139,10 @@ class ExportUtils:
             total_items = len(pics)
         else:
             total_items = 0
+            reference_folders = server.vault.reference_folder_roots()
             for pic in pics:
                 full_path = server.vault.library_picture_path(
-                    getattr(pic, "file_path", None)
+                    getattr(pic, "file_path", None), reference_folders
                 )
                 if not full_path or not os.path.exists(full_path):
                     continue
@@ -1245,11 +1246,12 @@ class ExportUtils:
         copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
         used_names: dict = {}
+        reference_folders = server.vault.reference_folder_roots()
 
         for idx, pic in enumerate(pics, start=1):
             ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
             full_path = server.vault.library_picture_path(
-                getattr(pic, "file_path", None)
+                getattr(pic, "file_path", None), reference_folders
             )
             if full_path and copy_dir is not None:
                 full_path = ExportUtils._contained_copy(server, pic, copy_dir)
@@ -1471,10 +1473,11 @@ class ExportUtils:
             params,
         )
         kept = []
+        reference_folders = server.vault.reference_folder_roots()
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            path = server.vault.library_picture_path(pic.file_path)
+            path = server.vault.library_picture_path(pic.file_path, reference_folders)
             if (
                 path
                 and os.path.exists(path)
@@ -1845,7 +1848,7 @@ class ExportUtils:
                 def get_set(session, set_id):
                     return session.get(PictureSet, set_id)
 
-                picture_set = server.vault.db.run_task(get_set, set_id)
+                picture_set = server.vault.db.run_immediate_read_task(get_set, set_id)
                 if picture_set:
                     filename_parts.append(picture_set.name.replace(" ", "_"))
             if query:
