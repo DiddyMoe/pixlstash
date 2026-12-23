@@ -39,7 +39,7 @@ import {
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { errorDetail } from "../utils/apiError";
-import { isReadOnly } from "../utils/apiClient";
+import { isReadOnly, newOperationBatchId } from "../utils/apiClient";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
 
@@ -1504,6 +1504,8 @@ export function useStackOrdering(
   async function dissolveSelectedStacks() {
     const stackIds = selectedMultipleStackIds.value;
     if (!stackIds.length) return;
+    // One id for the whole gesture, so it is one undo step.
+    const batchId = newOperationBatchId();
     try {
       await Promise.all(
         stackIds.map(async (stackId) => {
@@ -1519,7 +1521,7 @@ export function useStackOrdering(
             idsToRemove = null;
           }
           if (!Array.isArray(idsToRemove) || !idsToRemove.length) return;
-          await removeStackMembers(stackId, idsToRemove);
+          await removeStackMembers(stackId, idsToRemove, { batchId });
           const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
           allGridImages.value = allGridImages.value.map((img) => {
             if (!img || !removed.has(getPictureId(img.id))) return img;
@@ -1722,8 +1724,10 @@ export function useStackOrdering(
 
     try {
       const stacks = [];
+      // One id for the whole gesture, so it is one undo step.
+      const batchId = newOperationBatchId();
       for (const memberIds of groupsToStack) {
-        stacks.push(await createStack(memberIds));
+        stacks.push(await createStack(memberIds, { batchId }));
       }
       if (skippedGroups.length) {
         // Partial outcome: the rest succeeded, so this is a warning, not an error.

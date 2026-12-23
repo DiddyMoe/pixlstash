@@ -337,10 +337,57 @@ describe("removing a selection from the open set", () => {
     await grid.removeFromGroup();
 
     const stackCalls = apiDelete.mock.calls.filter(([url]) => url === "/stacks/7/members");
-    expect(stackCalls).toEqual([["/stacks/7/members", { data: { picture_ids: [1] } }]]);
+    expect(stackCalls).toEqual([
+      ["/stacks/7/members", expect.objectContaining({ data: { picture_ids: [1] } })],
+    ]);
     expect(
       useNoticeStore().notices.find((n) => n.key === "set-remove-pictures"),
     ).toMatchObject({ level: "error" });
+  });
+
+  // The server undoes a whole batch, and only the newest one. Without a shared
+  // id each picture was its own undo step.
+  const batchIds = () =>
+    apiDelete.mock.calls.map(([, config]) => config.headers["X-Operation-Batch-Id"]);
+
+  it("sends every request of one removal under one undo id", async () => {
+    const grid = await openSet();
+    wrapper.vm.allGridImages = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [1, 3];
+
+    await grid.removeFromGroup();
+
+    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
+      "/picture_sets/5/members/1",
+      "/picture_sets/5/members/3",
+      "/stacks/7/members",
+    ]);
+    expect(batchIds()[0]).toMatch(/^cli-/);
+    expect(new Set(batchIds()).size).toBe(1);
+  });
+
+  it("removes pictures and faces from a person under one undo id", async () => {
+    const grid = await openSet();
+    const selection = useSelectionStore();
+    selection.selectedSet = null;
+    selection.selectedCharacter = 4;
+    await flushPromises();
+    wrapper.vm.selectedImageIds = [1];
+    grid.selectedFaceIds = [{ imageId: 2, faceIdx: 0, faceId: 90 }];
+
+    await grid.removeFromGroup();
+    await flushPromises();
+
+    expect(apiDelete.mock.calls.map(([url, config]) => [url, config.data])).toEqual([
+      ["/characters/4/faces", { picture_ids: [1] }],
+      ["/characters/4/faces", { face_ids: [90] }],
+    ]);
+    expect(batchIds()[0]).toMatch(/^cli-/);
+    expect(new Set(batchIds()).size).toBe(1);
   });
 });
 
