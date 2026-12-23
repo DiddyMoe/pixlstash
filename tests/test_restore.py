@@ -813,13 +813,14 @@ def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_p
 
 
 def test_full_restore_keeps_the_mount_points_recorded_since_the_snapshot(
-    server, tmp_path
+    server, task_runner, tmp_path
 ):
     """A snapshot from before a drive was recorded knows no mount point. The
     first scan after its restore must still know that the drive is unplugged,
-    so the live library's record is carried over, beside the snapshot's own."""
+    so the live library's record is carried over, beside the snapshot's own.
+    That includes what a running scan records as the restore stops it."""
 
-    def _record(library, folder):
+    def _record(library, folder, priority=DBPriority.IMMEDIATE):
         def _set(session: Session):
             settings = session.exec(select(LibrarySettings)).one()
             settings.mount_points = library
@@ -830,11 +831,24 @@ def test_full_restore_keeps_the_mount_points_recorded_since_the_snapshot(
             session.add_all([settings, row])
             session.commit()
 
-        server.vault.db.run_task(_set)
+        return server.vault.db.submit_task(_set, priority=priority)
 
-    _record(None, json.dumps(["old"]))
+    class _RunningScan(BaseTask):
+        """Records its mounts once it is asked to stop, as its last write."""
+
+        started = threading.Event()
+
+        def _run_task(self):
+            self.started.set()
+            self._cancel_event.wait(60)
+            _record(json.dumps(["usb"]), json.dumps(["new"]), DBPriority.LOW)
+
+    _record(None, json.dumps(["old"])).result()
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    _record(json.dumps(["usb"]), json.dumps(["new"]))
+    _record(None, None).result()
+    scan = _RunningScan(task_type="ReferenceFolderScanTask")
+    task_runner.submit(scan)
+    assert scan.started.wait(5)
     try:
         server.vault.restore_service.restore_full(cp.id)
 
@@ -844,7 +858,7 @@ def test_full_restore_keeps_the_mount_points_recorded_since_the_snapshot(
             str(tmp_path / "new"),
         }
     finally:
-        _record(None, None)
+        _record(None, None).result()
 
 
 def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):

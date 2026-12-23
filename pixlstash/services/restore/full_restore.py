@@ -441,19 +441,6 @@ class FullRestoreMixin:
             ]
         )
 
-        # Capture the recorded mount points BEFORE the swap. The snapshot may be
-        # older than the drive, and the first scan after the restore would then
-        # read an unplugged drive's pictures as deleted.
-        live_mount_points = self._vault.db.run_immediate_read_task(
-            lambda s: (
-                [(None, r.mount_points) for r in s.exec(select(LibrarySettings)).all()]
-                + [
-                    (r.folder, r.mount_points)
-                    for r in s.exec(select(ReferenceFolder)).all()
-                ]
-            )
-        )
-
         # Rows to drop after the swap: files missing on disk PLUS any picture
         # matched against the permanent-deletion ledger (the latter may still
         # be on disk, so it would otherwise survive the swap).
@@ -566,6 +553,24 @@ class FullRestoreMixin:
                 if key is None:
                     continue
                 live_active_map.setdefault(key, set()).add(sha)
+
+            # Capture the recorded mount points before the swap, and here rather
+            # than with the captures above: a scan still running up to the stop
+            # can record a drive. The snapshot may be older than the drive, and
+            # the first scan after the restore would then read an unplugged
+            # drive's pictures as deleted.
+            live_mount_points = self._vault.db.run_immediate_read_task(
+                lambda s: (
+                    [
+                        (None, r.mount_points)
+                        for r in s.exec(select(LibrarySettings)).all()
+                    ]
+                    + [
+                        (r.folder, r.mount_points)
+                        for r in s.exec(select(ReferenceFolder)).all()
+                    ]
+                )
+            )
 
             logger.info(
                 "RestoreService: swapping live DB with snapshot (snapshot id=%d)",

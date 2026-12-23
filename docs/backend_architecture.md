@@ -3070,8 +3070,10 @@ and on the reads named in the list below:
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
   point as an unscanned subtree. A full restore adds the live library's record
-  to the restored one, because the snapshot may be older than the drive. A
-  folder not yet scanned with its drive present is judged as before.
+  to the restored one, because the snapshot may be older than the drive. It
+  reads that record once the running tasks have stopped and their queued writes
+  are done, since a scan among them can record a drive. A folder not yet
+  scanned with its drive present is judged as before.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
