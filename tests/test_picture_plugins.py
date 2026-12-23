@@ -882,6 +882,160 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     assert seen == [["", "a red square"], ["", "a blue square"]]
 
 
+def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
+    """A background-removal plugin returns RGBA. On a JPEG source the cut-out
+    is stored as a PNG with its alpha, and an opaque output stays a JPEG."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    class CutsOutTheFirst(ImagePlugin):
+        name = "test-cuts-out-the-first"
+        display_name = "test-cuts-out-the-first"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            cut_out = images[0].convert("RGBA")
+            cut_out.putalpha(Image.new("L", cut_out.size, 40))
+            return [cut_out, Image.new("RGB", images[1].size, (200, 10, 10))]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_jpeg_sources(session: Session) -> list[int]:
+                pics = []
+                for color in ((30, 90, 150), (150, 90, 30)):
+                    buf = BytesIO()
+                    Image.new("RGB", (24, 24), color).save(buf, format="JPEG")
+                    pics.append(
+                        ImageUtils.create_picture_from_bytes(
+                            image_root_path=server.vault.image_root,
+                            image_bytes=buf.getvalue(),
+                        )
+                    )
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            result = apply_plugin_to_pictures(
+                server,
+                CutsOutTheFirst(),
+                server.vault.db.run_task(add_jpeg_sources),
+                {},
+            )
+            cut_out, opaque = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid) for pid in result["output_picture_ids"]
+                ]
+            )
+
+            assert (cut_out.format, opaque.format) == ("PNG", "JPEG")
+            with Image.open(server.vault.library_picture_path(cut_out.file_path)) as im:
+                assert im.mode == "RGBA"
+                assert im.getpixel((5, 5))[3] == 40
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params", "alpha_at"),
+    [
+        # Filters that change colours keep the alpha where it was.
+        ("brightness_contrast", {"brightness": 1.4}, {(2, 5): 0, (20, 5): 255}),
+        ("blur_sharpen", {"mode": "blur"}, {(2, 5): 0, (20, 5): 255}),
+        ("colour_filter", {"mode": "sepia"}, {(2, 5): 0, (20, 5): 255}),
+        ("camera_filter", {}, {(2, 5): 0, (20, 5): 255}),
+        ("pixelate", {}, {(2, 5): 0, (20, 5): 255}),
+        # Plugins that move pixels move the alpha with them: the clear left
+        # half is the top half once turned right.
+        ("rotate", {"direction": "90_right"}, {(5, 2): 0, (5, 20): 255}),
+        ("crop", {"left": 0.0, "right": 0.5}, {(2, 5): 0, (10, 5): 255}),
+        ("scaling", {"scale_factor": "2.0"}, {(4, 10): 0, (40, 10): 255}),
+    ],
+)
+def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
+    monkeypatch, plugin_name, params, alpha_at
+):
+    """A picture with a clear left half, run through each built-in still
+    filter, is stored as a PNG whose clear pixels are still clear."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    captured = {}
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "cut-out.png")
+        image = Image.new("RGBA", (24, 24), (200, 120, 40, 255))
+        image.paste((200, 120, 40, 0), (0, 0, 8, 24))
+        # Detail for blur and pixelate to change.
+        image.paste((20, 60, 220, 255), (14, 0, 16, 24))
+        image.save(source, format="PNG")
+        pic = SimpleNamespace(
+            id=7, file_path=source, format="PNG", created_at=None, description=""
+        )
+        server = SimpleNamespace(
+            vault=SimpleNamespace(
+                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                library_picture_path=lambda path: path,
+            )
+        )
+
+        def fake_import(_server, _sources, entries, **_kwargs):
+            captured["entries"] = entries
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        plugin = get_image_plugin_manager().get_plugin(plugin_name)
+        service.apply_plugin_to_pictures(server, plugin, [7], params)
+
+    [(data, ext)] = captured["entries"]
+    assert ext == ".png"
+    with Image.open(BytesIO(data)) as out:
+        assert out.mode == "RGBA"
+        assert {xy: out.getpixel(xy)[3] for xy in alpha_at} == alpha_at
+
+
+def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
+    """A third-party plugin that does not set ``transparency`` is handed RGB,
+    as before, and a value it cannot mean is refused when it loads."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    seen: list[str] = []
+
+    class Records(ImagePlugin):
+        name = "test-records-modes"
+        display_name = "test-records-modes"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            seen.extend(image.mode for image in images)
+            return [image.copy() for image in images]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "cut-out.png")
+        Image.new("RGBA", (8, 8), (1, 2, 3, 0)).save(source, format="PNG")
+        pic = SimpleNamespace(id=7, file_path=source, format="PNG", description="")
+        server = SimpleNamespace(
+            vault=SimpleNamespace(
+                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                library_picture_path=lambda path: path,
+            )
+        )
+        result = service.apply_plugin_to_pictures(server, Records(), [7], {})
+
+    assert seen == ["RGB"]
+    assert result["created_picture_ids"] == []
+
+    class Misspelt(Records):
+        transparency = "keep"
+
+    with pytest.raises(TypeError, match="transparency"):
+        Misspelt().plugin_schema()
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images
@@ -1196,6 +1350,32 @@ class Quitter(ImagePlugin):
             on_import: "Failed to import plugin module: SystemExit: 3",
             in_schema: "Failed to initialize plugin: SystemExit: 3",
         }
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
+def test_a_plugin_whose_name_is_not_text_is_a_load_error_not_a_failed_reload():
+    """A trailing comma makes ``name`` a tuple; that costs only its own file."""
+    source = _CONCRETE_PLUGIN.format(cls="Trailing", name="trailing").replace(
+        '    name = "trailing"\n', '    name = "trailing",\n'
+    )
+    assert 'name = "trailing",' in source, "the trailing comma did not take"
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = _write(os.path.join(temp_dir, "user"), "trailing.py", source)
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        assert manager.list_errors() == [
+            {
+                "file": path,
+                "message": "Failed to initialize plugin: "
+                "'tuple' object has no attribute 'strip'",
+            }
+        ]
         assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
 
 
