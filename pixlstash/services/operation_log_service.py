@@ -1262,7 +1262,7 @@ def run_recorded_metadata_task(
 # ---------------------------------------------------------------------------
 
 
-def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
+def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> set[str]:
     """Make the picture's tag rows match the recorded tag names.
 
     Args:
@@ -1273,6 +1273,9 @@ def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
             ``None`` when the operation recorded none. A row put back takes its
             source from it; without it the row has no source, as every row written
             back by an operation recorded before the facet existed.
+
+    Returns:
+        The tags added or removed, sentinels excluded.
     """
     wanted = {str(tag) for tag in tags or []}
     existing = {
@@ -1285,6 +1288,7 @@ def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
     for tag in sorted(wanted - set(existing)):
         source = sources.get(tag) if isinstance(sources, dict) else None
         session.add(Tag(picture_id=picture_id, tag=tag, source=source))
+    return {tag for tag in wanted ^ set(existing) if not is_tag_sentinel(tag)}
 
 
 def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
@@ -2187,6 +2191,7 @@ def apply_state_in_session(
     applied: Optional[list] = None,
     skipped: Optional[dict] = None,
     changed: Optional[set[int]] = None,
+    caption_edits: Optional[dict[int, set[str]]] = None,
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
@@ -2235,6 +2240,9 @@ def apply_state_in_session(
             skips, does not count; a tag, prediction, stack, file or Scrapheap
             write always does. The caller reads it to tell an undo that changed
             nothing, without reading the pictures' state again.
+        caption_edits: Optional collector of the pictures whose caption files
+            are now out of date, each with the tags this restore added or
+            removed (none when only the description changed).
 
     Returns:
         The picture ids actually written.
@@ -2325,6 +2333,10 @@ def apply_state_in_session(
             for facet, value in (facets or {}).items():
                 if facet == FACET_DESCRIPTION:
                     wrote |= picture.description != value
+                    if caption_edits is not None and description_caption_content(
+                        picture.description
+                    ) != description_caption_content(value):
+                        caption_edits.setdefault(picture_id, set())
                     picture.description = value
                     session.add(picture)
                 elif facet == FACET_SCORE:
@@ -2373,12 +2385,14 @@ def apply_state_in_session(
                     session.add(picture)
                 elif facet == FACET_TAGS:
                     if value is not None:
-                        _apply_tags(
+                        edited = _apply_tags(
                             session,
                             picture_id,
                             value,
                             (facets or {}).get(FACET_TAG_SOURCES),
                         )
+                        if caption_edits is not None and edited:
+                            caption_edits.setdefault(picture_id, set()).update(edited)
                         wrote = True
                 elif facet == FACET_TAG_SOURCES:
                     if isinstance(value, dict):
@@ -3030,8 +3044,10 @@ def _restore(
         announce them as ``removed`` / ``restored`` instead of ``updated`` -
         plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
         announces, plus ``skipped`` (one entry per kind of part that was not
-        written back, from :func:`_skipped_summary`) and
-        ``nothing_applied`` (something was skipped and no picture changed).
+        written back, from :func:`_skipped_summary`),
+        ``nothing_applied`` (something was skipped and no picture changed) and
+        ``caption_edits`` (``{picture_id: tags added or removed}`` for the
+        pictures whose caption files are now out of date).
 
     ``nothing_applied`` comes from what the appliers report they changed
     (``changed`` on :func:`apply_state_in_session`), so it reads no picture
@@ -3051,6 +3067,7 @@ def _restore(
     )
     skipped: dict = {}
     changed: set[int] = set()
+    caption_edits: dict[int, set[str]] = {}
     touched: set[int] = set()
     facets: set[str] = set()
     scrapheaped: set[int] = set()
@@ -3091,6 +3108,7 @@ def _restore(
                 applied=applied,
                 skipped=skipped,
                 changed=changed,
+                caption_edits=caption_edits,
             )
         )
         for picture_id, picture_facets in state.items():
@@ -3116,6 +3134,7 @@ def _restore(
         "restacked": sorted(restacked) if FACET_STACK in facets else [],
         "skipped": _skipped_summary(skipped),
         "nothing_applied": bool(skipped and only_picture_states and not changed),
+        "caption_edits": caption_edits,
     }
     return sorted(touched), facets, lifecycle
 
@@ -3703,6 +3722,9 @@ def _finish(
         # whether that left nothing to change, for the undo receipt.
         "skipped": list((lifecycle or {}).get("skipped") or []),
         "nothing_applied": bool((lifecycle or {}).get("nothing_applied")),
+        # For the route, which writes the caption files after the response and
+        # takes this out of it.
+        "caption_edits": (lifecycle or {}).get("caption_edits") or {},
     }
 
 
