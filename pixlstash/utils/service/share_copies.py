@@ -15,7 +15,8 @@ Server on a temp config dir gets its own root for the same reason.
 **How long they live.** A receiving app may read a dropped or pasted file long
 after the gesture, so a batch outlives it; :func:`sweep_share_copies` removes
 batches older than :data:`SHARE_COPY_MAX_AGE_SECONDS` at start-up and before
-every new batch.
+every new batch. :func:`sweep_share_links` does the same for the links inside a
+library, when that library is opened.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import real_path
 from pixlstash.utils.service.export_utils import (
     safe_archive_stem,
     _unique_export_stem,
@@ -119,6 +121,21 @@ def sweep_share_copies(
         except OSError as exc:
             logger.warning("Could not remove share copies %s: %s", entry.path, exc)
     return removed
+
+
+def sweep_share_links(image_root: str) -> int:
+    """:func:`sweep_share_copies` for the links inside the library at *image_root*.
+
+    A link keeps the data of a picture that was since deleted forever, so this
+    runs when a library is opened. A share folder that itself leads to another
+    folder is left alone: a training job's folder is named like a batch too.
+    """
+    root = share_links_root(image_root)
+    expected = share_links_root(real_path(image_root))
+    if os.path.normcase(real_path(root)) != os.path.normcase(expected):
+        logger.warning("Not sweeping share links %s: it leads to another folder", root)
+        return 0
+    return sweep_share_copies(root)
 
 
 def make_share_copies(

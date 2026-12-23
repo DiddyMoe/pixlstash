@@ -35,6 +35,7 @@ from pixlstash.utils.service.share_copies import (
     share_copies_root,
     share_links_root,
     sweep_share_copies,
+    sweep_share_links,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
 from tests.utils import (
@@ -639,6 +640,37 @@ def test_sweep_removes_only_old_batches(library):
     assert not os.path.exists(old)
     assert os.path.isdir(new)
     assert os.path.isdir(stranger)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+@pytest.mark.parametrize("target", ["elsewhere", "library/training"])
+def test_a_share_folder_that_is_a_link_is_not_swept(tmp_path, target):
+    """Opening a library must not delete what its share folder only points at, such
+    as a training job's folder in the same library."""
+    batch = tmp_path / target / ("a" * 32)
+    batch.mkdir(parents=True)
+    past = time.time() - 13 * 3600
+    os.utime(batch, (past, past))
+    image_root = tmp_path / "library"
+    image_root.mkdir(exist_ok=True)
+    os.symlink(batch.parent, share_links_root(str(image_root)))
+
+    assert sweep_share_links(str(image_root)) == 0
+    assert batch.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+def test_share_links_of_a_library_reached_through_a_link_are_swept(tmp_path):
+    """Only the share folder must be the library's own, however it was reached."""
+    image_root = tmp_path / "library"
+    batch = tmp_path / "library" / ".pixlstash-share" / ("a" * 32)
+    batch.mkdir(parents=True)
+    past = time.time() - 13 * 3600
+    os.utime(batch, (past, past))
+    os.symlink(image_root, tmp_path / "alias")
+
+    assert sweep_share_links(str(tmp_path / "alias")) == 1
+    assert not batch.exists()
 
 
 def test_a_sweep_that_cannot_read_a_batch_logs_and_carries_on(tmp_path, monkeypatch):
