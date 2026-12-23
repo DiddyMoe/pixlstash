@@ -18,6 +18,7 @@ from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.tag import (
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    TAG_SOURCE_HUMAN,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -591,8 +592,7 @@ class PictureImportTask(BaseTask):
                 # Apply sidecar caption tags when the picture matches one by
                 # folder and basename stem; otherwise seed the pending sentinel
                 # so the tagger picks it up (mirrors WatchFolderImportTask).
-                for tag_str in plan.tags_to_write(caption_tags(pic)):
-                    session.add(Tag(picture_id=pic.id, tag=tag_str))
+                session.add_all(plan.tag_rows(pic.id, caption_tags(pic)))
             fresh_ids = {id(pic) for pic in fresh}
             for pic in batch:
                 if id(pic) in fresh_ids or pic.id is None:
@@ -619,7 +619,9 @@ class PictureImportTask(BaseTask):
                 )
                 for tag_str in tags:
                     if tag_str not in existing:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                        session.add(
+                            Tag(picture_id=pic.id, tag=tag_str, source=TAG_SOURCE_HUMAN)
+                        )
             session.commit()
             for pic in fresh:
                 session.refresh(pic)
