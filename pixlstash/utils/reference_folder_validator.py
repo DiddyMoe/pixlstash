@@ -321,7 +321,11 @@ def leads_elsewhere(folder: str, place: str | None = None) -> bool:
     """
     spelled = os.path.normcase(plain_path(os.path.normpath(folder)))
     if place is not None:
-        return os.path.normcase(plain_path(os.path.normpath(place))) != spelled
+        led = os.path.normcase(plain_path(os.path.normpath(place)))
+        # Only other capitals: the same folder on a Mac's drive, another one
+        # where case counts. The spelling cannot tell, so look at the folder.
+        if led == spelled or led.casefold() != spelled.casefold():
+            return led != spelled
     return canonical_path(folder) != spelled
 
 
