@@ -351,6 +351,12 @@ class TrainingService:
         self._thread = None
         for reattach in self._reattach_threads:
             reattach.join(timeout=10.0)
+            if reattach.is_alive():
+                logger.warning(
+                    "%s did not stop within timeout; if it is importing a finished "
+                    "run, that import can fail as the library closes.",
+                    reattach.name,
+                )
         self._reattach_threads = []
         logger.info("TrainingService worker stopped (external trainer left running).")
 
