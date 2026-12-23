@@ -307,19 +307,53 @@ def whole_disk_refusal(
     return None
 
 
-def leads_elsewhere(folder: str) -> bool:
+def leads_elsewhere(folder: str, place: str | None = None) -> bool:
     """Whether *folder*, or a folder above it, is a link to another place.
 
     Every way of adding a reference folder stores the resolved path, so a stored
     one that leads elsewhere was replaced by a link since, or was stored by an
     older version under a link's own name.
+
+    Args:
+        folder: The stored path.
+        place: Where *folder* leads, from a caller that resolved it already.
+            ``None`` resolves it now.
     """
     spelled = os.path.normcase(plain_path(os.path.normpath(folder)))
+    if place is not None:
+        return os.path.normcase(plain_path(os.path.normpath(place))) != spelled
     return canonical_path(folder) != spelled
 
 
+def replaced_root_refusal(
+    folder: str, place: str, data_folders: Iterable[str]
+) -> str | None:
+    """Why the stored reference *folder* may not be used at *place*, or ``None``.
+
+    Judges the place a caller resolved and goes on to use. Looking at *folder*
+    a second time would judge another place when the folder is replaced by a
+    link in between.
+
+    Args:
+        folder: The reference folder as stored.
+        place: Where it led when the caller resolved it.
+        data_folders: PixlStash's own folders (``Vault.data_folders``).
+    """
+    if not leads_elsewhere(folder, place):
+        return None
+    for own in data_folders:
+        if folder_holding(place, [own]) or folder_holding(own, [place]):
+            return (
+                f"The path is a link to {place}, which overlaps a folder PixlStash "
+                f"keeps its own files in ({own})."
+            )
+    return None
+
+
 def validate_reference_root(
-    path: str, data_folders: Callable[[], Iterable[str]] | None = None
+    path: str,
+    data_folders: Callable[[], Iterable[str]] | None = None,
+    place: str | None = None,
 ) -> str | None:
     """Validate *path* as a reference folder: a directory, never the whole disk.
 
@@ -344,24 +378,22 @@ def validate_reference_root(
         path: The candidate, or the stored path.
         data_folders: For a stored row, ``Vault.data_folders``. Called only when
             *path* leads elsewhere, because it reads the hub.
+        place: Where *path* leads, from a caller that resolved it and goes on to
+            use that place. ``None`` resolves it now.
 
     Returns:
         An error message, or ``None`` when *path* may be a reference folder.
     """
     error = validate_reference_folder_path(path)
+    if error is None and place is not None:
+        error = validate_reference_folder_path(place)
     if error:
         return error
-    real = os.path.realpath(os.path.normpath(path))
+    real = os.path.realpath(os.path.normpath(path)) if place is None else place
     error = whole_disk_refusal(real)
-    if error or data_folders is None or not leads_elsewhere(path):
+    if error or data_folders is None or not leads_elsewhere(path, real):
         return error
-    for folder in data_folders():
-        if folder_holding(real, [folder]) or folder_holding(folder, [real]):
-            return (
-                f"The path is a link to {real}, which overlaps a folder PixlStash "
-                f"keeps its own files in ({folder})."
-            )
-    return None
+    return replaced_root_refusal(path, real, data_folders())
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
@@ -393,7 +425,9 @@ def reference_link_refusal(
     followed. One whose target lies inside a folder PixlStash keeps its own
     files in, or inside a system folder, is refused: anyone who can write to the
     reference folder could otherwise expose that file as a reference picture, to
-    a share link scoped to it among others.
+    a share link scoped to it among others. The same holds for a reference
+    folder that is itself a link into such a folder by now: it is judged by the
+    place *path* really goes through (:func:`replaced_root_refusal`).
 
     Args:
         path: An absolute path to a file in a reference folder.
@@ -404,10 +438,14 @@ def reference_link_refusal(
     Returns:
         The reason, or ``None`` when the file may be read.
     """
-    allowed = list(reference_folders)
-    held = folder_holding(path, [*allowed, *data_folders])
-    if held is not None and held[0] not in allowed:
-        return f"it leads into a folder of PixlStash's own ({held[0]})"
+    allowed, own = list(reference_folders), list(data_folders)
+    held = folder_holding(path, [*allowed, *own])
+    if held is not None:
+        if held[0] not in allowed:
+            return f"it leads into a folder of PixlStash's own ({held[0]})"
+        refusal = replaced_root_refusal(*held, own)
+        if refusal is not None:
+            return refusal
     return validate_reference_folder_path(path)
 
 

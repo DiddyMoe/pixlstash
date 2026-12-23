@@ -120,6 +120,7 @@ from pixlstash.utils.reference_folder_validator import (
     leads_elsewhere,
     open_reference_picture,
     reference_link_refusal,
+    replaced_root_refusal,
     validate_reference_root,
 )
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
@@ -1051,7 +1052,9 @@ class Vault:
             return (folder,)
         return tuple(dict.fromkeys((folder, self._path_mapper.resolve(folder))))
 
-    def reference_root_refusal(self, folder: str) -> Optional[str]:
+    def reference_root_refusal(
+        self, folder: str, place: Optional[str] = None
+    ) -> Optional[str]:
         """Why the stored reference folder *folder* may not be used now, or ``None``.
 
         The one answer for every use of a stored row: which roots a picture is
@@ -1063,13 +1066,16 @@ class Vault:
 
         Args:
             folder: ``ReferenceFolder.folder`` as stored.
+            place: Where the folder on disk (the mapped form) leads, from a
+                caller that resolved it and goes on to use that place.
 
         Raises:
             LibraryRootsUnavailable: The folder leads elsewhere and the hub's
                 library list could not be read.
         """
-        for form in self._reference_folder_forms(folder):
-            refusal = validate_reference_root(form, self.data_folders)
+        *others, on_disk = self._reference_folder_forms(folder)
+        for form, leads_to in (*((form, None) for form in others), (on_disk, place)):
+            refusal = validate_reference_root(form, self.data_folders, leads_to)
             if refusal:
                 return refusal
         return None
@@ -1393,7 +1399,8 @@ class Vault:
         Spelled as in the resolved path, for :func:`open_within`. A reference
         picture (one outside ``image_root``) is held only by a reference folder
         that does not hold ``image_root``. A folder of PixlStash's own nearer to
-        the file than the root is refused, as :meth:`picture_link_refusal` does.
+        the file than the root is refused, as :meth:`picture_link_refusal` does,
+        and so is a reference folder that is a link into one by now.
         """
         if lexically_within(path, (self.image_root,)):
             roots = list(self.library_picture_roots())
@@ -1403,9 +1410,15 @@ class Vault:
                 for root in self.reference_folder_roots()
                 if folder_holding(self.image_root, [root]) is None
             ]
-        held = folder_holding(real_path(path), [*roots, *self.data_folders()])
+        own = self.data_folders()
+        held = folder_holding(real_path(path), [*roots, *own])
         if held is None or held[0] not in roots:
             return None
+        if held[0] != self.image_root:
+            refusal = replaced_root_refusal(*held, own)
+            if refusal is not None:
+                logger.error("Refusing picture %s: %s", path, refusal)
+                return None
         return held[1]
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:

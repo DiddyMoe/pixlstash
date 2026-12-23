@@ -3028,6 +3028,52 @@ def test_a_folder_replaced_by_a_link_into_pixlstash_s_own_is_not_served(
             )
 
 
+@pytest.mark.parametrize("reader, listing", [("owner", 1), ("recipient", 2)])
+def test_a_folder_replaced_after_it_was_checked_is_not_read_in_the_library(
+    server, tmp_path, monkeypatch, reader, listing
+):
+    """The link appears right after a read listed the folders it may use, for the
+    last time. Positive control: a link to an ordinary place is followed."""
+    inside, ordinary = Path(server.vault.image_root) / "inside", tmp_path / "ordinary"
+    listed = server.vault.reference_folder_roots
+    read = {}
+    try:
+        for target in (inside, ordinary):
+            folder = tmp_path / f"refs-{target.name}"
+            stored = str(folder / "private.png")
+            _write_png(stored)
+            _write_distinct_png(target / "private.png")
+            _add_reference_folder(server, str(folder))
+            listings = []
+
+            def swap_after_the_listing(**kwargs):
+                roots = listed(**kwargs)
+                listings.append(roots)
+                if len(listings) == listing:
+                    _swap_for_link(folder, target)
+                return roots
+
+            monkeypatch.setattr(
+                server.vault, "reference_folder_roots", swap_after_the_listing
+            )
+            try:
+                if reader == "recipient":
+                    with server.vault.open_contained_picture(stored) as fh:
+                        read[target] = fh.read()
+                else:
+                    path = server.vault.library_picture_path(stored)
+                    read[target] = path and Path(path).read_bytes()
+            except OSError as exc:
+                read[target] = str(exc)
+            assert os.path.islink(folder)
+        library_file = (inside / "private.png").read_bytes()
+    finally:
+        shutil.rmtree(inside)
+
+    assert read[inside] != library_file
+    assert read[ordinary] == (ordinary / "private.png").read_bytes()
+
+
 def test_an_export_leaves_out_a_folder_replaced_by_a_link(server, swapped):
     """The zip holds the two ordinary folders' pictures and not the file the
     link leads to."""
