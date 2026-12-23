@@ -38,7 +38,14 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Character, Face, Picture, PictureSet, PictureSetMember
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    Tag,
+)
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
@@ -2968,7 +2975,27 @@ def _description(server, picture_id: int) -> str | None:
     )
 
 
-def _scan(server, folder_id: int, folder: Path) -> dict:
+def _own_captions(server, *picture_ids: int) -> None:
+    """Give each picture a description and a tag of the owner's."""
+
+    def write(session):
+        for pid in picture_ids:
+            session.get(Picture, pid).description = "my own words"
+            session.add(Tag(picture_id=pid, tag="my own tag"))
+        session.commit()
+
+    server.vault.db.run_task(write)
+
+
+def _tags(server, picture_id: int) -> list[str]:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: sorted(
+            session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
+        )
+    )
+
+
+def _scan(server, folder_id: int, folder: Path, changed: tuple[str, ...] = ()) -> dict:
     return ReferenceFolderScanTask(
         database=server.vault.db,
         folder_id=folder_id,
@@ -2976,6 +3003,7 @@ def _scan(server, folder_id: int, folder: Path) -> dict:
         resolved_path=str(folder),
         open_picture=server.vault.open_picture,
         root_refusal=server.vault.reference_root_refusal,
+        changed_paths=frozenset(changed),
     )._run_task()
 
 
@@ -3197,6 +3225,93 @@ def test_a_folder_replaced_while_it_is_scanned_keeps_its_pictures(
     left = _picture_paths(server)
     assert kept["replaced"] in left
     assert kept["ordinary"] not in left
+
+
+@pytest.mark.parametrize("swapped", ["library"], indirect=True)
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("when", ["before the walk", "at the captions"])
+def test_a_scan_keeps_to_the_captions_of_the_folder_it_began_in(
+    server, swapped, monkeypatch, sync, when
+):
+    """The link into the library appears during the scan. The library has a file
+    for every picture, so nothing looks deleted. No caption or picture is read
+    there, no caption is written there, and none of the folder's own is
+    forgotten. Positive control: the same scan of the ordinary folder reads a
+    caption file and, with sync on, writes one."""
+    library = swapped.secret.parent
+    first, second = {}, {}
+    for name in ("replaced", "ordinary"):
+        folder = swapped.folders[name]
+        first[name] = swapped.picture_ids[name]
+        _write_png(str(folder / "second.png"))
+        own = folder / "second.txt"
+        own.write_text("my own tag")
+        second[name] = _add_picture(
+            server,
+            str(folder / "second.png"),
+            swapped.folder_ids[name],
+            format="png",
+            tags_file=str(own),
+            tags_file_mtime=own.stat().st_mtime,
+        )
+        _own_captions(server, first[name], second[name])
+    (swapped.folders["ordinary"] / "private.txt").write_text("red square, from a file")
+
+    def set_sync(session):
+        for folder_id in swapped.folder_ids.values():
+            folder = session.get(ReferenceFolder, folder_id)
+            folder.sync_tags = folder.sync_descriptions = sync
+        session.commit()
+
+    server.vault.db.run_task(set_sync)
+    hook = "folder_unreadable" if when == "before the walk" else "recorded_sidecar"
+    real = getattr(reference_folder_scan_task, hook)
+
+    def swap_first(path, *args):
+        folder = swapped.folders["replaced"]
+        if path_is_within(path, str(folder)) and not os.path.islink(folder):
+            swapped.swap()
+        return real(path, *args)
+
+    monkeypatch.setattr(reference_folder_scan_task, hook, swap_first)
+    _write_distinct_png(library / "second.png")
+    (library / "private.txt").write_text("library tag, another library tag")
+    (library / "private.caption").write_text("A sentence kept in the library.")
+    before = set(os.listdir(library))
+    try:
+        for name in ("replaced", "ordinary"):
+            folder = swapped.folders[name]
+            changed = (str(folder / "private.png"),)
+            _scan(server, swapped.folder_ids[name], folder, changed)
+        written = set(os.listdir(library)) - before
+    finally:
+        for path in (*library.glob("private*"), *library.glob("second*")):
+            path.unlink()
+
+    assert os.path.islink(swapped.folders["replaced"])
+    assert written == set()
+    for pid in (first["replaced"], second["replaced"]):
+        assert _tags(server, pid) == ["my own tag"]
+        assert _description(server, pid) == "my own words"
+
+    def stored(session):
+        return (
+            session.get(Picture, second["replaced"]).tags_file,
+            session.get(ReferenceFolder, swapped.folder_ids["replaced"]).tags_suffix,
+            session.get(Picture, first["replaced"]).pixel_sha,
+            session.get(Picture, first["ordinary"]).pixel_sha,
+        )
+
+    tags_file, tags_suffix, sha, ordinary_sha = server.vault.db.run_immediate_read_task(
+        stored
+    )
+    assert tags_file == str(swapped.folders["replaced"] / "second.txt")
+    assert ordinary_sha is not None
+    if when == "before the walk":
+        assert (tags_suffix, sha) == (None, None)
+    assert "from a file" in _tags(server, first["ordinary"])
+    written = swapped.folders["ordinary"] / "private_description.txt"
+    assert written.exists() is sync
 
 
 @pytest.mark.parametrize("target_is_a_mount", [False, True])

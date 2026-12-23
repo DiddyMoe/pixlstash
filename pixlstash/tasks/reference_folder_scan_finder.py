@@ -88,8 +88,8 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._open_picture = open_picture
         self._path_mapper = path_mapper
         self._root_refusal = root_refusal or (
-            lambda folder: validate_reference_root(
-                path_mapper.resolve(folder), lambda: [database.image_root]
+            lambda folder, place=None: validate_reference_root(
+                path_mapper.resolve(folder), lambda: [database.image_root], place
             )
         )
         self._image_root = os.path.abspath(image_root) if image_root else None
