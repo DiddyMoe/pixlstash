@@ -58,10 +58,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
         id: payload.id ?? payload.value ?? null,
         label: payload.label ?? payload.name ?? null,
         ids,
-        projectIds:
-          payload.projectIds && typeof payload.projectIds === "object"
-            ? payload.projectIds
-            : {},
         projectContext: payload.projectContext ?? null,
       };
     }
@@ -69,7 +65,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       id: payload ?? null,
       label: null,
       ids: [],
-      projectIds: {},
       projectContext: null,
     };
   }
@@ -91,7 +86,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       id: charId,
       label,
       ids,
-      projectIds,
       projectContext,
     } = SelectionPayload(payload);
     // Re-clicking the view already showing is not a navigation (#3321). The
@@ -122,7 +116,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
         (projectContext.mode === projectStore.projectViewMode &&
           projectContext.projectId === projectStore.selectedProjectId));
     selectionStore.selectedFolderFilter = null;
-    projectStore.characterProjectIds = projectIds;
     if (projectContext) {
       projectStore.projectViewMode = projectContext.mode;
       projectStore.selectedProjectId = projectContext.projectId;
@@ -181,10 +174,8 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       id: setId,
       label,
       ids,
-      projectIds,
       projectContext,
     } = SelectionPayload(payload);
-    projectStore.setProjectIds = projectIds;
     if (projectContext) {
       projectStore.projectViewMode = projectContext.mode;
       projectStore.selectedProjectId = projectContext.projectId;
