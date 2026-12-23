@@ -12,6 +12,7 @@ from pixlstash.services.impossible_tag_clear_service import (
     clear_in_session,
     restore_in_session,
 )
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
 
@@ -128,3 +129,27 @@ def test_object_filter_strips_all_person_tags_via_caption():
         for tag in ("brown hair", "face", "hand"):
             led = _ledger(s, p_obj, tag)
             assert led is not None and led.label_state == "NEG"
+
+
+def test_a_large_selection_is_not_flushed_picture_by_picture():
+    """Each flush rebuilds metadata hashes with its own queries, so a flush per
+    picture held the one database writer for minutes on a large selection."""
+    with _session() as s:
+        ids = [
+            _add(s, f"/{n}.jpg", real_face=False, tags=["face", "nose", "sky"])
+            for n in range(20)
+        ]
+        flushes = []
+        event.listen(s, "after_flush", lambda *_args: flushes.append(1))
+
+        removed = clear_in_session(s, ids, ["no_face"])
+        assert len(removed) == 40
+        assert len(flushes) < len(ids)
+        assert _tags(s, ids[-1]) == {"sky"}
+        assert _ledger(s, ids[-1], "nose").label_state == "NEG"
+
+        flushes.clear()
+        restore_in_session(s, removed)
+        assert len(flushes) < len(ids)
+        assert _tags(s, ids[-1]) == {"face", "nose", "sky"}
+        assert _ledger(s, ids[-1], "nose").label_state == "UNKNOWN"
