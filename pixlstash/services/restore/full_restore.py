@@ -9,6 +9,7 @@ load-bearing and preserved verbatim.
 """
 
 import gc
+import json
 import os
 import shutil
 import time
@@ -30,9 +31,11 @@ from pixlstash.db_models import (
     Face,
     GuestScore,
     GuestSession,
+    LibrarySettings,
     Picture,
     PictureProjectMember,
     PictureSetMember,
+    ReferenceFolder,
     Tag,
     UserToken,
 )
@@ -40,6 +43,7 @@ from pixlstash.db_models.picture_likeness import (
     PictureLikenessFrontier,
     PictureLikenessQueue,
 )
+from pixlstash.db_models.reference_folder import parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -437,6 +441,19 @@ class FullRestoreMixin:
             ]
         )
 
+        # Capture the recorded mount points BEFORE the swap. The snapshot may be
+        # older than the drive, and the first scan after the restore would then
+        # read an unplugged drive's pictures as deleted.
+        live_mount_points = self._vault.db.run_immediate_read_task(
+            lambda s: (
+                [(None, r.mount_points) for r in s.exec(select(LibrarySettings)).all()]
+                + [
+                    (r.folder, r.mount_points)
+                    for r in s.exec(select(ReferenceFolder)).all()
+                ]
+            )
+        )
+
         # Rows to drop after the swap: files missing on disk PLUS any picture
         # matched against the permanent-deletion ledger (the latter may still
         # be on disk, so it would otherwise survive the swap).
@@ -587,6 +604,27 @@ class FullRestoreMixin:
                     self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
+                # Add the live library's mount points to the restored ones; the
+                # library's own row is the one without a folder.
+                for folder, recorded in live_mount_points:
+                    if not recorded:
+                        continue
+                    owners = (
+                        select(LibrarySettings)
+                        if folder is None
+                        else select(ReferenceFolder).where(
+                            ReferenceFolder.folder == folder
+                        )
+                    )
+                    for row in session.exec(owners).all():
+                        row.mount_points = json.dumps(
+                            sorted(
+                                parse_mount_points(recorded)
+                                | parse_mount_points(row.mount_points)
+                            )
+                        )
+                session.commit()
+
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
                 # rows whose file_path RESOLVES to a LIVE, non-deleted file (a file
                 # re-added after the snapshot). Resurrecting these on top of an

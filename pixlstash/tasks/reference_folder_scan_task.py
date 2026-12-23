@@ -445,7 +445,9 @@ class ReferenceFolderScanTask(BaseTask):
 
         # Mount points at or below the folder (ReferenceFolder.mount_points):
         # the ones recorded by earlier scans, and the ones this walk sees.
-        recorded_mounts = set() if self._is_root else self._fetch_mount_points()
+        # The library root itself is not one of them, see
+        # LibrarySettings.mount_points.
+        recorded_mounts = self._fetch_mount_points()
         found_mounts: set[str] = set()
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
@@ -477,7 +479,7 @@ class ReferenceFolderScanTask(BaseTask):
                     # under it was looked at either.
                     unscanned_roots.append(full)
                     continue
-                if not self._is_root and os.path.ismount(full):
+                if os.path.ismount(full):
                     found_mounts.add(os.path.relpath(full, resolved))
                 kept.append(name)
             dirs[:] = kept
@@ -2032,11 +2034,7 @@ class ReferenceFolderScanTask(BaseTask):
             return
 
         def update(session: Session) -> None:
-            rf = (
-                session.exec(select(LibrarySettings)).first()
-                if self._is_root
-                else session.get(ReferenceFolder, self._folder_id)
-            )
+            rf = self._settings_row(session)
             if rf is None:
                 return
             if tags_suffix and rf.tags_suffix is None:
@@ -2056,11 +2054,19 @@ class ReferenceFolderScanTask(BaseTask):
 
         self._db.run_task(update, priority=DBPriority.LOW)
 
+    def _settings_row(
+        self, session: Session
+    ) -> ReferenceFolder | LibrarySettings | None:
+        """The row holding this folder's settings and mount points."""
+        if self._is_root:
+            return session.exec(select(LibrarySettings)).first()
+        return session.get(ReferenceFolder, self._folder_id)
+
     def _fetch_mount_points(self) -> set[str]:
         """The mount points earlier scans recorded for this folder."""
 
         def fetch(session: Session):
-            rf = session.get(ReferenceFolder, self._folder_id)
+            rf = self._settings_row(session)
             return rf.mount_points if rf is not None else None
 
         return parse_mount_points(self._db.run_task(fetch, priority=DBPriority.LOW))
@@ -2081,7 +2087,7 @@ class ReferenceFolderScanTask(BaseTask):
         )
 
         def update(session: Session) -> None:
-            rf = session.get(ReferenceFolder, self._folder_id)
+            rf = self._settings_row(session)
             if rf is None:
                 return
             rf.mount_points = json.dumps(

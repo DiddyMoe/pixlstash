@@ -25,6 +25,7 @@ from pixlstash.db_models import (
     CharacterProjectMember,
     DeletedFileLog,
     Face,
+    LibrarySettings,
     Picture,
     PictureSet,
     PictureSetMember,
@@ -809,6 +810,41 @@ def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_p
     assert _get_picture(server, linked.id) is not None
     assert report.missing_files_count == 0
     assert preview.summary["missing_files"] == 0, preview.summary
+
+
+def test_full_restore_keeps_the_mount_points_recorded_since_the_snapshot(
+    server, tmp_path
+):
+    """A snapshot from before a drive was recorded knows no mount point. The
+    first scan after its restore must still know that the drive is unplugged,
+    so the live library's record is carried over, beside the snapshot's own."""
+
+    def _record(library, folder):
+        def _set(session: Session):
+            settings = session.exec(select(LibrarySettings)).one()
+            settings.mount_points = library
+            row = session.exec(select(ReferenceFolder)).first()
+            if row is None:
+                row = ReferenceFolder(folder=str(tmp_path), label="ref")
+            row.mount_points = folder
+            session.add_all([settings, row])
+            session.commit()
+
+        server.vault.db.run_task(_set)
+
+    _record(None, json.dumps(["old"]))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _record(json.dumps(["usb"]), json.dumps(["new"]))
+    try:
+        server.vault.restore_service.restore_full(cp.id)
+
+        assert set(server.vault.reference_folder_mount_points()) == {
+            os.path.join(server.vault.image_root, "usb"),
+            str(tmp_path / "old"),
+            str(tmp_path / "new"),
+        }
+    finally:
+        _record(None, None)
 
 
 def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
