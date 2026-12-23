@@ -3468,6 +3468,46 @@ def test_a_scan_that_stops_part_way_announces_what_it_had_done(
         assert sorted(announced, key=str) == sorted(expected, key=str)
 
 
+@pytest.mark.parametrize("column", ["folder", "mount_points"])
+def test_a_stored_path_with_a_nul_does_not_stop_the_scan_or_delete_forever(
+    server, swapped, column
+):
+    """No route stores such a path, but a restored archive can hold one. It
+    names nothing, so the folders beside it are used as before, and the routes
+    refuse the folder itself."""
+    drive = swapped.folders["ordinary"] / "drive"
+    drive.mkdir()
+    bad_id = _add_reference_folder(server, str(swapped.folders["ordinary"]) + "-bad")
+
+    def restore(session):
+        bad = session.get(ReferenceFolder, bad_id)
+        ordinary = session.get(ReferenceFolder, swapped.folder_ids["ordinary"])
+        ordinary.mount_points = json.dumps(["drive"])
+        if column == "folder":
+            bad.folder += "\x00"
+        else:
+            ordinary.mount_points = json.dumps(["drive", "bad\x00"])
+        session.commit()
+
+    server.vault.db.run_task(restore)
+    path = str(swapped.folders["ordinary"] / "private.png")
+    sha = ImageUtils.calculate_hash_from_file_path(path)
+
+    scanned = _scan(server, swapped.folder_ids["ordinary"], swapped.folders["ordinary"])
+    assert scanned["status"] == "active"
+    assert server.vault.reference_folder_mount_points() == (str(drive),)
+    remove_picture_files_and_reconcile_ledger(
+        server.vault, [(1, path, True, sha)], set()
+    )
+    assert not os.path.exists(path)
+    if column == "folder":
+        with _log_in(server) as owner:
+            answer = owner.post(
+                f"/reference-folders/{bad_id}/metadata/export", json={"types": ["tags"]}
+            )
+        assert answer.status_code == 400, answer.text
+
+
 @pytest.mark.parametrize("target_is_a_mount", [False, True])
 @pytest.mark.parametrize("sweep", ["start-up cleanup", "purge"])
 def test_the_sweeps_keep_the_pictures_of_a_folder_replaced_by_a_link(

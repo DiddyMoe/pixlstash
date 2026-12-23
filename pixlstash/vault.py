@@ -1190,7 +1190,9 @@ class Vault:
             return [
                 (row.folder, row.mount_points)
                 for row in session.exec(select(ReferenceFolder)).all()
-                if row.folder
+                # A path with a NUL names nothing, and looking it up raises.
+                # `reference_folder_roots` drops the same row and logs it.
+                if row.folder and "\x00" not in row.folder
             ]
 
         try:

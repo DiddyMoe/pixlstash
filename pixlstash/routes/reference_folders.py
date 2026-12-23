@@ -474,6 +474,9 @@ def create_router(server) -> APIRouter:
 
     def _require_usable_root(rf: ReferenceFolder) -> str:
         """Where *rf* leads on disk now; 400 when it may not be used there."""
+        # Before realpath, which raises on a NUL byte.
+        if "\x00" in rf.folder:
+            raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
         place = real_path(server.path_mapper.resolve(rf.folder))
         try:
             refusal = server.vault.reference_root_refusal(rf.folder, place)
