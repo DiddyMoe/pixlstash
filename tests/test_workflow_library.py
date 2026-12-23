@@ -18,6 +18,7 @@ because a rule shipped without them was found broken by measurement:
 """
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -1789,6 +1790,35 @@ def test_a_video_is_filed_exactly_as_a_picture_of_the_same_graph(store, writer):
         os.path.join(store.image_root, name)
     )
     assert find_comfy_workflow(embedded) == workflow
+
+
+@pytest.mark.parametrize("name", ["held.png", "held.mp4"])
+def test_a_file_another_program_holds_is_scanned_once_it_opens(store, name):
+    """The failed read is not remembered for the file, which has not changed."""
+    api, workflow = api_graph(TXT2IMG), ui_workflow(TXT2IMG)
+    if name.endswith(".png"):
+        write_png(Path(store.image_root), name, api=api)
+    else:
+        content = mp4_bytes(_video_tags(api, workflow))
+        (Path(store.image_root) / name).write_bytes(content)
+    picture_id = add_picture(store, name)
+    really_open = open
+
+    def held_open(file, *args, **kwargs):
+        if str(file).endswith(name):
+            raise OSError(errno.EBUSY, "Device or resource busy", str(file))
+        return really_open(file, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as held:
+        held.setattr("builtins.open", held_open)
+        run_extraction(store, [picture_id])
+    assert read_picture(store, picture_id).comfyui_models is None
+
+    run_extraction(store, [picture_id])
+
+    picture = read_picture(store, picture_id)
+    assert picture.workflow_instance_hash == instance_hash(api)
+    assert picture.comfyui_positive_prompt == "a lighthouse at dusk"
 
 
 @pytest.mark.parametrize(

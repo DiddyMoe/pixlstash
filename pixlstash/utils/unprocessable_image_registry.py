@@ -300,6 +300,43 @@ class UnprocessableImageRegistry:
             self._transient_misses.pop(int(picture_id), None)
             self._out_of_handles_reported = False
 
+    def leave_unread(self, picture_id: int, file_path: str) -> bool:
+        """Whether a stage that got nothing from *file_path* leaves the picture
+        for a later sweep instead of storing "nothing here".
+
+        The question every stage asks before it stores that value, because its
+        finder looks only for a missing one. ``True`` when the file cannot be
+        opened and the reason can end without the file changing: its location
+        is gone or the picture moved (:meth:`hold_if_unreachable`), or the read
+        failed in a way that clears by itself (:meth:`retry_after_read_error`).
+        Not the second once the registry holds the picture: the finder skips it
+        from then on.
+        """
+        error = self._read_error(file_path)
+        if error is not None:
+            if self.hold_if_unreachable(picture_id, file_path):
+                return True
+            if not self.is_suppressed(picture_id) and self.retry_after_read_error(
+                picture_id, file_path, error
+            ):
+                return True
+        self.read_succeeded(picture_id)
+        return False
+
+    @staticmethod
+    def _read_error(file_path: str) -> "OSError | None":
+        """What opening *file_path* raises, or ``None`` when it can be read.
+
+        Most loaders return ``None`` for any failure, so the reason is read here.
+        """
+        try:
+            require_regular_file(file_path)
+            with open(file_path, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            return exc
+        return None
+
     def mark_unprocessable(
         self,
         picture_id: "int | None",
@@ -341,13 +378,7 @@ class UnprocessableImageRegistry:
             )
             return False
         if error is None:
-            # Most loaders return None for any failure, so the reason is read here.
-            try:
-                require_regular_file(file_path)
-                with open(file_path, "rb") as handle:
-                    handle.read(1)
-            except OSError as exc:
-                error = exc
+            error = self._read_error(file_path)
         if error is not None:
             if self.retry_after_read_error(pid, file_path, error):
                 return False
@@ -432,12 +463,12 @@ class UnprocessableImageRegistry:
         """Hold *picture_id* if its file's location is gone; ``True`` if it is,
         or if the picture has moved from *file_path*.
 
-        The question every stage asks before it writes a "nothing here" value
-        for a file it could not read. ``True`` means skip the picture and write
-        nothing: it is held now, was held before by another stage, or the
-        registry is full. In the last case it is not held, so the next sweep
-        picks it again, but writing a sentinel would still be wrong. The
-        location is listed once, which on a dead mount is one timeout.
+        The part of :meth:`leave_unread` about a file that is not there. ``True``
+        means skip the picture and write nothing: it is held now, was held
+        before by another stage, or the registry is full. In the last case it is
+        not held, so the next sweep picks it again, but writing a sentinel would
+        still be wrong. The location is listed once, which on a dead mount is
+        one timeout.
 
         A picture PixlStash moved after the stage read its path is not held
         either: the next sweep reads it at the new one.

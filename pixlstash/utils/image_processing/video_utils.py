@@ -13,6 +13,7 @@ from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -267,6 +268,9 @@ class VideoUtils:
         (VideoHelperSuite), which is unpacked into its keys so every writer
         reads the same. MP4/MOV and WebM/Matroska are read; any other
         container, and a file that cannot be parsed, answers ``{}``.
+
+        Raises:
+            OSError: The machine cannot read the file just now.
         """
         try:
             require_regular_file(file_path)
@@ -277,6 +281,8 @@ class VideoUtils:
                 else:
                     tags = _mp4_tags(handle, file_size)
         except (OSError, struct.error, ValueError) as exc:
+            if read_error_is_transient(exc):
+                raise
             logger.warning(
                 "Could not read the container tags of %s, so it is read as "
                 "carrying none: %s",

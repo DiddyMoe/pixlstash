@@ -18,7 +18,6 @@ orientation at all and for one whose tag is unreadable. That is deliberate: the
 column has to describe what the renderers do, not what the container says.
 """
 
-import os
 import time
 
 from sqlmodel import Session, select
@@ -28,7 +27,10 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_NORMAL,
+    read_orientation,
+)
 from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
@@ -61,18 +63,19 @@ class OrientationTask(BaseTask):
             )
             if not file_path:
                 continue
-            # Held, not stored as 1, while its drive is unplugged: the finder
-            # looks only for a NULL orientation. Another stage may have held it
-            # first.
-            if not os.path.exists(
-                file_path
-            ) and self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
-                continue
             # read_orientation never raises: an unreadable or orientation-less
             # file reports 1, which is what the decoders assume anyway. Writing
             # that is what makes the probe terminate instead of re-selecting the
             # same rows for ever.
-            updates.append((int(pic.id), read_orientation(str(file_path))))
+            orientation = read_orientation(str(file_path))
+            # Not stored as 1 while its drive is unplugged or the machine cannot
+            # open it just now: the finder looks only for a NULL orientation.
+            if (
+                orientation == ORIENTATION_NORMAL
+                and self._db.unprocessable_images.leave_unread(pic.id, str(file_path))
+            ):
+                continue
+            updates.append((int(pic.id), orientation))
 
         if not updates:
             return {"changed_count": 0, "changed": []}

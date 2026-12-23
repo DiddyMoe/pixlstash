@@ -190,23 +190,11 @@ class QualityTask(BaseTask):
                 # Fallback: not preloaded (added after on_queued, or preload failed).
                 img = ImageUtils.load_image_reduced(file_path, self.FULL_IMAGE_MAX_SIDE)
             if img is None:
-                # A picture on an unplugged drive is held, not scored: the finder
-                # looks only for a missing score, so a sentinel would stay after
-                # the drive is back. Another stage may have held it first.
-                registry = self._db.unprocessable_images
-                if registry.hold_if_unreachable(pic.id, file_path):
+                # A picture on an unplugged drive, or one the machine cannot open
+                # just now, is not scored: the finder looks only for a missing
+                # score, so a sentinel would stay after the file is back.
+                if self._db.unprocessable_images.leave_unread(pic.id, file_path):
                     continue
-                # A file the machine cannot open just now keeps its score unset
-                # for the same reason, until the registry stops retrying it. Not
-                # once the registry holds it: the finder skips it from then on.
-                try:
-                    ImageUtils.require_readable(file_path)
-                except OSError as exc:
-                    if not registry.is_suppressed(
-                        pic.id
-                    ) and registry.retry_after_read_error(pic.id, file_path, exc):
-                        continue
-                registry.read_succeeded(pic.id)
                 skipped_pics.append(pic)
             else:
                 self._db.unprocessable_images.read_succeeded(pic.id)

@@ -162,10 +162,10 @@ class ComfyUIExtractionTask(BaseTask):
             revisit = pic.workflow_instance_hash is not None
 
             if not resolved or not os.path.exists(resolved):
-                # Held, not marked checked, while its drive is unplugged: the
-                # finder looks only for an unchecked picture. Another stage may
-                # have held it first.
-                if resolved and self._db.unprocessable_images.hold_if_unreachable(
+                # Not marked checked while its drive is unplugged or the machine
+                # cannot reach it just now: the finder looks only for an
+                # unchecked picture.
+                if resolved and self._db.unprocessable_images.leave_unread(
                     pic.id, resolved
                 ):
                     continue
@@ -199,6 +199,12 @@ class ComfyUIExtractionTask(BaseTask):
                     resolved,
                     exc,
                 )
+
+            registry = self._db.unprocessable_images
+            if embedded_metadata:
+                registry.read_succeeded(pic.id)
+            elif registry.leave_unread(pic.id, resolved):
+                continue
 
             # Always write at least "[]" so comfyui_models IS NULL remains the
             # "not yet checked" sentinel and this picture is never revisited.

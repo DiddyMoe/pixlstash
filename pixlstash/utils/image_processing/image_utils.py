@@ -40,6 +40,7 @@ from pixlstash.utils.image_processing.orientation import (
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -225,7 +226,17 @@ class ImageUtils:
             mtime = os.stat(file_path).st_mtime
         except OSError:
             return {}
-        return ImageUtils._extract_embedded_metadata_cached(file_path, mtime)
+        try:
+            return ImageUtils._extract_embedded_metadata_cached(file_path, mtime)
+        except (OSError, MemoryError) as exc:
+            # Only an error that can clear by itself is raised this far, so that
+            # this answer is not cached for the unchanged file.
+            logger.warning(
+                "Could not read the embedded metadata of %s just now: %s",
+                file_path,
+                exc,
+            )
+            return {}
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
@@ -268,6 +279,8 @@ class ImageUtils:
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
+            if read_error_is_transient(exc):
+                raise
             logger.warning("Failed to extract embedded metadata: %s", exc)
         return metadata
 

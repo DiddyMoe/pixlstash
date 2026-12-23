@@ -727,13 +727,111 @@ _score_steps = pytest.mark.parametrize(
 )
 
 
-@_score_steps
-def test_a_score_read_of_a_file_another_program_holds_is_retried(
-    tmp_path, monkeypatch, score, read_score
+class _CaptionIfItOpens:
+    """Captions a picture whose file loads and answers "" for any other."""
+
+    tagger_settings = {"active_description_plugin": "florence2"}
+
+    def generate_batch(self, pictures, engine_override=None, stop_event=None):
+        return {
+            pic.id: ""
+            if ImageUtils.load_image_or_video(pic.file_path) is None
+            else "a picture"
+            for pic in pictures
+        }
+
+
+class _TextOfFilesThatLoad:
+    """Leaves out a file that does not load. The other entry stands for the rest
+    of the batch: an answer with nothing in it is the reader failing."""
+
+    def read_text(self, paths):
+        return {
+            "another.jpg": [],
+            **{
+                path: []
+                for path in paths
+                if ImageUtils.load_image_or_video(path) is not None
+            },
+        }
+
+
+class _FaceStepWithoutAModel(FaceExtractionTask):
+    """Reads its pictures as ever, and finds no face in one that loads."""
+
+    def __init__(self, database, pictures):
+        super().__init__(
+            database, SimpleNamespace(keep_models_in_memory=True), pictures
+        )
+
+    def _init_insightface_app(self):
+        return None
+
+    def _run_task(self):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                FaceExtractionTask,
+                "detect_faces_in_images",
+                staticmethod(lambda _app, images: [[] for _ in images]),
+            )
+            super()._run_task()
+        for write in self.pending_writes:
+            write.result()
+
+
+_reading_steps = pytest.mark.parametrize(
+    "make_task, stored",
+    [
+        pytest.param(
+            lambda db, pic: QualityTask(db, [pic]),
+            lambda session, pid: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pid)
+            ).first(),
+            id="quality",
+        ),
+        pytest.param(
+            lambda db, pic: TextScoreTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).text_score,
+            id="text-score",
+        ),
+        pytest.param(
+            lambda db, pic: OrientationTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).orientation,
+            id="orientation",
+        ),
+        pytest.param(
+            lambda db, pic: DescriptionTask(db, _CaptionIfItOpens(), [pic]),
+            lambda session, pid: session.get(Picture, pid).description,
+            id="description",
+        ),
+        pytest.param(
+            lambda db, pic: OcrTask(db, _TextOfFilesThatLoad(), [pic]),
+            lambda session, pid: session.get(Picture, pid).ocr_text,
+            id="ocr",
+        ),
+        pytest.param(
+            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda session, pid: session.get(Picture, pid).comfyui_models,
+            id="comfyui",
+        ),
+        pytest.param(
+            lambda db, pic: _FaceStepWithoutAModel(db, [pic]),
+            lambda session, pid: session.exec(
+                select(Face.face_index).where(Face.picture_id == pid)
+            ).first(),
+            id="faces",
+        ),
+    ],
+)
+
+
+@_reading_steps
+def test_a_file_another_program_holds_is_left_for_a_later_sweep(
+    tmp_path, monkeypatch, make_task, stored
 ):
-    """A file another program holds just now keeps its score unset, so the
-    finder picks it again. Once the reads have failed the limit's number of
-    times, it gets -1.0 like any file that will not load."""
+    """A file another program holds just now gets no value, so the finder picks
+    the picture again. Once the reads have failed the limit's number of times,
+    it gets the "nothing here" value of any file that will not load."""
     path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
 
     def _open(file, *args, **kwargs):
@@ -742,25 +840,56 @@ def test_a_score_read_of_a_file_another_program_holds_is_retried(
         return open(file, *args, **kwargs)
 
     monkeypatch.setattr(
-        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
         # Format and size known, so the quality pass's size backfill does
         # not read the file as well.
         pic = SimpleNamespace(
-            id=pic_id, file_path=path, format="jpg", width=64, height=64
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+            description=None,
         )
         limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
 
-        scores = []
+        left_out = []
         for _ in range(limit):
-            score(vault.db, [pic])._run_task()
-            scores.append(
-                vault.db.run_task(lambda session: read_score(session, pic_id))
+            make_task(vault.db, pic)._run_task()
+            left_out.append(
+                vault.db.run_task(lambda session: stored(session, pic_id)) is None
             )
 
-        assert scores == [None] * (limit - 1) + [-1.0]
+        assert left_out == [True] * (limit - 1) + [False]
+
+
+@_reading_steps
+def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, stored):
+    """The steps share one count of failed reads in a row, so each of them ends
+    it when it reads the picture."""
+    path = str(tmp_path / "picture.jpg")
+    Image.new("RGB", (64, 64)).save(path, format="JPEG")
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+            description=None,
+        )
+        registry = vault.db.unprocessable_images
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1):
+            assert registry.retry_after_read_error(pic_id, path, _sharing_violation())
+
+        make_task(vault.db, pic)._run_task()
+
+        assert vault.db.run_task(lambda session: stored(session, pic_id)) is not None
+        assert registry.retry_after_read_error(pic_id, path, _sharing_violation())
 
 
 @_score_steps
@@ -779,7 +908,7 @@ def test_a_good_read_by_the_other_score_step_starts_the_count_again(
         return open(file, *args, **kwargs)
 
     monkeypatch.setattr(
-        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
@@ -815,7 +944,7 @@ def test_a_score_final_at_minus_one_leaves_room_to_count_the_next_picture(
         return open(file, *args, **kwargs)
 
     monkeypatch.setattr(
-        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         vault.db.unprocessable_images = UnprocessableImageRegistry(max_entries=1)
@@ -872,7 +1001,7 @@ def test_a_score_read_that_fails_once_the_picture_is_held_stores_minus_one(
         return open(file, *args, **kwargs)
 
     monkeypatch.setattr(
-        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
