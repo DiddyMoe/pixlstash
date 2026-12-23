@@ -2919,6 +2919,8 @@ def swapped(server, tmp_path, request):
     target, swap_at = {
         "settings": (settings, replaced),
         "library": (Path(server.vault.image_root), replaced),
+        "in the library": (Path(server.vault.image_root) / "album", replaced),
+        "reference folder": (settings / "more-refs", replaced),
         "other library": (tmp_path / "shelf" / "other", replaced),
         "holds a library": (tmp_path / "shelf", replaced),
         "above": (settings, replaced.parent),
@@ -2954,7 +2956,7 @@ def swapped(server, tmp_path, request):
         )
     finally:
         secret.unlink(missing_ok=True)
-        if place == "above":
+        if place in ("above", "in the library", "reference folder"):
             shutil.rmtree(secret.parent)
         if other is not None:
             server.library_registry.forget(other.id)
@@ -3508,8 +3510,31 @@ def test_a_stored_path_with_a_nul_does_not_stop_the_scan_or_delete_forever(
         assert answer.status_code == 400, answer.text
 
 
+_SWEEPS = ("start-up cleanup", "purge")
+
+
+def _sweep(server, sweep: str, picture_ids) -> dict[int, str]:
+    """Run one of the sweeps for missing files; the picture rows that are left."""
+    if sweep == "purge":
+        pictures = server.vault.db.run_immediate_read_task(
+            lambda session: [session.get(Picture, pid) for pid in picture_ids]
+        )
+        # With the folders the vault hands its work planner.
+        MissingFilePurgeTask(
+            database=server.vault.db,
+            pictures=pictures,
+            reference_folder_roots=lambda: server.vault.reference_folder_roots(
+                validated=False
+            ),
+            reference_folder_mount_points=server.vault.reference_folder_mount_points,
+        )._run_task()
+    else:
+        server._cleanup_missing_pictures()
+    return _picture_paths(server)
+
+
 @pytest.mark.parametrize("target_is_a_mount", [False, True])
-@pytest.mark.parametrize("sweep", ["start-up cleanup", "purge"])
+@pytest.mark.parametrize("sweep", _SWEEPS)
 def test_the_sweeps_keep_the_pictures_of_a_folder_replaced_by_a_link(
     server, swapped, monkeypatch, sweep, target_is_a_mount
 ):
@@ -3537,25 +3562,67 @@ def test_the_sweeps_keep_the_pictures_of_a_folder_replaced_by_a_link(
     # As the real one: the link itself is never a mount point.
     monkeypatch.setattr(os.path, "ismount", lambda path: str(path) in mounted)
 
-    if sweep == "purge":
-        pictures = server.vault.db.run_immediate_read_task(
-            lambda session: [session.get(Picture, pid) for pid in gone.values()]
-        )
-        MissingFilePurgeTask(
-            database=server.vault.db,
-            pictures=pictures,
-            reference_folder_roots=server.vault.reference_folder_roots,
-            reference_folder_mount_points=server.vault.reference_folder_mount_points,
-        )._run_task()
-    else:
-        server._cleanup_missing_pictures()
-
-    left = _picture_paths(server)
+    left = _sweep(server, sweep, gone.values())
     assert {name: pid in left for name, pid in gone.items()} == {
         "replaced": True,
         "ordinary": False,
         "linked": False,
     }
+
+
+@pytest.mark.parametrize("was_a_mount", [False, True])
+@pytest.mark.parametrize("sweep", _SWEEPS)
+@pytest.mark.parametrize(
+    "swapped", ["library", "in the library", "reference folder"], indirect=True
+)
+def test_the_sweeps_still_reap_a_deleted_picture_the_replaced_folder_leads_to(
+    server, swapped, sweep, was_a_mount
+):
+    """Only a picture stored under the replaced folder is out of reach. The place
+    the link leads to holds pictures of its own, stored under their own paths,
+    and one of those whose file was deleted is gone. The same when the scan had
+    recorded the replaced folder as a mount point."""
+    place = swapped.secret.parent
+    image_root = os.path.realpath(server.vault.image_root)
+    if place.is_relative_to(image_root):
+        stored, folder_id = os.path.relpath(place / "gone.png", image_root), None
+    else:
+        stored = str(place / "gone.png")
+        folder_id = _add_reference_folder(server, str(place))
+    deleted = _add_picture(server, stored, folder_id, format="png")
+    replaced_id = swapped.folder_ids["replaced"]
+    kept = _add_picture(
+        server,
+        str(swapped.folders["replaced"] / "gone.png"),
+        replaced_id,
+        format="png",
+    )
+    if was_a_mount:
+
+        def record_mount(session):
+            session.get(ReferenceFolder, replaced_id).mount_points = json.dumps(["."])
+            session.commit()
+
+        server.vault.db.run_task(record_mount)
+    swapped.swap()
+
+    left = _sweep(server, sweep, [deleted, kept])
+    assert (deleted in left, kept in left) == (False, True)
+
+
+@pytest.mark.parametrize("sweep", _SWEEPS)
+def test_a_folder_the_link_leads_to_is_not_what_an_unplugged_one_is_judged_by(
+    server, swapped, sweep
+):
+    """The link leads to a folder that holds another reference folder, on a drive
+    that is not plugged in. What the link leads to is there and is not empty, and
+    that says nothing about the pictures on the drive."""
+    unplugged = swapped.secret.parent / "unplugged"
+    folder_id = _add_reference_folder(server, str(unplugged))
+    away = _add_picture(server, str(unplugged / "away.png"), folder_id, format="png")
+    swapped.swap()
+
+    assert away in _sweep(server, sweep, [away])
 
 
 @pytest.mark.parametrize("swapped", ["library"], indirect=True)

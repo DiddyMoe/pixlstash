@@ -1174,8 +1174,10 @@ class Vault:
         A reference folder that was replaced by a link and is refused
         (:meth:`reference_root_refusal`) looks like an ordinary folder too, one
         without its pictures. It is given as stored, still a link, which is how
-        the verdicts tell it apart. An extra entry can only make a missing file
-        read as unreachable, which keeps it.
+        the verdicts tell it apart: only a file stored below that path is
+        unreachable. The mount points recorded in it are left out, because with
+        links resolved they would name the place the link leads to, and every
+        file deleted from there would read as unreachable.
 
         Raises:
             LibraryRootsUnavailable: The folder list, or the hub's library list
@@ -1210,11 +1212,12 @@ class Vault:
         mounts: list[str] = []
         for folder, recorded in rows:
             forms = self._reference_folder_forms(folder)
-            for relative in parse_mount_points(recorded):
-                mounts.extend(real_path(os.path.join(form, relative)) for form in forms)
             replaced = [form for form in forms if leads_elsewhere(form)]
             if replaced and self.reference_root_refusal(folder):
                 mounts.extend(replaced)
+                forms = [form for form in forms if form not in replaced]
+            for relative in parse_mount_points(recorded):
+                mounts.extend(real_path(os.path.join(form, relative)) for form in forms)
         return tuple(mounts)
 
     def library_picture_roots(self) -> tuple[str, ...]:

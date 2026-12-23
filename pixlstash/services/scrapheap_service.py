@@ -136,8 +136,10 @@ from pixlstash.services.workflow_ghost_service import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import (
     LibraryRootsUnavailable,
+    is_within,
     lexically_within,
     path_is_within,
+    plain_path,
 )
 from pixlstash.utils.reference_folder_validator import (
     leads_elsewhere,
@@ -1524,6 +1526,19 @@ class ScrapheapDeleteConfirmations:
             )
 
 
+def _is_stored_below(file_path: str, folder: str) -> bool:
+    """Whether *file_path* is spelled below *folder*, with no link followed.
+
+    Not :func:`lexically_within`, which also takes *folder* in its resolved
+    form: for a folder that is a link now, that is the place it leads to.
+    """
+    stored, below = (
+        os.path.normcase(os.path.normpath(plain_path(path)))
+        for path in (file_path, folder)
+    )
+    return is_within(stored, below)
+
+
 def file_location_is_unreachable(
     file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
 ) -> bool:
@@ -1551,8 +1566,10 @@ def file_location_is_unreachable(
     mount point the reference-folder scan recorded, and that is not mounted
     now, is therefore unreachable too. Mounts below the image root are not
     recorded. A reference folder that was replaced by a link and is refused is
-    listed with them, as the link it is now: what was in it is unreachable,
-    whether or not the link leads to a mount point.
+    listed with them, as the link it is now: a file stored below that path is
+    unreachable, whether or not the link leads to a mount point. A file stored
+    at any other path is judged as if the refused folder did not exist, also
+    when the link leads to the folder holding it.
 
     Args:
         file_path: Absolute path the file should be at.
@@ -1561,12 +1578,17 @@ def file_location_is_unreachable(
         mount_points: :meth:`Vault.reference_folder_mount_points`.
     """
     target = os.path.realpath(file_path)
+    # A recorded mount point is listed resolved, so a link is a refused folder.
+    refused = {mount for mount in mount_points if leads_elsewhere(mount)}
     away = next(
         (
             mount
             for mount in mount_points
-            if path_is_within(target, mount)
-            and (leads_elsewhere(mount) or not os.path.ismount(mount))
+            if (
+                _is_stored_below(file_path, mount)
+                if mount in refused
+                else path_is_within(target, mount) and not os.path.ismount(mount)
+            )
         ),
         None,
     )
@@ -1591,7 +1613,11 @@ def file_location_is_unreachable(
             logger.warning("%s; the file counts as unreachable, not deleted", exc)
             return True
     location = next(
-        (root for root in roots if path_is_within(target, root)),
+        (
+            root
+            for root in roots
+            if root not in refused and path_is_within(target, root)
+        ),
         os.path.dirname(target),
     )
     try:

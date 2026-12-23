@@ -3110,7 +3110,9 @@ and on the reads named in the list below:
   folder `mount_error`, also when the link appears while it runs.
   `Vault.reference_folder_mount_points()` also gives the refused folder as the
   link it is now, so every reader of that list takes its missing files as
-  unreachable, whether or not the link leads to a mount point.
+  unreachable, whether or not the link leads to a mount point. Only files
+  stored below that path are meant. A picture stored anywhere else, also in the
+  place the link leads to, is judged as if the refused folder did not exist.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**
   Once unplugged it leaves an ordinary-looking subfolder, possibly holding a
   guard file, so listing cannot tell it from a folder whose files were deleted.
