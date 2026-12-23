@@ -257,6 +257,12 @@ def test_a_description_reads_the_stored_conversion_once_it_lands(folders, hub):
     assert workflows_routes._manual_model_widgets(hub, workflow_id) == (
         ("control_net_name", "canny.safetensors"),
     )
+    # And a conversion that replaces it on the same version.
+    converted["1"]["inputs"]["control_net_name"] = "depth.safetensors"
+    set_manual_api_document(hub, [workflow_id], converted)
+    assert workflows_routes._manual_model_widgets(hub, workflow_id) == (
+        ("control_net_name", "depth.safetensors"),
+    )
 
 
 def test_a_workflow_type_follows_the_stored_conversion_once_it_lands(folders, hub):
@@ -302,6 +308,15 @@ def test_a_workflow_type_follows_the_stored_conversion_once_it_lands(folders, hu
     set_manual_api_document(hub, [workflow_id], converted)
     [after] = workflow_card_reads._manual_cards(hub, workflow_id)
     assert after.workflow_type == "img2img"
+    # Another conversion replaces it on the same version: that one is read now.
+    replaced = {
+        **converted,
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": 512}},
+    }
+    del replaced["1"]
+    set_manual_api_document(hub, [workflow_id], replaced)
+    [again] = workflow_card_reads._manual_cards(hub, workflow_id)
+    assert again.workflow_type == "txt2img"
 
 
 def test_a_cached_description_is_not_handed_to_a_workflow_reusing_the_id(folders, hub):

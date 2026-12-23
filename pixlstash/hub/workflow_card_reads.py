@@ -25,6 +25,7 @@ label mean the same thing for every variant of it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Optional
@@ -296,12 +297,10 @@ def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[C
             _manual_facts_of(
                 row["workflow_id"],
                 row["document"],
-                # And whether a conversion is stored: it lands on a version
-                # that may have been read already.
                 (
                     row["current_version"],
                     row["version_at"],
-                    row["api_document"] is not None,
+                    conversion_digest(row["api_document"]),
                 ),
                 row["api_document"],
             ),
@@ -312,9 +311,21 @@ def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[C
 # ``{workflow id: (version, (workflow_type, traits), reference_inputs,
 # sheet_layout)}``: one entry per manual
 # workflow, replaced when a save makes a new version (`hub/workflow_versions.py`)
-# and dropped when the workflow is (`_manual_cards`), so no document is held
-# and an old version is never described.
+# or another conversion is stored, and dropped when the workflow is
+# (`_manual_cards`), so no document is held and an old version is never described.
 _MANUAL_FACTS: dict[str, tuple[object, tuple, int, bool]] = {}
+
+
+def conversion_digest(api_document: Optional[str]) -> Optional[str]:
+    """Names the stored conversion *api_document* in a cache key; ``None`` for none.
+
+    A conversion lands on a version that may have been read already, and a later
+    one replaces it there (``workflow_group_writes.set_manual_api_document``):
+    neither changes the version's number or time, so only its text tells.
+    """
+    if not api_document:
+        return None
+    return hashlib.sha256(api_document.encode("utf-8")).hexdigest()
 
 
 def _manual_facts_of(
@@ -325,7 +336,7 @@ def _manual_facts_of(
 ) -> tuple[Optional[str], Optional[tuple[str, ...]]]:
     """``(workflow_type, traits)`` of a manual workflow, parsed once per version.
 
-    *version* names the current version: ``(number, stored at, converted)``
+    *version* names what was read: ``(number, stored at, conversion digest)``
     from the grid, the time because a workflow made from a file reuses its id
     (`hub/workflow_group_convert.py`), so a deleted one's version 1 and its
     successor's differ only in when they were stored. *api_document* is the
