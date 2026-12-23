@@ -323,8 +323,8 @@ describe("removing a selection from the open person", () => {
     { id: 5, stack_id: null, tags: [] },
   ];
 
-  async function preparePerson(selected) {
-    await prepareGrid();
+  async function preparePerson(selected, stubs) {
+    await prepareGrid(stubs);
     const grid = wrapper.vm.$.setupState;
     useSelectionStore().selectedCharacter = 9;
     await flushPromises();
@@ -366,6 +366,35 @@ describe("removing a selection from the open person", () => {
     expect(apiDelete.mock.calls.map(([, config]) => config.data)).toEqual([
       { picture_ids: [1] },
     ]);
+  });
+
+  // Unticking the person in a menu is the same removal, and only the grid knows
+  // which cards are closed stacks.
+  it("tells the person picker of both menus which selected cards are closed stacks", async () => {
+    const slots = (...names) => ({
+      template: `<div>${names.map((n) => `<slot name="${n}" :props="{}" />`).join("")}<slot /></div>`,
+    });
+    const grid = await preparePerson([1, 3, 5], {
+      GridActionPill: slots("selection"),
+      ImageGridContextMenu: false,
+      SelectionBar: false,
+      SelectionMenu: false,
+      Tooltip: slots("activator"),
+      teleport: true,
+    });
+    grid.contextMenuVisible = true;
+    await flushPromises();
+    const told = () =>
+      wrapper
+        .findAllComponents({ name: "AddToEntityControl" })
+        .filter((picker) => picker.props("type") === "character")
+        .map((picker) => picker.props("closedStackIds"));
+
+    expect(told()).toEqual([[1], [1]]);
+
+    grid.loadFoldsStacks = false;
+    await flushPromises();
+    expect(told()).toEqual([[], []]);
   });
 });
 

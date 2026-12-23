@@ -14,6 +14,7 @@ vi.mock("../../utils/apiClient", async () => {
     API_BASE_URL: "/api/v1",
     apiClient: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
     isReadOnly: ref(false),
+    newOperationBatchId: () => "cli-1",
     onSessionReset: () => () => {},
     sessionContext: ref(null),
   };
@@ -146,20 +147,32 @@ describe("the pinned person block", () => {
 });
 
 describe("unticking a person", () => {
-  // The grid passes a closed stack as its cover. The lightbox shows one picture
-  // and turns the expansion off.
-  it.each([[true], [false]])("asks for whole stacks: %s", async (expandStacks) => {
+  async function untick(props) {
     membership.character_assignments = { 8: ["10", "11"] };
     membership.pictures_with_faces = ["10", "11"];
-    const wrapper = await openPicker({ type: "character", expandStacks });
+    removeCharacterFaces.mockClear();
+    const wrapper = await openPicker({ type: "character", ...props });
     await wrapper
       .findAll(".ate-item")
       .find((b) => b.text().includes("Juno"))
       .trigger("click");
     await flushPromises();
-    expect(removeCharacterFaces).toHaveBeenLastCalledWith(8, ["10", "11"], {
-      expandStacks,
-    });
     wrapper.unmount();
+    return removeCharacterFaces.mock.calls;
+  }
+
+  // Under a sort that does not fold stacks every member is its own card, so
+  // the pictures beside it in its stack were not picked.
+  it("takes only the pictures named when none is a closed stack", async () => {
+    const calls = await untick();
+    expect(calls).toEqual([[8, ["10", "11"], { batchId: "cli-1" }]]);
+  });
+
+  it("takes a closed stack whole and a single picture alone, as one undo step", async () => {
+    const calls = await untick({ closedStackIds: [10] });
+    expect(calls).toEqual([
+      [8, ["10"], { expandStacks: true, batchId: "cli-1" }],
+      [8, ["11"], { batchId: "cli-1" }],
+    ]);
   });
 });
