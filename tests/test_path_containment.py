@@ -3405,6 +3405,40 @@ def test_delete_forever_does_not_take_a_library_file_through_a_replaced_folder(
     assert not own.exists()
 
 
+def test_delete_forever_does_not_take_a_library_file_through_a_linked_sub_folder(
+    server, tmp_path
+):
+    """A folder below the reference folder is the link, and the library holds a
+    copy of the picture, so path and content both fit. Positive controls: the
+    file in an ordinary sub-folder goes, and so does one in a sub-folder that is
+    a link to an ordinary place."""
+    folder = tmp_path / "refs"
+    inside = Path(server.vault.image_root) / "inside"
+    targets = {"library": inside, "ordinary": tmp_path / "ordinary"}
+    for sub in ("library", "ordinary", "real"):
+        _write_png(str(folder / sub / "copy.png"))
+    _add_reference_folder(server, str(folder))
+    sha = ImageUtils.calculate_hash_from_file_path(str(folder / "real" / "copy.png"))
+    for sub, target in targets.items():
+        _write_png(str(target / "copy.png"))
+        _swap_for_link(folder / sub, target)
+
+    remove_picture_files_and_reconcile_ledger(
+        server.vault,
+        [
+            (number, str(folder / sub / "copy.png"), True, sha)
+            for number, sub in enumerate(("library", "ordinary", "real"), 1)
+        ],
+        set(),
+    )
+
+    kept = (inside / "copy.png").is_file()
+    shutil.rmtree(inside)
+    assert kept
+    assert not (targets["ordinary"] / "copy.png").exists()
+    assert not (folder / "real" / "copy.png").exists()
+
+
 def test_caption_files_are_not_written_through_a_replaced_folder(server, swapped):
     """A caption edit writes beside the picture. It writes nothing beside
     PixlStash's own files, and still does in the two ordinary folders."""

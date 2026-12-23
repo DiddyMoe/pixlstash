@@ -107,7 +107,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from sqlalchemy import and_, delete, or_, update
 from sqlmodel import Session, select
@@ -139,7 +139,10 @@ from pixlstash.utils.path_utils import (
     lexically_within,
     path_is_within,
 )
-from pixlstash.utils.reference_folder_validator import leads_elsewhere
+from pixlstash.utils.reference_folder_validator import (
+    leads_elsewhere,
+    reference_link_refusal,
+)
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -1643,6 +1646,7 @@ def remove_picture_files(
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
     keep: Optional[Callable[[str], bool]] = None,
+    data_folders: Iterable[str] = (),
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1654,7 +1658,9 @@ def remove_picture_files(
     reported as unconfirmed and the ledger is corrected so restore can still
     resurrect the row. The path is judged as it is spelled, like a served one:
     a reference folder that was replaced by a link into the library leaves its
-    pictures' paths naming library files, which are not theirs to delete.
+    pictures' paths naming library files, which are not theirs to delete. A
+    sub-folder replaced that way passes that check, so the folder a reference
+    file is really in is judged too (:func:`reference_link_refusal`).
 
     Args:
         image_root: The vault's image root. Relative paths resolve under it.
@@ -1669,6 +1675,7 @@ def remove_picture_files(
             under an unplugged drive is not reported as removed.
         keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
             it answers ``True`` for is a picture and stays.
+        data_folders: :meth:`Vault.data_folders`.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1703,6 +1710,26 @@ def remove_picture_files(
             )
             _unconfirmed(rel_path)
             continue
+        if (
+            file_path
+            and os.path.isfile(file_path)
+            and not lexically_within(file_path, (image_root,))
+        ):
+            # The folder, not the file: a link in place of the file is removed
+            # itself, and its target stays.
+            refusal = reference_link_refusal(
+                os.path.dirname(file_path), data_folders, reference_roots
+            )
+            if refusal:
+                logger.error(
+                    "Delete-forever: keeping the file for picture id=%s at %s: %s. "
+                    "The row is purged and the ledger records the file as kept.",
+                    pic_id,
+                    file_path,
+                    refusal,
+                )
+                _unconfirmed(rel_path)
+                continue
         if (
             file_path
             and os.path.isfile(file_path)
@@ -1869,6 +1896,7 @@ def remove_picture_files_and_reconcile_ledger(
     try:
         reference_roots = vault.reference_folder_roots()
         mount_points = vault.reference_folder_mount_points()
+        data_folders = vault.data_folders()
     except LibraryRootsUnavailable as exc:
         # Empty is the safe answer *here*, and only here: the roots are an
         # allowlist of places this unattended os.remove may follow a stored
@@ -1885,7 +1913,7 @@ def remove_picture_files_and_reconcile_ledger(
             vault.image_root,
             exc,
         )
-        reference_roots = mount_points = ()
+        reference_roots = mount_points = data_folders = ()
     # A file at a render's name may be a picture the owner renamed there, and
     # stays.
     try:
@@ -1910,6 +1938,7 @@ def remove_picture_files_and_reconcile_ledger(
         reference_roots,
         mount_points,
         lambda stored: pictures is None or stored.casefold() in pictures,
+        data_folders,
     )
     if unconfirmed:
         vault.db.run_task(
