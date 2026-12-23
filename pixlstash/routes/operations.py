@@ -70,14 +70,16 @@ class OperationPicturesResponse(BaseModel):
 
 
 class UndoSkippedPart(BaseModel):
-    """One kind of part an undo or redo had nothing left to write to."""
+    """One kind of part an undo or redo did not write back."""
 
     # ``picture`` (deleted for good), ``face`` (no longer exists), or ``set``,
-    # ``project``, ``person`` or ``pending`` (the target was deleted since).
+    # ``project``, ``person`` or ``pending`` (the target was deleted since), or
+    # ``description`` (written since, so the later text is kept).
     kind: str
     # How many pictures or faces of this kind were skipped.
     count: int
-    # The deleted sets, projects or people they named; empty for the first two.
+    # The deleted sets, projects or people they named; empty for a picture, a
+    # face and a description.
     target_ids: list[int] = []
 
 
@@ -94,10 +96,10 @@ class UndoResultResponse(BaseModel):
     # OUT of it. Both are empty for a pure metadata undo.
     scrapheaped_picture_ids: list[int] = []
     restored_picture_ids: list[int] = []
-    # One entry per kind of part with nothing left to write to: a set,
-    # project or person deleted since, or a picture deleted for good. The
-    # restore applies the rest. ``nothing_applied`` is true when that left no
-    # picture changed.
+    # One entry per kind of part not written back: a set, project or person
+    # deleted since, a picture deleted for good, or a description written
+    # since. The restore applies the rest. ``nothing_applied`` is true when
+    # that left no picture changed.
     skipped: list[UndoSkippedPart] = []
     nothing_applied: bool = False
 
