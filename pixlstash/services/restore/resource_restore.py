@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     PictureSetProjectMember,
     PictureStack,
     Project,
+    ReferenceFolder,
     Tag,
 )
 from pixlstash.event_types import EventType
@@ -231,6 +232,18 @@ def _refuse_changes_to_locked_sets(
         enforce_set_not_locked(
             session, session.get(PictureSet, set_id), "add pictures to a locked set"
         )
+
+
+def _in_removed_reference_folder(picture: Picture, folder_ids: set[int]) -> bool:
+    """Whether the live library no longer has *picture*'s reference folder.
+
+    Removing a reference folder keeps its files, so the file being there does
+    not make the picture restorable: its row would name a folder that is gone.
+    """
+    return (
+        picture.reference_folder_id is not None
+        and picture.reference_folder_id not in folder_ids
+    )
 
 
 def _project_ids_of(parent: dict) -> set[int]:
@@ -646,6 +659,7 @@ class ResourceRestoreMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
+        folder_ids = self._live_reference_folder_ids()
         snap_engine = snapshot_engine(abs_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -673,8 +687,10 @@ class ResourceRestoreMixin:
                 else:
                     picture_ids = []
 
-                # Filter to pictures whose files exist on disk.
+                # Filter to pictures whose files exist on disk, and whose
+                # reference folder is still there.
                 valid_picture_ids: list[int] = []
+                removed_folder_count = 0
                 for pid in picture_ids:
                     pic = snap_session.get(Picture, pid)
                     if pic is None:
@@ -696,7 +712,22 @@ class ResourceRestoreMixin:
                         except Exception:
                             report.missing_files_count += 1
                             continue
+                    if _in_removed_reference_folder(pic, folder_ids):
+                        removed_folder_count += 1
+                        continue
                     valid_picture_ids.append(pid)
+                if removed_folder_count:
+                    report.errors.append(
+                        f"Skipped {removed_folder_count} picture(s) whose "
+                        "reference folder was removed from the library."
+                    )
+                    logger.info(
+                        "RestoreService: skipping %d picture(s) of a removed "
+                        "reference folder during %s %s restore.",
+                        removed_folder_count,
+                        resource_type,
+                        resource_id,
+                    )
 
                 # Honor the permanent-deletion ledger: never resurrect a
                 # picture whose file or content hash was permanently deleted,
@@ -784,6 +815,12 @@ class ResourceRestoreMixin:
         report.upserted_count = upserted
         return report
 
+    def _live_reference_folder_ids(self) -> set[int]:
+        """Return the ids of the reference folders the live library has."""
+        return self._vault.db.run_immediate_read_task(
+            lambda session: set(session.exec(select(ReferenceFolder.id)).all())
+        )
+
     def _collect_batch_candidate_parents(
         self,
         upgraded_snapshot: str,
@@ -821,6 +858,7 @@ class ResourceRestoreMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
+        folder_ids = self._live_reference_folder_ids()
         snap_engine = snapshot_engine(upgraded_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -842,7 +880,8 @@ class ResourceRestoreMixin:
                     else:
                         picture_ids = []
 
-                    # Filter to pictures whose files exist on disk.
+                    # Filter to pictures whose files exist on disk, and whose
+                    # reference folder is still there.
                     valid_pids: list[int] = []
                     for pid in picture_ids:
                         pic = snap_session.get(Picture, pid)
@@ -864,6 +903,8 @@ class ResourceRestoreMixin:
                                     exc,
                                 )
                                 continue
+                        if _in_removed_reference_folder(pic, folder_ids):
+                            continue
                         valid_pids.append(pid)
 
                     snap_rows = self._collect_rows_for_upsert(

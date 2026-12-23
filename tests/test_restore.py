@@ -1988,6 +1988,66 @@ def test_a_restored_person_is_not_filed_under_a_newer_project_with_the_old_id(
     assert _filed_under(server, person, album) == [(None, [])] * 2
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_restore_leaves_out_pictures_of_a_removed_reference_folder(
+    server, tmp_path, batch
+):
+    """Removing a reference folder keeps its files, so the pictures look
+    restorable. The rest of the set is restored, the person who is only on the
+    skipped picture is not asked about, and the report names the omission."""
+    _create_file(server, "own.jpg")
+    own = _add_picture(server, filename="own.jpg")
+    file_path = tmp_path / "indexed.jpg"
+    file_path.touch()
+    person, reference_set = _add_person_with_reference_set(server, "Ada")
+
+    def _setup(session):
+        folder = ReferenceFolder(folder=str(tmp_path), label="r", status="active")
+        album = PictureSet(name="Album")
+        session.add_all([folder, album])
+        session.flush()
+        indexed = Picture(file_path=str(file_path), reference_folder_id=folder.id)
+        session.add(indexed)
+        session.flush()
+        session.add(Face(picture_id=indexed.id, face_index=0, character_id=person))
+        session.add_all(
+            PictureSetMember(picture_id=pid, set_id=album.id)
+            for pid in (own.id, indexed.id)
+        )
+        session.commit()
+        return folder.id, album.id, indexed.id
+
+    folder_id, album, indexed = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _remove(session):
+        # What DELETE /reference-folders/{id} does.
+        session.delete(session.get(Picture, indexed))
+        session.delete(session.get(ReferenceFolder, folder_id))
+        session.delete(session.get(PictureSetMember, (album, own.id)))
+        session.commit()
+
+    server.vault.db.run_task(_remove)
+    _delete_person_with_reference_set(server, person, reference_set)
+
+    service = server.vault.restore_service
+    if batch:
+        report = service.restore_batch(cp.id, [{"type": "picture_set", "id": album}])
+    else:
+        report = service.restore_resource(cp.id, "picture_set", album)
+
+    assert report.errors == [
+        "Skipped 1 picture(s) whose reference folder was removed from the library."
+    ]
+    members = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == album)
+        ).all()
+    )
+    assert members == [own.id]
+    assert _get_picture(server, indexed) is None
+
+
 # ---------------------------------------------------------------------------
 # Concurrent restore is rejected with RestoreInProgressError (C2 guardrail)
 # ---------------------------------------------------------------------------
