@@ -393,6 +393,23 @@ describe("the view's stats", () => {
     ]);
   });
 
+  it("count under the model, LoRA, Workflow, Impossible tags and Stacks filters, as the grid shows", async () => {
+    const filters = useFilterStore();
+    filters.comfyuiModelFilter = ["flux.safetensors", "sdxl.safetensors"];
+    filters.comfyuiLoraFilter = ["detail.safetensors"];
+    filters.workflowFilter = [{ id: "auto:x", lora: "lora-ref" }];
+    filters.impossibleSources = ["no_face"];
+    filters.stackStateFilter = "stacked";
+    mountRail();
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors" +
+        "&comfyui_lora=detail.safetensors" +
+        "&workflow=auto%3Ax&workflow_lora=lora-ref" +
+        "&impossible_tag_source=no_face&stack_state=stacked",
+    ]);
+  });
+
   it("count one face cluster of the person, as the grid shows", async () => {
     useSelectionStore().selectedCharacter = "5";
     useFilterStore().faceClusterFilter = {
@@ -404,21 +421,6 @@ describe("the view's stats", () => {
     await flush();
     expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
       "character_id=5&face_cluster=2&face_cluster_threshold=0.6",
-    ]);
-  });
-
-  it("count under the model, LoRA, Impossible tags and Stacks filters, as the grid shows", async () => {
-    const filters = useFilterStore();
-    filters.comfyuiModelFilter = ["flux.safetensors", "sdxl.safetensors"];
-    filters.comfyuiLoraFilter = ["detail.safetensors"];
-    filters.impossibleSources = ["no_face"];
-    filters.stackStateFilter = "stacked";
-    mountRail();
-    await flush();
-    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
-      "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors" +
-        "&comfyui_lora=detail.safetensors" +
-        "&impossible_tag_source=no_face&stack_state=stacked",
     ]);
   });
 

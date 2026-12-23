@@ -78,12 +78,14 @@ class PictureStatsParams:
     assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
     colour_filter: list[str] | None = None
-    imported_since: datetime | None = None
-    created_from: datetime | None = None
-    created_before: datetime | None = None
     comfyui_models_filter: list[str] | None = None
     comfyui_loras_filter: list[str] | None = None
     impossible_sources: list[str] | None = None
+    # None is no workflow filter; an empty list matches nothing.
+    workflow_structural_hashes: list[str] | None = None
+    imported_since: datetime | None = None
+    created_from: datetime | None = None
+    created_before: datetime | None = None
 
 
 def _empty_stats() -> dict:
@@ -275,6 +277,7 @@ def _build_filtered_picture_subquery(
         face_filter=params.face_filter,
         stack_state=params.stack_state,
         impossible_sources=params.impossible_sources,
+        workflow_structural_hashes=params.workflow_structural_hashes,
         apply_deleted_filter=False,
     ).apply(pic_q, stack_scope)
     # The grid's ComfyUI clauses, which OR the names within a list.  No stack

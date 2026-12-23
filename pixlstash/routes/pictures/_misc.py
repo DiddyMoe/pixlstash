@@ -74,6 +74,7 @@ from ._helpers import (
     _fetch_hidden_picture_ids,
     _narrow_stack_fields,
 )
+from ._listing import _resolve_workflow_filter
 
 
 logger = get_logger(__name__)
@@ -1399,6 +1400,13 @@ def register_routes(router, server):
             comfyui_models_filter=_predicate_filter.comfyui_models_filter,
             comfyui_loras_filter=_predicate_filter.comfyui_loras_filter,
             impossible_sources=_predicate_filter.impossible_sources,
+            workflow_structural_hashes=_resolve_workflow_filter(
+                server,
+                {
+                    "workflow": request.query_params.getlist("workflow") or None,
+                    "workflow_lora": request.query_params.get("workflow_lora"),
+                },
+            ),
             confidence_tag=confidence_tag,
             confidence_above=confidence_above,
             confidence_below=confidence_below,

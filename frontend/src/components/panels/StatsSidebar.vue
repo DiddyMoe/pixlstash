@@ -36,6 +36,7 @@ import {
   dateFilterParams,
   faceClusterFilterParams,
   useFilterStore,
+  workflowFilterParams,
 } from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useProjectStore } from "../../stores/useProjectStore";
@@ -559,6 +560,9 @@ function buildQueryParams() {
   );
   (filterStore.comfyuiLoraFilter || []).forEach((l) =>
     params.append("comfyui_lora", l),
+  );
+  workflowFilterParams(filterStore.workflowFilter).forEach(([name, value]) =>
+    params.append(name, value),
   );
 
   if (filterStore.minScoreFilter != null)
