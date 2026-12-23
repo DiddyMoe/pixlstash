@@ -12,6 +12,7 @@ import gc
 import os
 import shutil
 import time
+from collections.abc import Sequence
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Optional
@@ -19,6 +20,7 @@ from typing import Optional
 from sqlmodel import Session, select
 from sqlalchemy import (
     delete as sa_delete,
+    or_ as sa_or,
     select as sa_select,
     update as sa_update,
 )
@@ -49,7 +51,7 @@ from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
-from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 
 from ._models import (
     RestoreInProgressError,
@@ -1091,7 +1093,7 @@ class FullRestoreMixin:
             )
         return missing, total
 
-    def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:
+    def _load_deleted_file_index(self, *conditions) -> tuple[set[str], set[str]]:
         """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).
 
         These identify content the user has *permanently* deleted (see
@@ -1112,6 +1114,9 @@ class FullRestoreMixin:
         predate the distinction and are treated as genuinely deleted so the
         never-resurrect guarantee holds for them.
 
+        Args:
+            conditions: Further conditions on the rows; none reads all of them.
+
         Returns:
             ``(path_shas, pixel_shas)`` - path and content hashes recorded as
             permanently deleted (file actually removed from disk).
@@ -1120,7 +1125,7 @@ class FullRestoreMixin:
         def _load(session: Session) -> tuple[set[str], set[str]]:
             rows = session.execute(
                 sa_select(DeletedFileLog.path_sha, DeletedFileLog.pixel_sha).where(
-                    DeletedFileLog.file_removed.is_(True)
+                    DeletedFileLog.file_removed.is_(True), *conditions
                 )
             ).all()
             path_shas = {ps for ps, _ in rows if ps}
@@ -1181,6 +1186,35 @@ class FullRestoreMixin:
             ):
                 matched.add(pid)
         return matched
+
+    def _permanently_deleted_among(
+        self, snap_session: Session, picture_ids: Sequence[int]
+    ) -> set[int]:
+        """Return which of these snapshot pictures are permanently deleted.
+
+        The match of ``_match_deleted_picture_ids``, but only these pictures and
+        their own ledger rows are read. The ledger is read on every call, so an
+        item of a batch sees what was deleted since the batch began.
+        """
+        deleted: set[int] = set()
+        # Half a chunk: each picture puts two hashes into the ledger query.
+        for chunk in chunked(picture_ids, SQLITE_ID_CHUNK // 2):
+            rows = snap_session.execute(
+                sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
+                    Picture.id.in_(chunk)
+                )
+            ).all()
+            paths = {pid: DeletedFileLog.hash_path(fp) for pid, fp, _ in rows if fp}
+            pixels = {pid: sha for pid, _, sha in rows if sha}
+            path_shas, pixel_shas = self._load_deleted_file_index(
+                sa_or(
+                    DeletedFileLog.path_sha.in_(list(paths.values())),
+                    DeletedFileLog.pixel_sha.in_(list(pixels.values())),
+                )
+            )
+            deleted.update(pid for pid, sha in paths.items() if sha in path_shas)
+            deleted.update(pid for pid, sha in pixels.items() if sha in pixel_shas)
+        return deleted
 
     def _find_permanently_deleted_ids(
         self, abs_snapshot: str, path_shas: set[str], pixel_shas: set[str]
