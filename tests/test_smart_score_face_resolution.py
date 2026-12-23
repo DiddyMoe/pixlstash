@@ -3,6 +3,8 @@
 A face crop and the picture it was cut from share the face's pixels, so they must
 get the same resolution credit; a change to a picture's face boxes must clear its
 stored score; and a score computed before a face change must not be written over it.
+The last two hold for the quality metrics, the text score and the aesthetic score as
+well: a new picture gets them from tasks that run beside the scorer.
 """
 
 import json
@@ -13,12 +15,15 @@ import numpy as np
 import pytest
 from sqlmodel import select
 
-from pixlstash.db_models import Face, Picture
+from pixlstash.db_models import Face, Picture, Quality
 from pixlstash.scoring import fetch_main_face_mpx
 from pixlstash.scoring.smart_score import _STORED_FACE_BOX_SCALE
 from pixlstash.server import Server
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
+from pixlstash.tasks.text_score_task import TextScoreTask
+from pixlstash.utils.quality.quality_utils import QualityUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 
 
@@ -236,6 +241,47 @@ def test_a_score_computed_before_a_face_change_is_not_written(server):
     )
     assert persisted == [pic_id]
     assert _smart_score(server, pic_id) == 4.0
+
+
+def _measure_quality(session, pic_id):
+    pic = session.get(Picture, pic_id)
+    QualityUtils(None).update_quality(session, [pic], [Quality(sharpness=0.1)])
+
+
+def _measure_text(session, pic_id):
+    TextScoreTask._persist_text_scores(session, [(pic_id, 0.9)])
+
+
+def _embed(session, pic_id):
+    embedding = session.get(Picture, pic_id).image_embedding
+    ImageEmbeddingTask._save_results(session, [(pic_id, embedding, 2.0, None)])
+
+
+_METRIC_WRITERS = pytest.mark.parametrize(
+    "write_metric", [_measure_quality, _measure_text, _embed]
+)
+
+
+@_METRIC_WRITERS
+def test_a_metric_stored_after_the_score_clears_it(server, write_metric):
+    pic_id = _make_picture(server, f"late{write_metric.__name__}.png")
+    server.vault.db.run_task(write_metric, pic_id)
+    assert _smart_score(server, pic_id) is None
+
+
+@_METRIC_WRITERS
+def test_a_score_computed_before_a_metric_was_stored_is_not_written(
+    server, write_metric
+):
+    pic_id = _make_picture(server, f"cas{write_metric.__name__}.png", score=None)
+    before = server.vault.db.run_task(
+        lambda s: SmartScoreTask._input_signature(s, [pic_id])
+    )
+    server.vault.db.run_task(write_metric, pic_id)
+    persisted = server.vault.db.run_task(
+        SmartScoreTask._persist_scores, {pic_id: 4.0}, before
+    )
+    assert (persisted, _smart_score(server, pic_id)) == ([], None)
 
 
 def test_a_picture_loaded_in_the_session_sees_the_cleared_score(server):

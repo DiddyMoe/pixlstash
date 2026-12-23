@@ -153,12 +153,13 @@ class QualityUtils:
         # finder treats size_bin_index IS NULL as the sole pending-work
         # indicator (see LikenessParameterUtils.find_next_work), so clearing the
         # blob without clearing the index would leave the picture invisible to
-        # the finder and its likeness_parameters permanently NULL.
+        # the finder and its likeness_parameters permanently NULL.  A smart
+        # score made without these metrics is redone too.
         session.exec(delete(Quality).where(Quality.picture_id.in_(surviving_ids)))
         session.exec(
             sa_update(Picture)
             .where(Picture.id.in_(surviving_ids))
-            .values(likeness_parameters=None, size_bin_index=None)
+            .values(likeness_parameters=None, size_bin_index=None, smart_score=None)
         )
 
         for pic, quality in zip(pics, qualities):

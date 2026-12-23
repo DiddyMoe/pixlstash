@@ -239,14 +239,33 @@ class SmartScoreTask(BaseTask):
 
     @staticmethod
     def _input_signature(session: Session, picture_ids: list) -> dict:
-        """``{picture_id: (anomaly signature, main face megapixels)}`` for the CAS.
+        """``{picture_id: (anomaly signature, main face megapixels, metrics)}`` for
+        the CAS.
 
-        The two scorer inputs another writer can move mid-batch: a tag edit, and face
-        extraction or a face edit (the face sets the resolution term).
+        The scorer inputs another writer can move mid-batch: a tag edit, face
+        extraction or a face edit (the face sets the resolution term), and the
+        embedding, text score and quality tasks, which a new picture goes
+        through at the same time as this one.
         """
         anomaly = anomaly_state_signature(session, picture_ids)
         faces = fetch_main_face_mpx(session, picture_ids)
-        return {pid: (anomaly.get(pid), faces.get(pid)) for pid in picture_ids}
+        metrics = {
+            pid: tuple(values)
+            for pid, *values in session.exec(
+                select(
+                    Picture.id,
+                    Picture.aesthetic_score,
+                    Picture.text_score,
+                    *Quality.__table__.c,
+                )
+                .outerjoin(Quality, Quality.picture_id == Picture.id)
+                .where(Picture.id.in_(picture_ids))
+            )
+        }
+        return {
+            pid: (anomaly.get(pid), faces.get(pid), metrics.get(pid))
+            for pid in picture_ids
+        }
 
     @staticmethod
     def _persist_scores(session: Session, id_to_score: dict, before: dict) -> list[int]:
@@ -329,7 +348,7 @@ class SmartScoreTask(BaseTask):
         session.commit()
         if skipped:
             logger.info(
-                "SmartScoreTask: persisted %d score(s); skipped %d whose anomaly state "
+                "SmartScoreTask: persisted %d score(s); skipped %d whose inputs "
                 "changed during scoring (left NULL for recompute).",
                 len(to_write),
                 skipped,
