@@ -37,6 +37,7 @@ vi.mock("../../api/projects", () => ({
 }));
 
 import AddToEntityControl from "./AddToEntityControl.vue";
+import { removeCharacterFaces } from "../../api/characters";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 
 const PEOPLE = [
@@ -54,13 +55,14 @@ beforeEach(() => {
   membership.character_assignments = {};
 });
 
-async function openPicker() {
+async function openPicker(props = {}) {
   const wrapper = mount(AddToEntityControl, {
     props: {
       type: "set",
       subjectIds: ["10", "11"],
       backendUrl: "http://x",
       allowCreate: true,
+      ...props,
     },
     global: {
       stubs: { "v-icon": true, Tooltip: true, teleport: true },
@@ -139,6 +141,25 @@ describe("the pinned person block", () => {
       .find((b) => b.text() === "New set…");
     await create.trigger("click");
     expect(wrapper.emitted("create")).toEqual([[{ characterId: null, name: "" }]]);
+    wrapper.unmount();
+  });
+});
+
+describe("unticking a person", () => {
+  // The grid passes a closed stack as its cover. The lightbox shows one picture
+  // and turns the expansion off.
+  it.each([[true], [false]])("asks for whole stacks: %s", async (expandStacks) => {
+    membership.character_assignments = { 8: ["10", "11"] };
+    membership.pictures_with_faces = ["10", "11"];
+    const wrapper = await openPicker({ type: "character", expandStacks });
+    await wrapper
+      .findAll(".ate-item")
+      .find((b) => b.text().includes("Juno"))
+      .trigger("click");
+    await flushPromises();
+    expect(removeCharacterFaces).toHaveBeenLastCalledWith(8, ["10", "11"], {
+      expandStacks,
+    });
     wrapper.unmount();
   });
 });

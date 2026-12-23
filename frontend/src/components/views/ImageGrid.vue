@@ -3755,9 +3755,30 @@ async function removeFromGroup() {
     selectionStore.selectedCharacter !== UNASSIGNED_PICTURES_ID
   ) {
     const requests = [];
-    if (pictureIds.length) {
+    // One id for the whole gesture, so it is one undo step.
+    const batchId = newOperationBatchId();
+    // A closed stack's cover stands for all its members. One picture of an
+    // opened stack, or of a stack the view lists picture by picture, is
+    // just itself.
+    const covers = [];
+    const singles = [];
+    for (const id of pictureIds) {
+      const card = gridCardById.value.get(String(id));
+      (deleteTakesWholeStack(card) ? covers : singles).push(id);
+    }
+    if (covers.length) {
       requests.push(
-        removeCharacterFaces(selectionStore.selectedCharacter, pictureIds),
+        removeCharacterFaces(selectionStore.selectedCharacter, covers, {
+          expandStacks: true,
+          batchId,
+        }),
+      );
+    }
+    if (singles.length) {
+      requests.push(
+        removeCharacterFaces(selectionStore.selectedCharacter, singles, {
+          batchId,
+        }),
       );
     }
     if (faceIds.length) {
@@ -3765,6 +3786,7 @@ async function removeFromGroup() {
         removeCharacterFacesByFaceId(
           selectionStore.selectedCharacter,
           faceIds,
+          { batchId },
         ),
       );
     }

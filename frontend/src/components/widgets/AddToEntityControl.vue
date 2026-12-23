@@ -1472,7 +1472,9 @@ async function toggleCharacter(item) {
   if (state === "checked") {
     statusMessage.value = "Removing...";
     try {
-      await removeCharacterFaces(item.id, ids);
+      await removeCharacterFaces(item.id, ids, {
+        expandStacks: props.expandStacks,
+      });
       statusMessage.value = `Removed from ${item.name}`;
       emit("removed", { characterId: item.id, pictureIds: ids });
       applyOptimisticMembership(item.key, "removed", ids);
