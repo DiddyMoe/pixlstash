@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 import shutil
 import tempfile
@@ -521,6 +522,40 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
         planner.stop()
 
     assert later in _live_picture_paths(server)
+
+
+def test_full_restore_drops_work_queued_during_the_drain(
+    server, task_runner, monkeypatch
+):
+    """A request the drain waits for can still queue a task before it ends.
+    Wrong if that task runs: nothing is waiting for it, and it could run
+    across the swap."""
+    cp, _later = _snapshot_then_add_a_later_picture(server, "draining")
+    held, late = _HeldTask(), _HeldTask()
+    task_runner.submit(held)
+    assert held.started.wait(5)
+    lease = server.auth._acquire_restore_http_lease()
+
+    def request():
+        while not server.auth.is_auth_closed_for_restore():
+            time.sleep(0.01)
+        task_runner.submit(late)
+        server.auth._release_restore_http_lease(lease)
+
+    stop = task_runner.stop_running_tasks
+
+    def release_then_stop(timeout_s):
+        held.release.set()
+        return stop(timeout_s)
+
+    monkeypatch.setattr(task_runner, "stop_running_tasks", release_then_stop)
+    late.release.set()
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    report = server.vault.restore_service.restore_full(cp.id)
+    thread.join(20)
+    assert not report.errors
+    assert not late.started.wait(1), "work queued during the drain ran"
 
 
 def test_full_restore_refuses_requests_while_it_waits_for_a_task(
