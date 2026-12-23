@@ -3100,7 +3100,8 @@ and on the reads named in the list below:
   (`reference_link_refusal`, `Vault._root_holding_target`), and delete-forever by
   the folder the file is really in, which also covers a linked sub-folder.
   A reader that takes a path and opens it by name later (thumbnails, crops)
-  keeps a short window, and so does a delete. A bind mount leaves no link to see:
+  keeps a short window, and so do a delete and the writing of a caption file. A
+  bind mount leaves no link to see:
   that includes a Docker volume whose host folder was replaced before the
   container started.
   **Its pictures keep their rows**, as on an unplugged drive: the scan marks the
