@@ -10,7 +10,7 @@ from sqlalchemy import update as sa_update
 from sqlmodel import delete, select
 
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.quality import Quality
+from pixlstash.db_models.quality import SMART_SCORE_METRICS, Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
 
@@ -147,20 +147,30 @@ class QualityUtils:
         if not surviving_ids:
             return changed
 
+        old_metrics = {
+            picture_id: metrics
+            for picture_id, *metrics in session.exec(
+                select(
+                    Quality.picture_id,
+                    *(getattr(Quality, name) for name in SMART_SCORE_METRICS),
+                ).where(Quality.picture_id.in_(surviving_ids))
+            )
+        }
+
         # Bulk-delete stale Quality rows and bulk-reset likeness_parameters in
         # two statements instead of N individual gets + adds.  Reset
         # size_bin_index alongside likeness_parameters: the likeness-parameters
         # finder treats size_bin_index IS NULL as the sole pending-work
         # indicator (see LikenessParameterUtils.find_next_work), so clearing the
         # blob without clearing the index would leave the picture invisible to
-        # the finder and its likeness_parameters permanently NULL.  A smart
-        # score made without these metrics is redone too.
+        # the finder and its likeness_parameters permanently NULL.
         session.exec(delete(Quality).where(Quality.picture_id.in_(surviving_ids)))
         session.exec(
             sa_update(Picture)
             .where(Picture.id.in_(surviving_ids))
-            .values(likeness_parameters=None, size_bin_index=None, smart_score=None)
+            .values(likeness_parameters=None, size_bin_index=None)
         )
+        remeasured_ids = []
 
         for pic, quality in zip(pics, qualities):
             picture_id = getattr(pic, "id", None)
@@ -180,9 +190,20 @@ class QualityUtils:
                 )
             quality.picture_id = picture_id
             session.add(quality)
+            if old_metrics.get(picture_id) != [
+                getattr(quality, name) for name in SMART_SCORE_METRICS
+            ]:
+                remeasured_ids.append(picture_id)
             changed.append((Picture, picture_id, "quality", quality))
 
         try:
+            # A smart score made without these metrics is redone. Two tasks can
+            # measure one picture; the same metrics again leave its score alone.
+            session.exec(
+                sa_update(Picture)
+                .where(Picture.id.in_(remeasured_ids))
+                .values(smart_score=None)
+            )
             session.commit()
         except (IntegrityError, StaleDataError):
             session.rollback()

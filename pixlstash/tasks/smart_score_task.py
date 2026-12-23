@@ -10,6 +10,7 @@ from pixlstash.db_models import (
     Picture,
     Quality,
 )
+from pixlstash.db_models.quality import SMART_SCORE_METRICS
 from pixlstash.scoring.smart_score import (
     _load_builtin_anchors,
     _BUILTIN_MIN_GOOD,
@@ -256,7 +257,10 @@ class SmartScoreTask(BaseTask):
                     Picture.image_embedding,
                     Picture.aesthetic_score,
                     Picture.text_score,
-                    *Quality.__table__.c,
+                    # Not the row's id: the same metrics stored again get a
+                    # new row.
+                    Quality.picture_id,
+                    *(getattr(Quality, name) for name in SMART_SCORE_METRICS),
                 )
                 .outerjoin(Quality, Quality.picture_id == Picture.id)
                 .where(Picture.id.in_(picture_ids))
