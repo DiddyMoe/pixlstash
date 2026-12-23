@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fastapi import HTTPException
 from PIL import Image
 from platformdirs import user_cache_dir
 
@@ -325,7 +326,20 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
         raise RuntimeError(f"ComfyUI did not take the {what}.")
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
-        history = _fetch_comfyui_history(comfyui_url, prompt_id)
+        try:
+            history = _fetch_comfyui_history(comfyui_url, prompt_id)
+        except HTTPException as exc:
+            # A busy ComfyUI can drop or be slow on one answer while the run
+            # goes on, so only the deadline ends the wait.
+            logger.warning(
+                "Could not check on the %s, prompt %s at %s, asking again: %s",
+                what,
+                prompt_id,
+                comfyui_url,
+                exc.detail,
+            )
+            time.sleep(POLL_SECONDS)
+            continue
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
             raise RuntimeError(f"The {what} failed in ComfyUI: {error or status}")
