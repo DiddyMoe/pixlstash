@@ -176,8 +176,9 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         ``(owner, image_path, folder, tags_suffix, description_suffix)``, with
         *folder* the one its sidecars are read inside (the reference folder or
         the library's), or ``None`` when the picture has no file, both of the
-        owner's toggles are off, or a managed picture's stored path leaves the
-        library.
+        owner's toggles are off, a managed picture's stored path leaves the
+        library, or the reference folder may not be used now
+        (``Vault.reference_root_refusal``).
     """
     from pixlstash.db_models.library_settings import LibrarySettings
     from pixlstash.db_models.reference_folder import ReferenceFolder
@@ -209,13 +210,21 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         ) or DEFAULT_DESCRIPTION_SUFFIX
     if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
         return None
-    # Under a path map the folder is saved by its host path, its pictures by
-    # their container paths.
-    folder = (
-        server.path_mapper.resolve(rf.folder)
-        if pic_db.reference_folder_id
-        else server.vault.image_root
-    )
+    folder = server.vault.image_root
+    if pic_db.reference_folder_id:
+        refusal = server.vault.reference_root_refusal(rf.folder)
+        if refusal:
+            _logger.warning(
+                "Picture %s: caption files are neither read nor written in "
+                "reference folder %s: %s",
+                pic_db.id,
+                rf.folder,
+                refusal,
+            )
+            return None
+        # Under a path map the folder is saved by its host path, its pictures
+        # by their container paths.
+        folder = server.path_mapper.resolve(rf.folder)
     return rf, image_path, folder, tags_suffix, description_suffix
 
 

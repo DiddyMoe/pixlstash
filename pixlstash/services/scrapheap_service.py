@@ -134,7 +134,12 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    lexically_within,
+    path_is_within,
+)
+from pixlstash.utils.reference_folder_validator import leads_elsewhere
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -1542,7 +1547,9 @@ def file_location_is_unreachable(
     it look non-empty, so neither is told apart by listing. A file under a
     mount point the reference-folder scan recorded, and that is not mounted
     now, is therefore unreachable too. Mounts below the image root are not
-    recorded.
+    recorded. A reference folder that was replaced by a link and is refused is
+    listed with them, as the link it is now: what was in it is unreachable,
+    whether or not the link leads to a mount point.
 
     Args:
         file_path: Absolute path the file should be at.
@@ -1556,14 +1563,15 @@ def file_location_is_unreachable(
             mount
             for mount in mount_points
             if path_is_within(target, mount)
-            and not os.path.ismount(os.path.realpath(mount))
+            and (leads_elsewhere(mount) or not os.path.ismount(mount))
         ),
         None,
     )
     if away is not None:
         logger.debug(
-            "%s is under %s, which was a mount point and is not mounted now; "
-            "treating the file as unreachable, not deleted",
+            "%s is under %s, which was a mount point and is not mounted now, or "
+            "was a reference folder and is a link now; treating the file as "
+            "unreachable, not deleted",
             file_path,
             away,
         )
@@ -1644,7 +1652,9 @@ def remove_picture_files(
     (#776): a wrong absolute path written by an import or a bug cannot reach
     a delete. Skipping is the safe direction, because an undeleted file is
     reported as unconfirmed and the ledger is corrected so restore can still
-    resurrect the row.
+    resurrect the row. The path is judged as it is spelled, like a served one:
+    a reference folder that was replaced by a link into the library leaves its
+    pictures' paths naming library files, which are not theirs to delete.
 
     Args:
         image_root: The vault's image root. Relative paths resolve under it.
@@ -1679,9 +1689,7 @@ def remove_picture_files(
             # `..` after a symlinked component means one file to the lexical
             # check and another to the kernel.
             file_path = os.path.normpath(file_path)
-        if file_path and not any(
-            path_is_within(file_path, root) for root in allowed_roots if root
-        ):
+        if file_path and not lexically_within(file_path, allowed_roots):
             logger.error(
                 "Delete-forever: refusing to remove the file for picture "
                 "id=%s because its stored path %s resolves to %s, which is "
@@ -1698,7 +1706,7 @@ def remove_picture_files(
         if (
             file_path
             and os.path.isfile(file_path)
-            and not path_is_within(file_path, image_root)
+            and not lexically_within(file_path, (image_root,))
             and not _reference_original_is_the_row_file(file_path, pixel_sha)
         ):
             logger.error(

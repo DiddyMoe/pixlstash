@@ -6,7 +6,7 @@ import os
 import socket
 import sys
 from functools import cache
-from typing import TYPE_CHECKING, BinaryIO, Iterable
+from typing import TYPE_CHECKING, BinaryIO, Callable, Iterable
 
 from sqlmodel import select
 
@@ -307,7 +307,20 @@ def whole_disk_refusal(
     return None
 
 
-def validate_reference_root(path: str) -> str | None:
+def leads_elsewhere(folder: str) -> bool:
+    """Whether *folder*, or a folder above it, is a link to another place.
+
+    Every way of adding a reference folder stores the resolved path, so a stored
+    one that leads elsewhere was replaced by a link since, or was stored by an
+    older version under a link's own name.
+    """
+    spelled = os.path.normcase(plain_path(os.path.normpath(folder)))
+    return canonical_path(folder) != spelled
+
+
+def validate_reference_root(
+    path: str, data_folders: Callable[[], Iterable[str]] | None = None
+) -> str | None:
     """Validate *path* as a reference folder: a directory, never the whole disk.
 
     ``validate_reference_folder_path`` is also the check for browsing, where the
@@ -317,7 +330,20 @@ def validate_reference_root(path: str) -> str | None:
     chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
     the whole disk or every account's files the library's. This is the check
     every path that *becomes* a reference root goes through, and the one a
-    stored row is checked against before it is used.
+    stored row is checked against before it is used
+    (``Vault.reference_root_refusal``).
+
+    A stored row is also refused when it now leads to a folder PixlStash keeps
+    its own files in, or to one that contains such a folder: whoever can write
+    beside a reference folder could otherwise replace it with a link and have
+    the library, the settings or the hub read as reference pictures. A folder
+    the owner registered inside the settings folder leads nowhere else and is
+    still read.
+
+    Args:
+        path: The candidate, or the stored path.
+        data_folders: For a stored row, ``Vault.data_folders``. Called only when
+            *path* leads elsewhere, because it reads the hub.
 
     Returns:
         An error message, or ``None`` when *path* may be a reference folder.
@@ -325,7 +351,17 @@ def validate_reference_root(path: str) -> str | None:
     error = validate_reference_folder_path(path)
     if error:
         return error
-    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
+    real = os.path.realpath(os.path.normpath(path))
+    error = whole_disk_refusal(real)
+    if error or data_folders is None or not leads_elsewhere(path):
+        return error
+    for folder in data_folders():
+        if folder_holding(real, [folder]) or folder_holding(folder, [real]):
+            return (
+                f"The path is a link to {real}, which overlaps a folder PixlStash "
+                f"keeps its own files in ({folder})."
+            )
+    return None
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:

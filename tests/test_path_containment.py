@@ -44,13 +44,16 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
 from pixlstash.hub import registry as hub_registry
 from pixlstash.server import Server
-from pixlstash.services import share_service
+from pixlstash.services import folder_structure_commit_service, share_service
 from pixlstash.services.operation_log_service import apply_orientation
+from pixlstash.tasks import reference_folder_scan_task
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionResult,
 )
+from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
@@ -76,6 +79,7 @@ from pixlstash.utils.path_utils import (
     real_path,
     strip_windows_namespace,
 )
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_accessible,
@@ -83,6 +87,7 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
+from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from tests.utils import bearer_client, mint_read_token, named_pipe
 
 
@@ -2712,6 +2717,29 @@ def test_a_share_recipient_gets_nothing_built_from_a_file_a_link_leads_outside(
     assert answers["in", "token"]["thumbnail"].status_code == 200
 
 
+def _exported(client) -> list[bytes]:
+    """The files in the export of every picture *client* may see."""
+    from tests.utils import API_PREFIX
+
+    # Kept, so each member is its file's bytes and a match means that file.
+    params = {"caption_mode": "none", "keep_generation_data": "true"}
+    started = client.get("/pictures/export", params=params)
+    assert started.status_code == 200, started.text
+    task_id = started.json()["task_id"]
+    status = {}
+    for _ in range(300):
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+        ).json()
+        if status.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert status.get("status") == "completed", status
+    downloaded = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
+        return [zf.read(name) for name in zf.namelist()]
+
+
 def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     server, tmp_path
 ):
@@ -2719,28 +2747,7 @@ def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     the link; a share link's recipient's export of the same picture does not.
     Positive control: the recipient's export of the link that stays inside
     holds its target."""
-    from tests.utils import API_PREFIX
-
     ids, targets = _reference_links(server, tmp_path)
-
-    def _exported(client) -> list[bytes]:
-        # Kept, so each member is its file's bytes and a match means that file.
-        params = {"caption_mode": "none", "keep_generation_data": "true"}
-        started = client.get("/pictures/export", params=params)
-        assert started.status_code == 200, started.text
-        task_id = started.json()["task_id"]
-        status = {}
-        for _ in range(300):
-            status = client.get(
-                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
-            ).json()
-            if status.get("status") in ("completed", "failed"):
-                break
-            time.sleep(0.1)
-        assert status.get("status") == "completed", status
-        downloaded = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
-        with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
-            return [zf.read(name) for name in zf.namelist()]
 
     owner = _log_in(server)
     exported = {"owner": _exported(owner)}
@@ -2858,3 +2865,590 @@ def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_
     )
     assert orientations == {ok_id: 6, new_id: None, known_id: 6}
     assert read == [str(ok)]
+
+
+# ---------------------------------------------------------------------------
+# A reference folder replaced by a link into PixlStash's own folders (#4495)
+# ---------------------------------------------------------------------------
+
+
+def _swap_for_link(folder: Path, target: Path) -> None:
+    """What anyone who can write beside *folder* can do after it was added."""
+    folder.rename(folder.with_name(folder.name + "-gone"))
+    os.symlink(target, folder, target_is_directory=True)
+
+
+def _put_back(folder: Path) -> None:
+    os.unlink(folder)
+    folder.with_name(folder.name + "-gone").rename(folder)
+
+
+# What the folder is replaced by a link to. In "above" the folder that holds the
+# reference folder is the one replaced.
+_OWN_PLACES = ("settings", "library", "other library", "holds a library", "above")
+
+
+@pytest.fixture
+def swapped(server, tmp_path, request):
+    """Three reference folders, with ``swap()`` to replace one of them.
+
+    ``replaced`` is the folder that ``swap()`` replaces by a link into one of
+    PixlStash's own places, where ``private.png`` waits under the name one of
+    its pictures has. The positive controls are ``ordinary``, which nothing
+    happens to, and ``linked``, stored under the name of a link the owner made
+    to an ordinary place.
+    """
+    place = getattr(request, "param", "settings")
+    settings = Path(os.path.realpath(server.vault._server_config_path)).parent
+    other = None
+    if place in ("other library", "holds a library"):
+        root = tmp_path / "shelf" / "other"
+        other = server.library_registry.create(str(root), "Other")
+    base = tmp_path / "photos"
+    replaced = base / "above" / "refs" if place == "above" else base / "replaced"
+    target, swap_at = {
+        "settings": (settings, replaced),
+        "library": (Path(server.vault.image_root), replaced),
+        "other library": (tmp_path / "shelf" / "other", replaced),
+        "holds a library": (tmp_path / "shelf", replaced),
+        "above": (settings, replaced.parent),
+    }[place]
+    secret = target / "private.png"
+    if place == "above":
+        secret = target / replaced.name / "private.png"
+    _write_distinct_png(secret)
+
+    (base / "elsewhere").mkdir(parents=True)
+    os.symlink(base / "elsewhere", base / "linked", target_is_directory=True)
+    folders = {
+        "replaced": replaced,
+        "ordinary": base / "ordinary",
+        "linked": base / "linked",
+    }
+    folder_ids, picture_ids = {}, {}
+    for name, folder in folders.items():
+        _write_png(str(folder / "private.png"))
+        folder_ids[name] = _add_reference_folder(server, str(folder))
+        picture_ids[name] = _add_picture(
+            server, str(folder / "private.png"), folder_ids[name], format="png"
+        )
+    try:
+        yield types.SimpleNamespace(
+            folders=folders,
+            folder_ids=folder_ids,
+            picture_ids=picture_ids,
+            secret=secret,
+            ordinary_bytes=(folders["ordinary"] / "private.png").read_bytes(),
+            swap=lambda: _swap_for_link(swap_at, target),
+            put_back=lambda: _put_back(swap_at),
+        )
+    finally:
+        secret.unlink(missing_ok=True)
+        if place == "above":
+            shutil.rmtree(secret.parent)
+        if other is not None:
+            server.library_registry.forget(other.id)
+
+
+def _folder_status(server, folder_id: int) -> str:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: session.get(ReferenceFolder, folder_id).status
+    )
+
+
+def _picture_paths(server) -> dict[int, str]:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: {p.id: p.file_path for p in session.exec(select(Picture)).all()}
+    )
+
+
+def _description(server, picture_id: int) -> str | None:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).description
+    )
+
+
+def _scan(server, folder_id: int, folder: Path) -> dict:
+    return ReferenceFolderScanTask(
+        database=server.vault.db,
+        folder_id=folder_id,
+        folder_path=str(folder),
+        resolved_path=str(folder),
+        open_picture=server.vault.open_picture,
+        root_refusal=server.vault.reference_root_refusal,
+    )._run_task()
+
+
+@pytest.mark.parametrize("swapped", _OWN_PLACES, indirect=True)
+def test_a_folder_replaced_by_a_link_into_pixlstash_s_own_is_not_served(
+    server, swapped
+):
+    """Neither the owner, a picture's token nor its share link reads through the
+    link, as an original or as a thumbnail. Positive controls: an ordinary
+    folder, and one reached through the owner's own link to an ordinary place."""
+    swapped.swap()
+
+    owner = _log_in(server)
+    answers = {}
+    try:
+        for name, pid in swapped.picture_ids.items():
+            token = mint_read_token(
+                owner,
+                f"swap {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            answers[name] = {
+                "owner original": owner.get(f"/pictures/{pid}.png"),
+                "token original": recipient.get(f"/pictures/{pid}.png"),
+                "share link": recipient.get(f"http://testserver/share/{token}.png"),
+                "token thumbnail": recipient.get(f"/pictures/thumbnails/{pid}.webp"),
+                "owner thumbnail": owner.get(f"/pictures/thumbnails/{pid}.webp"),
+            }
+            recipient.close()
+    finally:
+        owner.close()
+
+    secret = swapped.secret.read_bytes()
+    assert {n: a.status_code for n, a in answers["replaced"].items()} == dict.fromkeys(
+        answers["replaced"], 404
+    )
+    assert all(secret not in a.content for a in answers["replaced"].values())
+    for name in ("ordinary", "linked"):
+        assert {n: a.status_code for n, a in answers[name].items()} == dict.fromkeys(
+            answers[name], 200
+        ), name
+        for reader in ("owner original", "token original", "share link"):
+            assert answers[name][reader].content == swapped.ordinary_bytes, (
+                name,
+                reader,
+            )
+
+
+def test_an_export_leaves_out_a_folder_replaced_by_a_link(server, swapped):
+    """The zip holds the two ordinary folders' pictures and not the file the
+    link leads to."""
+    swapped.swap()
+
+    owner = _log_in(server)
+    try:
+        exported = _exported(owner)
+    finally:
+        owner.close()
+
+    assert exported == [swapped.ordinary_bytes] * 2
+
+
+@pytest.mark.parametrize("swapped", _OWN_PLACES, indirect=True)
+def test_the_finder_skips_a_folder_replaced_by_a_link_and_scans_it_when_back(
+    server, swapped, caplog
+):
+    """The folder gets no scan, is shown as a mount error and logs why. The
+    other two are scanned. Put back, it is scanned again."""
+    swapped.swap()
+    finder = ReferenceFolderScanFinder(
+        database=server.vault.db,
+        path_mapper=server.path_mapper,
+        root_refusal=server.vault.reference_root_refusal,
+    )
+
+    def scanned() -> list[int]:
+        found = []
+        # One turn hands out one folder's task and stamps nothing, so each folder
+        # handed out is marked as its scan would leave it before the next turn.
+        for _ in range(4):
+            task = finder.find_task()
+            if task is None:
+                break
+            found.append(task.params["folder_id"])
+
+            def stamp(session, folder_id=found[-1]):
+                folder = session.get(ReferenceFolder, folder_id)
+                folder.status = ReferenceFolderStatus.ACTIVE
+                folder.last_scanned = time.time()
+                session.commit()
+
+            server.vault.db.run_task(stamp)
+        return sorted(found)
+
+    with caplog.at_level(logging.WARNING):
+        assert scanned() == sorted(
+            [swapped.folder_ids["ordinary"], swapped.folder_ids["linked"]]
+        )
+    assert "is not scanned: The path is a link to" in caplog.text
+    replaced_id = swapped.folder_ids["replaced"]
+    assert _folder_status(server, replaced_id) == ReferenceFolderStatus.MOUNT_ERROR
+
+    swapped.put_back()
+
+    def make_due(session):
+        session.get(ReferenceFolder, replaced_id).last_scanned = None
+        session.commit()
+
+    server.vault.db.run_task(make_due)
+    assert scanned() == [replaced_id]
+
+
+@pytest.mark.parametrize("swapped", _OWN_PLACES, indirect=True)
+def test_a_scan_of_a_folder_replaced_while_it_was_queued_changes_no_picture(
+    server, swapped
+):
+    """The task was handed out before the swap. It adds nothing from the place
+    the link leads to, reads no caption file there and removes nothing. First
+    every picture of the folder has a file of its name there, so nothing looks
+    deleted. Then one has none."""
+    folder_id, folder = swapped.folder_ids["replaced"], swapped.folders["replaced"]
+    swapped.swap()
+    caption = swapped.secret.with_suffix(".caption")
+    caption.write_text("A sentence kept among PixlStash's own files.")
+
+    try:
+        for missing in ([], ["only-here.png"]):
+            for name in missing:
+                _add_picture(server, str(folder / name), folder_id)
+            before = _picture_paths(server)
+
+            result = _scan(server, folder_id, folder)
+
+            assert result == {"status": "mount_error", "folder_id": folder_id}
+            status = _folder_status(server, folder_id)
+            assert status == ReferenceFolderStatus.MOUNT_ERROR
+            assert _picture_paths(server) == before
+            assert _description(server, swapped.picture_ids["replaced"]) is None
+    finally:
+        caption.unlink()
+
+
+def test_a_folder_replaced_while_it_is_scanned_keeps_its_pictures(
+    server, swapped, monkeypatch
+):
+    """The link appears after the scan's first look. Every picture of the folder
+    is then missing from where its record says, and none was deleted. Positive
+    control: the same scan of an ordinary folder removes the deleted picture."""
+    kept = {}
+    for name in ("replaced", "ordinary"):
+        path = str(swapped.folders[name] / "only-here.png")
+        kept[name] = _add_picture(server, path, swapped.folder_ids[name])
+    _write_png(str(swapped.folders["replaced"] / "only-here.png"))
+    real = reference_folder_scan_task.folder_unreadable
+
+    def swap_after_the_first_look(path):
+        unreadable = real(path)
+        if path == str(swapped.folders["replaced"]) and not os.path.islink(path):
+            swapped.swap()
+        return unreadable
+
+    monkeypatch.setattr(
+        reference_folder_scan_task, "folder_unreadable", swap_after_the_first_look
+    )
+    for name in ("replaced", "ordinary"):
+        _scan(server, swapped.folder_ids[name], swapped.folders[name])
+
+    assert os.path.islink(swapped.folders["replaced"])
+    left = _picture_paths(server)
+    assert kept["replaced"] in left
+    assert kept["ordinary"] not in left
+
+
+@pytest.mark.parametrize("target_is_a_mount", [False, True])
+@pytest.mark.parametrize("sweep", ["start-up cleanup", "purge"])
+def test_the_sweeps_keep_the_pictures_of_a_folder_replaced_by_a_link(
+    server, swapped, monkeypatch, sweep, target_is_a_mount
+):
+    """Both sweeps look for files that are gone, and behind the link none of the
+    folder's own files is there. In Docker the place it leads to can itself be a
+    mount point. Positive controls: a file deleted from an ordinary folder, and
+    from one under a link's own name whose drive is mounted, is still reaped."""
+    gone = {
+        name: _add_picture(
+            server, str(folder / "gone.png"), swapped.folder_ids[name], format="png"
+        )
+        for name, folder in swapped.folders.items()
+    }
+
+    def record_mount(session):
+        folder = session.get(ReferenceFolder, swapped.folder_ids["linked"])
+        folder.mount_points = json.dumps(["."])
+        session.commit()
+
+    server.vault.db.run_task(record_mount)
+    swapped.swap()
+    mounted = {os.path.realpath(swapped.folders["linked"])}
+    if target_is_a_mount:
+        mounted.add(os.path.realpath(swapped.folders["replaced"]))
+    # As the real one: the link itself is never a mount point.
+    monkeypatch.setattr(os.path, "ismount", lambda path: str(path) in mounted)
+
+    if sweep == "purge":
+        pictures = server.vault.db.run_immediate_read_task(
+            lambda session: [session.get(Picture, pid) for pid in gone.values()]
+        )
+        MissingFilePurgeTask(
+            database=server.vault.db,
+            pictures=pictures,
+            reference_folder_roots=server.vault.reference_folder_roots,
+            reference_folder_mount_points=server.vault.reference_folder_mount_points,
+        )._run_task()
+    else:
+        server._cleanup_missing_pictures()
+
+    left = _picture_paths(server)
+    assert {name: pid in left for name, pid in gone.items()} == {
+        "replaced": True,
+        "ordinary": False,
+        "linked": False,
+    }
+
+
+@pytest.mark.parametrize("swapped", ["library"], indirect=True)
+def test_delete_forever_does_not_take_a_library_file_through_a_replaced_folder(
+    server, swapped
+):
+    """The replaced folder's picture now names a file of the library itself, one
+    that needs no hash check to be deleted. It stays even when it is a copy of
+    the folder's picture. Positive controls: the ordinary folder's own file
+    goes, and so does a library picture."""
+    swapped.swap()
+    own = Path(server.vault.image_root) / "own.png"
+    _write_png(str(own))
+    replaced, ordinary = (
+        str(swapped.folders[name] / "private.png") for name in ("replaced", "ordinary")
+    )
+    sha = ImageUtils.calculate_hash_from_file_path(ordinary)
+
+    copy_sha = ImageUtils.calculate_hash_from_file_path(str(swapped.secret))
+
+    for roots, stored_sha in (
+        (server.vault.reference_folder_roots(), copy_sha),
+        # Judged by the path even when the folder is still a root.
+        (
+            (*server.vault.reference_folder_roots(), str(swapped.folders["replaced"])),
+            sha,
+        ),
+    ):
+        unconfirmed = remove_picture_files(
+            server.vault.image_root, [(1, replaced, True, stored_sha)], roots
+        )
+        assert swapped.secret.is_file()
+        assert len(unconfirmed) == 1
+
+    assert not remove_picture_files(
+        server.vault.image_root,
+        [(2, ordinary, True, sha), (3, "own.png", False, None)],
+        server.vault.reference_folder_roots(),
+    )
+    assert not os.path.exists(ordinary)
+    assert not own.exists()
+
+
+def test_caption_files_are_not_written_through_a_replaced_folder(server, swapped):
+    """A caption edit writes beside the picture. It writes nothing beside
+    PixlStash's own files, and still does in the two ordinary folders."""
+
+    def describe(session):
+        for folder_id in swapped.folder_ids.values():
+            session.get(ReferenceFolder, folder_id).sync_descriptions = True
+        for pid in swapped.picture_ids.values():
+            session.get(Picture, pid).description = "A red square."
+        session.commit()
+
+    server.vault.db.run_task(describe)
+    swapped.swap()
+    beside_secret = set(os.listdir(swapped.secret.parent))
+    for pid in swapped.picture_ids.values():
+        sync_picture_sidecar(server, pid)
+
+    written = set(os.listdir(swapped.secret.parent)) - beside_secret
+    for name in written:
+        (swapped.secret.parent / name).unlink()
+    assert written == set()
+    for name in ("ordinary", "linked"):
+        assert len(os.listdir(swapped.folders[name])) == 2, name
+
+
+@pytest.mark.parametrize(
+    "act",
+    ["relocate", "move from", "move into", "export captions", "import captions"],
+)
+def test_the_folder_routes_refuse_a_folder_replaced_by_a_link(
+    server, swapped, tmp_path, act
+):
+    """Each would move, read or write files behind the link. Positive control:
+    the same request about the ordinary folder is accepted."""
+    swapped.swap()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    before = sorted(os.listdir(swapped.secret.parent))
+
+    def send(client, name):
+        folder_id, pid = swapped.folder_ids[name], swapped.picture_ids[name]
+        linked_id = swapped.folder_ids["linked"]
+        path, body = {
+            "relocate": (
+                f"{folder_id}/relocate",
+                {"destination_folder": str(empty / name)},
+            ),
+            "move from": (f"{linked_id}/move-pictures", {"picture_ids": [pid]}),
+            "move into": (
+                f"{folder_id}/move-pictures",
+                {"picture_ids": [swapped.picture_ids["linked"]]},
+            ),
+            "export captions": (f"{folder_id}/metadata/export", {"types": ["tags"]}),
+            "import captions": (f"{folder_id}/metadata/import", {"types": ["tags"]}),
+        }[act]
+        return client.post(f"/reference-folders/{path}", json=body)
+
+    owner = _log_in(server)
+    try:
+        refused = send(owner, "replaced")
+        accepted = send(owner, "ordinary")
+    finally:
+        owner.close()
+
+    assert refused.status_code == 400, refused.text
+    assert "The path is a link to" in refused.json()["detail"]
+    assert sorted(os.listdir(swapped.secret.parent)) == before
+    assert accepted.status_code == 200, accepted.text
+
+
+# "above" leads inside the settings folder but over no library: the check for
+# folders that overlap a library already refuses the other places.
+@pytest.mark.parametrize("swapped", ["above"], indirect=True)
+def test_saving_a_replaced_folder_unchanged_does_not_store_where_the_link_leads(
+    server, swapped
+):
+    """The edit route stores the resolved path. A folder sent back as it was is
+    not a new choice, so the link's target must not become the folder. Positive
+    control: the folder under the owner's own link is resolved, as before."""
+
+    def stored(name):
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(ReferenceFolder, swapped.folder_ids[name]).folder
+        )
+
+    swapped.swap()
+    owner = _log_in(server)
+    try:
+        answers = {
+            name: owner.patch(
+                f"/reference-folders/{swapped.folder_ids[name]}",
+                json={"folder": str(swapped.folders[name])},
+            )
+            for name in ("replaced", "linked")
+        }
+    finally:
+        owner.close()
+
+    assert answers["replaced"].status_code == 400, answers["replaced"].text
+    assert "The path is a link to" in answers["replaced"].json()["detail"]
+    assert stored("replaced") == str(swapped.folders["replaced"])
+    assert answers["linked"].status_code == 200, answers["linked"].text
+    assert stored("linked") == os.path.realpath(swapped.folders["linked"])
+
+
+def test_a_resumed_folder_import_does_not_register_a_replaced_folder(server, tmp_path):
+    """A folder-structure import can be finished days after its folder was read.
+    Positive control: an ordinary folder is registered."""
+    settings = Path(os.path.realpath(server.vault._server_config_path)).parent
+    inside = settings / "inside"
+    inside.mkdir()
+    read, ordinary = tmp_path / "read", tmp_path / "ordinary"
+    read.mkdir()
+    ordinary.mkdir()
+    _swap_for_link(read, inside)
+    try:
+        with pytest.raises(
+            folder_structure_commit_service.CommitError, match="is a link to"
+        ):
+            folder_structure_commit_service.register_reference_folder(
+                server, str(read), task_id="resumed"
+            )
+        added = folder_structure_commit_service.register_reference_folder(
+            server, str(ordinary), task_id="resumed"
+        )
+    finally:
+        inside.rmdir()
+
+    assert added.folder == str(ordinary)
+    assert server.vault.reference_folder_roots(validated=False) == (str(ordinary),)
+
+
+def test_a_replaced_folder_is_not_watched(server, swapped, monkeypatch):
+    """Neither at start-up nor when its watch is asked for by itself. Positive
+    controls: the other two folders are watched."""
+    swapped.swap()
+    watcher = _RecordingWatcher()
+    monkeypatch.setattr(server.vault, "_ref_folder_watcher", watcher)
+
+    server.vault._start_existing_folder_watches()
+    server.vault.watch_reference_folder(
+        swapped.folder_ids["replaced"], str(swapped.folders["replaced"])
+    )
+
+    # The library's own folder is watched as well.
+    assert set(watcher.watched) - {server.vault.image_root} == {
+        str(swapped.folders[name]) for name in ("ordinary", "linked")
+    }
+
+
+def test_a_mapped_folder_replaced_by_a_link_is_refused(server, tmp_path, monkeypatch):
+    """In Docker the row names the host path, and the folder that can be
+    replaced is the container's. Positive control: before that, the mapped
+    folder is a root and its picture is read."""
+    host, container = tmp_path / "host" / "refs", tmp_path / "container" / "refs"
+    _write_png(str(container / "private.png"))
+    mapper = PathMapper({str(host): str(container)})
+    monkeypatch.setattr(server.vault, "_path_mapper", mapper)
+    monkeypatch.setattr(server, "path_mapper", mapper)
+    _add_reference_folder(server, str(host))
+    stored = str(container / "private.png")
+    # The map names a mapped folder itself as "<folder>/.".
+    roots = [os.path.normpath(r) for r in server.vault.reference_folder_roots()]
+    assert roots == [str(host), str(container)]
+    assert server.vault.library_picture_path(stored) == stored
+    assert server.vault.reference_folder_mount_points() == ()
+
+    settings = Path(os.path.realpath(server.vault._server_config_path)).parent
+    secret = settings / "private.png"
+    _write_distinct_png(secret)
+    _swap_for_link(container, settings)
+    try:
+        assert server.vault.reference_folder_roots() == ()
+        assert server.vault.library_picture_path(stored) is None
+        [mount] = server.vault.reference_folder_mount_points()
+        assert os.path.normpath(mount) == str(container)
+    finally:
+        secret.unlink()
+
+
+def test_a_library_folder_that_is_a_link_changes_nothing_for_other_folders(
+    server, tmp_path
+):
+    """A library reached through a link is protected where it really is. A
+    folder replaced by a link to it is refused under either name. Positive
+    control: an ordinary folder beside it is not."""
+    real_library = tmp_path / "disk" / "library"
+    real_library.mkdir(parents=True)
+    named = tmp_path / "library"
+    os.symlink(real_library, named, target_is_directory=True)
+    for name, target in (("by-link", named), ("by-place", real_library)):
+        os.symlink(target, tmp_path / name, target_is_directory=True)
+        assert validate_reference_root(str(tmp_path / name), lambda: [str(named)])
+    beside = tmp_path / "disk" / "photos"
+    beside.mkdir()
+    os.symlink(beside, tmp_path / "to-photos", target_is_directory=True)
+    for folder in (beside, tmp_path / "to-photos"):
+        assert validate_reference_root(str(folder), lambda: [str(named)]) is None
+
+
+def test_the_library_list_is_not_read_for_a_folder_at_its_own_place(tmp_path):
+    """The roots are read for every picture that is served, so only a folder
+    that leads elsewhere costs a read of the hub."""
+
+    def unread():
+        raise AssertionError("the hub was read")
+
+    assert validate_reference_root(os.path.realpath(tmp_path), unread) is None

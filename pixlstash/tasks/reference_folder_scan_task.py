@@ -70,10 +70,11 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
     open_reference_picture,
+    validate_reference_root,
 )
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -223,6 +224,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_skipped=None,
         revoke_removed=None,
         open_picture=None,
+        root_refusal=None,
         changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
@@ -264,6 +266,13 @@ class ReferenceFolderScanTask(BaseTask):
                 path, [database.image_root], [resolved_path]
             )
         )
+        # ``Vault.reference_root_refusal``: why the folder may not be used now.
+        # Without a vault, the same folders are protected as above.
+        self._root_refusal = root_refusal or (
+            lambda _: validate_reference_root(
+                resolved_path, lambda: [database.image_root]
+            )
+        )
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
         # read: the finder keeps what a scan hands back for the folder's next
@@ -286,6 +295,11 @@ class ReferenceFolderScanTask(BaseTask):
             if self._on_root_skipped:
                 self._on_root_skipped()
             return {"status": "skipped", "folder_id": folder_id}
+
+        # The finder asked this too, but the folder can be replaced by a link
+        # while the task waits in the queue.
+        if self._folder_refused():
+            return {"status": "mount_error", "folder_id": folder_id}
 
         if not os.path.isdir(resolved):
             logger.warning(
@@ -972,7 +986,7 @@ class ReferenceFolderScanTask(BaseTask):
             # is queued. Here rather than inside the write: a stat on a hung
             # share would hold up every write.
             mounts = tuple(
-                os.path.normpath(os.path.join(resolved, relative))
+                real_path(os.path.join(resolved, relative))
                 for relative in recorded_mounts | found_mounts
             )
             removals: list[tuple[int, str]] = []
@@ -1054,6 +1068,11 @@ class ReferenceFolderScanTask(BaseTask):
                     deleted.append(pic_id)
                 session.commit()
                 return deleted
+
+            # Asked again: in a folder replaced by a link during this scan, no
+            # file is where its record says, and nothing was deleted.
+            if removals and self._folder_refused():
+                return {"status": "mount_error", "folder_id": folder_id}
 
             if removals:
                 # A file at a render's name may be a picture, as on a move above,
@@ -2107,6 +2126,23 @@ class ReferenceFolderScanTask(BaseTask):
             session.commit()
 
         self._db.run_task(update, priority=DBPriority.LOW)
+
+    def _folder_refused(self) -> bool:
+        """Whether this reference folder may no longer be used as it is on disk.
+
+        Logs the reason and marks the folder like one on an unplugged drive.
+        The library's own folder is always scanned.
+        """
+        refusal = None if self._is_root else self._root_refusal(self._folder_path)
+        if refusal is None:
+            return False
+        logger.warning(
+            "Reference folder %s is not scanned, and its pictures are kept: %s",
+            self._folder_path,
+            refusal,
+        )
+        self._set_status(ReferenceFolderStatus.MOUNT_ERROR)
+        return True
 
     def _set_status(
         self,

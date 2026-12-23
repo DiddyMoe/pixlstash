@@ -62,6 +62,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         image_root=None,
         revoke_removed=None,
         open_picture=None,
+        root_refusal=None,
     ) -> None:
         """Initialize the finder.
 
@@ -76,12 +77,21 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
             open_picture: Handed to each reference folder's task; see
                 ``ReferenceFolderScanTask``.
+            root_refusal: ``Vault.reference_root_refusal``, asked for every
+                reference folder before it is scanned, and handed to its task.
+                Without a vault, only this library's own folder and the system
+                folders are protected.
         """
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
         self._open_picture = open_picture
         self._path_mapper = path_mapper
+        self._root_refusal = root_refusal or (
+            lambda folder: validate_reference_root(
+                path_mapper.resolve(folder), lambda: [database.image_root]
+            )
+        )
         self._image_root = os.path.abspath(image_root) if image_root else None
         # None means "due now": the first scan after boot follows whatever the
         # owner renamed while the app was closed.
@@ -169,14 +179,16 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             # 1. Resolve host→container mapping.
             resolved = self._path_mapper.resolve(rf.folder)
 
-            # 2. Apply blocklist to the resolved path (defence in depth).
-            blocklist_error = validate_reference_root(resolved)
-            if blocklist_error:
+            # 2. Refuse a folder that may not be a reference root, or that was
+            # replaced by a link into PixlStash's own folders since it was
+            # added. Its pictures keep their records, as on an unplugged drive.
+            refusal = self._root_refusal(rf.folder)
+            if refusal:
                 logger.warning(
-                    "Reference folder %s (resolved: %s) blocked after path-map: %s",
+                    "Reference folder %s (resolved: %s) is not scanned: %s",
                     rf.folder,
                     resolved,
-                    blocklist_error,
+                    refusal,
                 )
                 self._mark_mount_error(rf.id)
                 continue
@@ -199,6 +211,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 database=self._db,
                 revoke_removed=self._revoke_removed,
                 open_picture=self._open_picture,
+                root_refusal=self._root_refusal,
                 folder_id=rf.id,
                 folder_path=rf.folder,
                 resolved_path=resolved,

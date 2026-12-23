@@ -467,6 +467,12 @@ def create_router(server) -> APIRouter:
                 detail="Scope path is outside the reference folder.",
             ) from exc
 
+    def _require_usable_root(rf: ReferenceFolder) -> None:
+        """400 when *rf* may not be used as it is on disk now."""
+        refusal = server.vault.reference_root_refusal(rf.folder)
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
+
     def _validate_destination_dir(root: str, subpath: Optional[str]) -> str:
         destination = _resolve_scope_path(root, subpath)
         if not os.path.isdir(destination):
@@ -1092,7 +1098,12 @@ def create_router(server) -> APIRouter:
             old_folder = os.path.normpath(rf.folder)
             if "folder" in payload.model_fields_set and payload.folder is not None:
                 new_folder = os.path.normpath(payload.folder)
-                error = validate_reference_root(new_folder)
+                error = validate_reference_root(
+                    new_folder,
+                    # Sent back unchanged, the folder was not picked again and
+                    # may have been replaced by a link since it was.
+                    server.vault.data_folders if new_folder == old_folder else None,
+                )
                 if error:
                     raise HTTPException(status_code=400, detail=error)
                 # Resolved for the same reason the create route resolves: this
@@ -1345,6 +1356,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
+            _require_usable_root(rf)
             old_root = os.path.realpath(os.path.normpath(rf.folder))
             new_root = _validate_relocation_destination(
                 session,
@@ -1526,6 +1538,7 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="Destination reference folder is not active.",
                 )
+            _require_usable_root(rf)
             # Under a path map the row holds the host path; the files are at
             # the container path.
             return server.path_mapper.resolve(rf.folder)
@@ -1574,6 +1587,7 @@ def create_router(server) -> APIRouter:
                         {"picture_id": pic_id, "reason": "source_file_missing"}
                     )
                     continue
+                _require_usable_root(source_folder)
                 # Pictures are stored by their container paths, so the folder's
                 # host path is compared through the path map.
                 source_root = server.path_mapper.resolve(source_folder.folder)
@@ -1788,6 +1802,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
+            _require_usable_root(rf)
             # Under a path map the folder is saved by its host path, its
             # pictures by their container paths.
             root = server.path_mapper.resolve(rf.folder)
@@ -1886,6 +1901,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
+            _require_usable_root(rf)
             root = server.path_mapper.resolve(rf.folder)
             scope = _resolve_scope_path(root, payload.scope_path)
             pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
