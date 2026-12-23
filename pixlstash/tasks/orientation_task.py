@@ -57,6 +57,7 @@ class OrientationTask(BaseTask):
     def _run_task(self):
         start = time.time()
         updates: list[tuple[int, int]] = []
+        registry = self._db.unprocessable_images
         for pic in self._pictures:
             file_path = ImageUtils.resolve_picture_path(
                 self._db.image_root, pic.file_path
@@ -70,10 +71,9 @@ class OrientationTask(BaseTask):
             orientation = read_orientation(str(file_path))
             # Not stored as 1 while its drive is unplugged or the machine cannot
             # open it just now: the finder looks only for a NULL orientation.
-            if (
-                orientation == ORIENTATION_NORMAL
-                and self._db.unprocessable_images.leave_unread(pic.id, str(file_path))
-            ):
+            if orientation != ORIENTATION_NORMAL:
+                registry.read_succeeded(pic.id)
+            elif registry.leave_unread(pic.id, str(file_path)):
                 continue
             updates.append((int(pic.id), orientation))
 

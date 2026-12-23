@@ -300,7 +300,13 @@ class UnprocessableImageRegistry:
             self._transient_misses.pop(int(picture_id), None)
             self._out_of_handles_reported = False
 
-    def leave_unread(self, picture_id: int, file_path: str) -> bool:
+    def leave_unread(
+        self,
+        picture_id: int,
+        file_path: str,
+        *,
+        error: "BaseException | None" = None,
+    ) -> bool:
         """Whether a stage that got nothing from *file_path* leaves the picture
         for a later sweep instead of storing "nothing here".
 
@@ -311,8 +317,13 @@ class UnprocessableImageRegistry:
         failed in a way that clears by itself (:meth:`retry_after_read_error`).
         Not the second once the registry holds the picture: the finder skips it
         from then on.
+
+        *error* is what the stage's own read raised, if it has one. Without it
+        the file is opened again to find the reason, and that can work where
+        the stage's read failed.
         """
-        error = self._read_error(file_path)
+        if error is None:
+            error = self._read_error(file_path)
         if error is not None:
             if self.hold_if_unreachable(picture_id, file_path):
                 return True

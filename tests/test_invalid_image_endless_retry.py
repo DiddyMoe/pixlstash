@@ -66,6 +66,7 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import (
     UnprocessableImageRegistry,
@@ -871,7 +872,11 @@ def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, sto
     """The steps share one count of failed reads in a row, so each of them ends
     it when it reads the picture."""
     path = str(tmp_path / "picture.jpg")
-    Image.new("RGB", (64, 64)).save(path, format="JPEG")
+    # Turned, as a phone stores it: the orientation step stores this answer
+    # without asking whether the file could be read.
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (64, 64)).save(path, format="JPEG", exif=exif)
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
         pic = SimpleNamespace(
