@@ -2429,7 +2429,6 @@ class Vault:
         if (
             (task.type == "ReferenceFolderScanTask" and result.get("removed_count"))
             or (task.type == "MissingFilePurgeTask" and result.get("purged"))
-            or (task.type == "SourceFaceLikenessTask" and result.get("assigned"))
             or (task.type == "FaceModelRefreshTask" and result.get("picture_ids"))
         ):
             self.likeness_rankings.clear()
@@ -2616,6 +2615,12 @@ class Vault:
                         "new_faces": result.get("new_faces", 0),
                     },
                 )
+                self.notify(EventType.CHANGED_FACES)
+            return
+
+        if task.type == "SourceFaceLikenessTask":
+            if result.get("assigned"):
+                self.notify(EventType.CHANGED_CHARACTERS)
                 self.notify(EventType.CHANGED_FACES)
             return
 
