@@ -1648,7 +1648,16 @@ def _emit_comfyui_completed_progress(
     )
 
 
-def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
+def _download_comfyui_image(
+    base_url: str, entry: dict, timeout_s: float = 30.0, poll_s: float = 1.0
+) -> tuple[bytes, str]:
+    """The bytes and the extension of one file ComfyUI holds.
+
+    A dropped connection, a timeout or a 5xx is asked again for *timeout_s*, as
+    the history read is (:func:`_wait_for_comfyui_outputs`): a busy ComfyUI can
+    fail one answer, and giving up on it would throw away a finished picture.
+    Any other answer is final. ``timeout_s=0`` asks once.
+    """
     filename = entry.get("filename")
     subfolder = entry.get("subfolder") or ""
     file_type = entry.get("type") or "output"
@@ -1657,33 +1666,48 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
         "subfolder": subfolder,
         "type": file_type,
     }
-    try:
-        response = requests.get(
-            f"{base_url}/view",
-            params=params,
-            timeout=30,
-            allow_redirects=False,
-            proxies=NO_PROXY,
-        )
-    except requests.RequestException as exc:
-        logger.warning("ComfyUI image fetch failed: %s", exc)
-        raise HTTPException(
-            status_code=502,
-            detail="ComfyUI image fetch failed",
-        ) from exc
-    if response.status_code >= 300:
-        detail = (response.text or "").strip()
-        logger.warning(
-            "ComfyUI image fetch failed: status=%s detail=%s",
-            response.status_code,
-            detail,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=f"ComfyUI image fetch failed: {response.status_code} {detail}",
-        )
-    ext = os.path.splitext(filename or "")[1].lower() or ".png"
-    return response.content, ext
+    failing_since = None
+    while True:
+        try:
+            response = requests.get(
+                f"{base_url}/view",
+                params=params,
+                timeout=30,
+                allow_redirects=False,
+                proxies=NO_PROXY,
+            )
+        except requests.RequestException as exc:
+            logger.warning("ComfyUI image fetch failed: %s", exc)
+            error = HTTPException(status_code=502, detail="ComfyUI image fetch failed")
+            error.__cause__ = exc
+            may_pass = isinstance(
+                exc,
+                (
+                    requests.ConnectionError,
+                    requests.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ),
+            )
+        else:
+            if response.status_code < 300:
+                ext = os.path.splitext(filename or "")[1].lower() or ".png"
+                return response.content, ext
+            detail = (response.text or "").strip()
+            logger.warning(
+                "ComfyUI image fetch failed: status=%s detail=%s",
+                response.status_code,
+                detail,
+            )
+            error = HTTPException(
+                status_code=502,
+                detail=f"ComfyUI image fetch failed: {response.status_code} {detail}",
+            )
+            may_pass = response.status_code >= 500
+        if failing_since is None:
+            failing_since = time.time()
+        if not may_pass or time.time() - failing_since >= timeout_s:
+            raise error
+        time.sleep(poll_s)
 
 
 def _create_edit_picture(
