@@ -323,24 +323,22 @@ def _skip_removed_entry(
     PixlStash keeps working while it is backed up: it removes old snapshots and
     cached renders and renames its temporary files. The archive is complete
     without them, so that is logged. What the copied catalogue names is in
-    *required* and is still refused. So are a project's uploads, which only
-    their owner removes, and any file once the library's own database is gone
-    too: that library was disconnected, not tidied.
+    *required* and is still refused (:func:`_verify_required_files` sees to
+    what a missing folder held). So is any file once the library's own database
+    is gone too: that library was disconnected, not tidied.
 
     Raises:
         BackupError: The archive would be incomplete without *path*.
     """
-    parts = arcname.split(os.sep)
     if (
-        parts[0] != "images"
-        or (parts[1] == "projects" and parts[3:4] == ["attachments"])
+        arcname.split(os.sep, 1)[0] != "images"
         or os.path.normcase(os.path.abspath(path)) in required
         or not os.path.isfile(os.path.join(library_root, VAULT_FILENAME))
     ):
         raise BackupError(f"Could not read backup payload {path}: {exc}") from exc
     logger.warning(
         "Backup leaves out %s, which was removed while the backup ran and is not "
-        "a picture in the catalogue: %s",
+        "named in the catalogue: %s",
         path,
         exc,
     )
@@ -381,20 +379,28 @@ def _validate_regular_file(path: str, *, label: str) -> os.stat_result:
     return info
 
 
-def _required_internal_picture_files(
+def _required_internal_files(
     connection: sqlite3.Connection, library_root: str
 ) -> set[str]:
-    """Resolve internal picture references from the exact copied catalogue."""
+    """Resolve the internal files the exact copied catalogue names.
+
+    Those are the pictures and the files uploaded to a project.
+    """
     root = os.path.normcase(os.path.abspath(library_root))
     required: set[str] = set()
+    sql = "SELECT file_path FROM picture"
+    # A library last opened before projects existed has no such table.
+    if _read_scalar(
+        connection, "SELECT 1 FROM sqlite_master WHERE name = 'projectattachment'"
+    ):
+        sql += " UNION ALL SELECT stored_path FROM projectattachment"
     try:
-        rows = connection.execute(
-            "SELECT file_path FROM picture WHERE file_path IS NOT NULL"
-        ).fetchall()
+        rows = connection.execute(sql).fetchall()
     except sqlite3.Error as exc:
-        raise BackupError(f"Could not read copied picture paths: {exc}") from exc
+        raise BackupError(f"Could not read copied file paths: {exc}") from exc
     for row in rows:
         stored = row[0]
+        # A project's web link is an attachment without a file.
         if not stored:
             continue
         resolved = stored if os.path.isabs(stored) else os.path.join(root, stored)
@@ -443,9 +449,9 @@ def _verify_required_files(required: set[str], payload: list[tuple[str, str]]) -
     if missing:
         example = missing[0]
         raise BackupError(
-            "The copied catalogue references an internal picture that is missing "
-            f"from the backup payload: {example}. Repair or purge the missing "
-            "record, then retry. No archive was published."
+            "The copied catalogue names a picture or a project attachment that is "
+            f"missing from the backup payload: {example}. Put the file back or "
+            "delete its record, then retry. No archive was published."
         )
 
 
@@ -610,9 +616,7 @@ def create_backup(
             )
             references = _reference_folders(vault_copy_conn)
             if not metadata_only:
-                required_files = _required_internal_picture_files(
-                    vault_copy_conn, library.path
-                )
+                required_files = _required_internal_files(vault_copy_conn, library.path)
         finally:
             vault_copy_conn.close()
 

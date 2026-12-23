@@ -49,6 +49,22 @@ def make_vault(folder, *, pictures=3, reference_folders=()):
     return folder
 
 
+def add_project_upload(folder, name="projects/3/attachments/brief.png"):
+    """Upload a file to a project, beside a web link, which has no file."""
+    path = Path(folder, name)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"the owner's")
+    conn = sqlite3.connect(os.path.join(folder, "vault.db"))
+    conn.execute(
+        "CREATE TABLE projectattachment (id INTEGER PRIMARY KEY, stored_path TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO projectattachment (stored_path) VALUES (?)", [(name,), ("",)]
+    )
+    conn.commit()
+    conn.close()
+
+
 @pytest.fixture
 def registry(tmp_path):
     hub = HubDatabase(str(tmp_path / "hub.db"))
@@ -286,7 +302,7 @@ class TestConsistencyAndSafety:
         "purged",
         [
             pytest.param(["1.png"], id="picture"),
-            pytest.param(["projects/3/attachments/brief.pdf"], id="project-upload"),
+            pytest.param(["projects/3/attachments/brief.png"], id="project-upload"),
             pytest.param(["training/run.safetensors", "vault.db"], id="unplugged"),
         ],
     )
@@ -295,10 +311,9 @@ class TestConsistencyAndSafety:
     ):
         import pixlstash.services.library_backup_service as backup_module
 
-        for name in ("projects/3/attachments/brief.pdf", "training/run.safetensors"):
-            path = Path(library.path, name)
-            path.parent.mkdir(parents=True)
-            path.write_bytes(b"the owner's")
+        add_project_upload(library.path)
+        os.mkdir(os.path.join(library.path, "training"))
+        Path(library.path, "training", "run.safetensors").write_bytes(b"a checkpoint")
         destination = tmp_path / "purged-during-backup.tar.zst"
         real_write = backup_module._write_archive
 
@@ -313,6 +328,34 @@ class TestConsistencyAndSafety:
 
         assert not destination.exists()
         assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    @pytest.mark.parametrize(
+        ("step", "gone"),
+        [
+            pytest.param("_library_files", "projects/3", id="before-the-walk"),
+            pytest.param("_validate_regular_directory", "projects/3", id="project"),
+            pytest.param("_validate_regular_directory", "projects", id="projects"),
+        ],
+    )
+    def test_a_project_deleted_after_the_catalogue_was_copied_refuses_to_publish(
+        self, registry, library, tmp_path, monkeypatch, step, gone
+    ):
+        """The copied catalogue still names the upload the archive would lack."""
+        add_project_upload(library.path)
+        gone = os.path.join(library.path, *gone.split("/"))
+        real_step = getattr(backup_module, step)
+
+        def step_after_the_delete(path, *args, **kwargs):
+            if path in (gone, library.path):
+                shutil.rmtree(gone)
+            return real_step(path, *args, **kwargs)
+
+        monkeypatch.setattr(backup_module, step, step_after_the_delete)
+        destination = tmp_path / "project-deleted.tar.zst"
+        with pytest.raises(BackupError, match="missing from the backup payload"):
+            create_backup(library, str(destination), registry.hub_path)
+
+        assert not destination.exists()
 
     @pytest.mark.parametrize(
         ("remove_at", "after_check"),
@@ -682,6 +725,7 @@ class TestOrphanedFiles:
         self, registry, library, tmp_path
     ):
         self._drop_orphan(library.path)
+        add_project_upload(library.path)
         asked: list[str] = []
 
         def decline(message):
@@ -701,6 +745,7 @@ class TestOrphanedFiles:
         assert "images/stray.png" not in archive
         assert "images/0_oriented-v2.png" not in archive, "nor the renders"
         assert "images/0.png" in archive, "catalogued pictures are untouched"
+        assert "images/projects/3/attachments/brief.png" in archive, "and uploads"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 
     def test_a_decided_answer_is_not_asked_again(self, registry, library, tmp_path):
