@@ -1,0 +1,1 @@
+- Moving a reference folder, or moving pictures into one, through the API keeps the pictures' tags, score and sets when the folder is scanned at the same moment.

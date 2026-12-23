@@ -6,7 +6,7 @@ import json
 import os
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from PIL import Image
 from sqlmodel import Session, delete, select
@@ -15,6 +15,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_move import REASON_FOLDER, RETENTION_S, PictureMove
 from pixlstash.db_models.reference_folder import (
     ReferenceFolder,
     ReferenceFolderStatus,
@@ -1854,17 +1855,29 @@ class ReferenceFolderScanTask(BaseTask):
             # compare against the table and insert, and the single writer is
             # the only place their check-then-insert cannot interleave. Whoever
             # got here first owns the row; the other's build is dropped.
+            paths = [p.file_path for p in pictures_batch]
             taken = set(
                 session.exec(
-                    select(Picture.file_path).where(
-                        Picture.file_path.in_([p.file_path for p in pictures_batch])
-                    )
+                    select(Picture.file_path).where(Picture.file_path.in_(paths))
                 ).all()
             )
+            # A route moves a folder's files before it repoints their rows, and
+            # moves them back if it fails, so a file at either end of an open
+            # move already has a row.
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=RETENTION_S)
+            for end in (PictureMove.old_path, PictureMove.new_path):
+                taken.update(
+                    session.exec(
+                        select(end)
+                        .where(end.in_(paths))
+                        .where(PictureMove.reason == REASON_FOLDER)
+                        .where(PictureMove.moved_at >= cutoff)
+                    ).all()
+                )
             if taken:
                 logger.info(
-                    "Reference folder %s: %d file(s) were indexed by another "
-                    "writer while this scan built them; keeping theirs.",
+                    "Reference folder %s: %d file(s) were indexed or are being "
+                    "moved by another writer; keeping its rows.",
                     self._folder_path,
                     len(taken),
                 )

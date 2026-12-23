@@ -18,6 +18,7 @@ import stat
 import sys
 import tempfile
 import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,13 +30,18 @@ from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
     Picture,
+    PictureMove,
     PictureSet,
     PictureSetMember,
     ReferenceFolder,
     Tag,
 )
+from pixlstash.db_models.picture_move import RETENTION_S
 from pixlstash.event_types import EventType
-from pixlstash.routes.reference_folders import _validate_sidecar_suffix
+from pixlstash.routes.reference_folders import (
+    _move_and_flush,
+    _validate_sidecar_suffix,
+)
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType, reference_folder_scan_task
@@ -2889,6 +2895,220 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
     # The folder row is untouched (never committed to the new path).
     folder = server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
     assert folder.folder == str(old_root)
+
+
+def _curate(server, pic_id):
+    """Give the picture what only its row and its thumbnail hold."""
+
+    def _update(session: Session):
+        picture = session.get(Picture, pic_id)
+        picture.score = 5
+        best = PictureSet(name="best")
+        session.add_all([picture, best, Tag(picture_id=pic_id, tag="mine")])
+        session.flush()
+        session.add(PictureSetMember(set_id=best.id, picture_id=pic_id))
+        path = picture.file_path
+        session.commit()
+        return path
+
+    path = server.vault.db.run_task(_update)
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, path)
+    os.makedirs(os.path.dirname(thumbnail), exist_ok=True)
+    _make_image(*os.path.split(thumbnail))
+
+
+def _assert_curated_at(server, pic_id, path):
+    """The one row at *path* is the curated one, and no move of it is open."""
+
+    def _read(session: Session):
+        return (
+            session.exec(select(Picture.id).where(Picture.file_path == path)).all(),
+            session.exec(
+                select(Picture.score, PictureSet.name)
+                .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
+                .join(PictureSet, PictureSet.id == PictureSetMember.set_id)
+                .where(Picture.id == pic_id)
+            ).all(),
+            session.exec(
+                select(PictureMove.id).where(PictureMove.picture_id == pic_id)
+            ).all(),
+        )
+
+    assert server.vault.db.run_task(_read) == ([pic_id], [(5, "best")], [])
+    assert _picture_tags(server, pic_id) == ["mine"]
+    assert os.path.isfile(path)
+    assert os.path.isfile(ImageUtils.get_thumbnail_path(server.vault.image_root, path))
+
+
+def _scan_before_the_rows_change(server, monkeypatch, *folders, fail):
+    """Scan *folders* once a route has moved its files and before it updates
+    their rows, as the folder watcher can. With *fail* the update then fails."""
+    real_run_task = server.vault.db.run_task
+
+    def run_task(func, *args, **kwargs):
+        if getattr(
+            func, "__module__", ""
+        ) == "pixlstash.routes.reference_folders" and func.__name__ in (
+            "apply_moves",
+            "apply_relocation",
+        ):
+            for folder_id, folder_dir in folders:
+                _run_scan(server, folder_id, folder_dir)
+            if fail:
+                raise RuntimeError("the rows could not be updated")
+        return real_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", run_task)
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["moved", "put-back"])
+def test_a_scan_during_a_relocation_keeps_the_pictures_data(
+    server, tmp_path, monkeypatch, fail
+):
+    """The files move before the rows, so a scan between two entries finds the
+    first one's pictures gone. That is not a deletion, and a real one after the
+    move still is."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root, new_root = str(tmp_path / "old"), str(tmp_path / "new")
+    folder_id = _make_folder(server, old_root)
+    pictures = {}
+    for name in ("2023", "2024"):
+        os.makedirs(os.path.join(old_root, name))
+        img = _make_image(os.path.join(old_root, name), "bird.png")
+        pictures[_index_picture(server, folder_id, img)] = name
+    for pic_id in pictures:
+        _curate(server, pic_id)
+
+    def move_then_scan(source, destination):
+        _move_and_flush(source, destination)
+        _run_scan(server, folder_id, old_root)
+
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders._move_and_flush", move_then_scan
+    )
+    _scan_before_the_rows_change(server, monkeypatch, fail=fail)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": new_root},
+    )
+
+    assert resp.status_code == (500 if fail else 200), resp.text
+    if not fail:
+        assert sorted(resp.json()["moved_picture_ids"]) == sorted(pictures)
+    root = old_root if fail else new_root
+    paths = {i: os.path.join(root, name, "bird.png") for i, name in pictures.items()}
+    for pic_id, path in paths.items():
+        _assert_curated_at(server, pic_id, path)
+    _run_scan(server, folder_id, root)
+    for pic_id, path in paths.items():
+        _assert_curated_at(server, pic_id, path)
+
+    deleted, kept = paths
+    os.remove(paths[deleted])
+    _run_scan(server, folder_id, root)
+    assert _picture(server, deleted) is None
+    _assert_curated_at(server, kept, paths[kept])
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["moved", "put-back"])
+def test_a_scan_during_move_pictures_keeps_the_pictures_data(
+    server, tmp_path, monkeypatch, fail
+):
+    """Neither folder's scan takes the picture for deleted or for a new one."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    folders = ((dest_id, dest_dir), (source_id, source_dir))
+    for _, folder_dir in folders:  # a scan never empties a folder it finds bare
+        _make_image(folder_dir, "other.png")
+    _curate(server, pic_id)
+    _scan_before_the_rows_change(server, monkeypatch, *folders, fail=fail)
+
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == (500 if fail else 200), resp.text
+    path = img if fail else os.path.join(dest_dir, "cat.png")
+    _assert_curated_at(server, pic_id, path)
+    for folder in folders:
+        _run_scan(server, *folder)
+    _assert_curated_at(server, pic_id, path)
+
+    os.remove(path)
+    for folder in folders:
+        _run_scan(server, *folder)
+    assert _picture(server, pic_id) is None
+
+
+def test_a_picture_that_cannot_be_put_back_keeps_its_data(
+    server, tmp_path, monkeypatch
+):
+    """The move failed and so did moving the file back, so the next scan points
+    the picture at the file."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    source_id = _picture(server, pic_id).reference_folder_id
+    _make_image(source_dir, "other.png")
+    _curate(server, pic_id)
+    _scan_before_the_rows_change(server, monkeypatch, fail=True)
+
+    def refuse_the_way_back(src, dst):
+        if dst == img:
+            raise PermissionError(errno.EACCES, "Permission denied", dst)
+        publish_no_clobber(src, dst)
+
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber", refuse_the_way_back
+    )
+    resp = client.post(
+        f"/reference-folders/{dest_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+    assert not os.path.exists(img)
+
+    _run_scan(server, source_id, source_dir)
+
+    picture = _picture(server, pic_id)
+    assert picture is not None, "read as a deletion"
+    assert picture.file_path == os.path.join(dest_dir, "cat.png")
+    assert (picture.score, _picture_tags(server, pic_id)) == (5, ["mine"])
+
+
+def test_a_move_a_crash_left_open_holds_its_name_back_only_until_it_expires(
+    server, tmp_path
+):
+    """A file at either end of an open move is not imported as a new one, and
+    a move that never ended does not keep the names for ever."""
+    folder_dir = str(tmp_path / "ref")
+    folder_id = _make_folder(server, folder_dir)
+    ends = [_make_image(folder_dir, name) for name in ("bird.png", "new.png")]
+    move = PictureMove(old_path=ends[0], new_path=ends[1], reason="folder")
+
+    def _save(session: Session):
+        session.merge(move)
+        session.commit()
+
+    def _indexed(session: Session):
+        return session.exec(
+            select(Picture.file_path)
+            .where(Picture.file_path.in_(ends))
+            .order_by(Picture.file_path)
+        ).all()
+
+    move.id = 987654
+    server.vault.db.run_task(_save)
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(_indexed) == []
+
+    move.moved_at -= timedelta(seconds=RETENTION_S + 60)
+    server.vault.db.run_task(_save)
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(_indexed) == ends
 
 
 def _moves_across_drives(monkeypatch, root, moves, fail_folder_flush_with=None):

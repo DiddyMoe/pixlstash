@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 from sqlalchemy import and_, func, or_
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
     Character,
@@ -50,6 +50,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import (
+    REASON_FOLDER,
     REASON_LAYOUT,
     REASON_RENAME,
     RETENTION_S,
@@ -655,6 +656,49 @@ def journal_moves(
                 reason=reason,
             )
         )
+
+
+def open_folder_moves(
+    session: Session, moves: list[tuple[int, str, str]]
+) -> dict[int, tuple[str, str]]:
+    """Journal the moves a route is about to make, and commit.
+
+    Takes ``(picture_id, old_path, new_path)`` for each file. Returns the paths
+    by journal row id, for :func:`close_folder_moves`.
+    """
+    rows = [
+        PictureMove(
+            picture_id=picture_id,
+            old_path=old_path,
+            new_path=new_path,
+            reason=REASON_FOLDER,
+        )
+        for picture_id, old_path, new_path in moves
+    ]
+    session.add_all(rows)
+    session.flush()
+    opened = {row.id: (row.old_path, row.new_path) for row in rows}
+    session.commit()
+    return opened
+
+
+def close_folder_moves(session: Session, journal_ids: list[int]) -> None:
+    """End the moves :func:`open_folder_moves` journalled. The caller commits.
+
+    A scan that ran meanwhile may have pointed a picture at its new path. That
+    is taken back, so the caller finds every picture as it was before the move.
+    """
+    for chunk in chunked(journal_ids):
+        repointed = session.exec(
+            select(Picture, PictureMove.old_path)
+            .join(PictureMove, PictureMove.picture_id == Picture.id)
+            .where(PictureMove.id.in_(chunk))
+            .where(Picture.file_path == PictureMove.new_path)
+        ).all()
+        for picture, old_path in repointed:
+            picture.file_path = old_path
+            session.add(picture)
+        session.exec(delete(PictureMove).where(PictureMove.id.in_(chunk)))
 
 
 def drop_unlanded_journal(session: Session, plan: list, landed: list) -> int:
