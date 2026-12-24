@@ -30,14 +30,18 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
 from pixlstash.services import model_mover
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.services.library_switch_service import LibrarySwitchError
+from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -100,6 +104,22 @@ def _tags_for(srv, picture_id) -> set:
                 for t in s.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
             ]
         )
+    )
+
+
+def _read_captions(srv, *, tagger_adds_to_captions=False):
+    """Switch the library's caption tags on, the opt-in every import that
+    reads a ``.txt`` now needs. Holds the tagger off, so a pending-tag
+    sentinel a test looks for is not consumed under it. The suffix is named,
+    because the root scan stores ``_tags.txt`` over an unset one once the
+    library holds a picture, and a second import would then skip its ``.txt``."""
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(
+        srv.vault.db,
+        sync_tags=True,
+        tags_suffix=".txt",
+        tagger_adds_to_captions=tagger_adds_to_captions,
     )
 
 
@@ -273,6 +293,82 @@ def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
 
     assert os.listdir(library) == []
     assert staged.exists()
+
+
+def _replace_held_for(monkeypatch, refusals):
+    """Make ``os.replace`` refuse its first *refusals* calls as Windows does
+    while a virus scanner holds the file, and turn on the Windows retry."""
+    real_replace = os.replace
+    calls = []
+
+    def held_then_free(src, dst, *args, **kwargs):
+        calls.append((os.fspath(src), os.fspath(dst)))
+        if len(calls) <= refusals:
+            raise PermissionError(errno.EACCES, "Access is denied", os.fspath(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", held_then_free)
+    monkeypatch.setattr(atomic_write, "_REPLACE_WAITS_OUT_LOCKS", True)
+    monkeypatch.setattr(atomic_write.time, "sleep", lambda _s: None)
+    return calls
+
+
+def test_a_staged_file_held_for_a_moment_on_windows_still_imports(
+    tmp_path, monkeypatch, caplog
+):
+    """A scanner opening the staged file just as the import moves it in makes
+    Windows refuse the rename once; the import waits and moves it in."""
+    staged = tmp_path / "staged.png"
+    data = _png_bytes((120, 30, 200))
+    staged.write_bytes(data)
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: True)
+    calls = _replace_held_for(monkeypatch, refusals=1)
+
+    with caplog.at_level(logging.WARNING, logger=atomic_write.logger.name):
+        pic = ImageUtils.create_picture_from_file(
+            str(library), str(staged), move_source=True
+        )
+
+    assert (library / pic.file_path).read_bytes() == data
+    assert not staged.exists()
+    assert calls[:2] == [(str(staged), str(library / pic.file_path))] * 2
+    assert any(
+        "attempt 1 of" in r.getMessage() and str(staged) in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_file_held_past_every_retry_still_fails(tmp_path, monkeypatch):
+    """The wait is bounded: a file that stays held raises the original error,
+    after a few attempts, and the import leaves no claimed name behind."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((200, 120, 30)))
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: True)
+    calls = _replace_held_for(monkeypatch, refusals=100)
+
+    with pytest.raises(PermissionError, match="Access is denied"):
+        ImageUtils.create_picture_from_file(str(library), str(staged), move_source=True)
+
+    assert len(calls) == len(atomic_write._REPLACE_RETRY_DELAYS_S) + 1
+    assert os.listdir(library) == []
+    assert staged.exists()
+
+
+def test_a_thumbnail_held_for_a_moment_on_windows_is_still_written(
+    tmp_path, monkeypatch
+):
+    """The thumbnail's temp file goes through the same wait."""
+    _replace_held_for(monkeypatch, refusals=1)
+
+    written = ImageUtils.write_thumbnail_bytes(str(tmp_path), "a.png", b"webp")
+
+    assert written is not None
+    with open(written, "rb") as handle:
+        assert handle.read() == b"webp"
 
 
 def test_a_staged_link_is_written_out_not_moved_in_as_a_link(tmp_path):
@@ -543,7 +639,8 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
     owner_server, monkeypatch
 ):
     """A client whose commit got no answer cannot take a slow one for one that
-    never started; once the commit is refused the session can be cancelled."""
+    never started; once the commit is refused the status says why and the
+    session can be cancelled."""
     srv, client = owner_server
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
@@ -581,6 +678,48 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
         committer.join(30)
 
     assert answers[0].status_code == 400, answers[0].text
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] == "Cannot import: test-face worker down.", r.text
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.json()["stage"] == "cancelled", r.text
+
+
+def test_a_commit_that_fails_after_a_refusal_gives_no_old_reason(
+    owner_server, monkeypatch
+):
+    """A refusal's reason is that commit's: when the next commit fails without
+    a refusal, the status does not give the old reason."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    worker_unavailable_reason = srv.vault.worker_unavailable_reason
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", lambda _: "test-face worker down"
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 400, r.text
+
+    def broken_submit(task):
+        raise RuntimeError("test-runner refused the task")
+
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", worker_unavailable_reason
+    )
+    monkeypatch.setattr(srv.vault, "submit_task", broken_submit)
+    failing = TestClient(srv.api, raise_server_exceptions=False)
+    failing.cookies = client.cookies
+    r = failing.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 500, r.text
+
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] is None, r.text
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.json()["stage"] == "cancelled", r.text
 
@@ -895,6 +1034,7 @@ def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
 
 def test_staging_txt_sidecar_sets_tags(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
     ]
@@ -941,6 +1081,171 @@ def test_staging_orphan_sidecar_is_skipped_gracefully(owner_server):
     # The image imported fine; the orphan sidecar contributed no tags.
     pic_id = _only_picture_id(srv)
     assert {"alpha", "beta"} & _tags_for(srv, pic_id) == set()
+
+
+# A ``.txt`` beside a picture is read only while the library's caption tags
+# switch is on. ComfyUI save nodes write the prompt there; read as tags, it put
+# the prompt's weights, LoRA names and negative prompt on the picture and kept
+# the tagger off it. "Also run the tagger" keeps the pending sentinel beside
+# the caption's tags.
+
+_PROMPT_FILE = b"masterpiece, (score_9:1.2), <lora:test-style:0.8>, a cat"
+
+
+def _staged_prompt_import(client, stem):
+    return _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files",
+            files=[
+                ("file", (f"{stem}.png", _png_bytes(), "image/png")),
+                ("file", (f"{stem}.txt", _PROMPT_FILE, "text/plain")),
+            ],
+        ),
+    )
+
+
+def _one_shot_prompt_import(client, stem):
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", (f"{stem}.png", _png_bytes((3, 4, 5)), "image/png")),
+            ("file", (f"{stem}.txt", _PROMPT_FILE, "text/plain")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_prompt_import, _one_shot_prompt_import],
+    ids=["staged", "one-shot"],
+)
+def test_a_prompt_file_is_not_read_while_the_caption_switch_is_off(
+    owner_server, importer
+):
+    srv, client = owner_server
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(srv.vault.db, sync_tags=False)
+
+    importer(client, "comfy-prompt")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert tags == {TAG_PENDING_SENTINEL}, f"the prompt became tags: {tags}"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_prompt_import, _one_shot_prompt_import],
+    ids=["staged", "one-shot"],
+)
+def test_the_tagger_also_runs_on_a_captioned_picture_when_asked(owner_server, importer):
+    srv, client = owner_server
+    _read_captions(srv, tagger_adds_to_captions=True)
+
+    importer(client, "captioned")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert {"a cat", "masterpiece"} <= tags, tags
+    assert TAG_PENDING_SENTINEL in tags, "the tagger is not queued"
+
+
+def test_a_caption_on_a_reimported_duplicate_keeps_the_tagger_queued(owner_server):
+    """A duplicate uploaded again with its caption has its tags replaced by
+    the caption's. With the tagger switch on, the replacement keeps it queued."""
+    srv, client = owner_server
+    _read_captions(srv, tagger_adds_to_captions=True)
+    _one_shot_prompt_import(client, "again")
+    picture_id = _only_picture_id(srv)
+    _give_tags(srv, picture_id, "tagged-by-model")
+
+    _one_shot_prompt_import(client, "again")
+
+    tags = _tags_for(srv, picture_id)
+    assert "tagged-by-model" not in tags and "a cat" in tags, tags
+    assert TAG_PENDING_SENTINEL in tags, "the replaced caption skipped the tagger"
+
+
+def _staged_suffix_import(client, stem, sidecars):
+    return _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files",
+            files=[
+                ("file", (f"{stem}.png", _png_bytes(), "image/png")),
+                *(
+                    ("file", (f"{stem}{suffix}", text, "text/plain"))
+                    for suffix, text in sidecars
+                ),
+            ],
+        ),
+    )
+
+
+def _one_shot_suffix_import(client, stem, sidecars):
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", (f"{stem}.png", _png_bytes((3, 4, 5)), "image/png")),
+            *(
+                ("file", (f"{stem}{suffix}", text, "text/plain"))
+                for suffix, text in sidecars
+            ),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_suffix_import, _one_shot_suffix_import],
+    ids=["staged", "one-shot"],
+)
+@pytest.mark.parametrize(
+    ("sidecars", "expected"),
+    [
+        ([(".txt", _PROMPT_FILE)], {TAG_PENDING_SENTINEL}),
+        ([(".txt", _PROMPT_FILE), ("_tags.txt", b"dog, beach")], {"dog", "beach"}),
+    ],
+    ids=["prompt-only", "prompt-and-tags"],
+)
+def test_an_upload_reads_tags_by_the_librarys_stored_suffix(
+    owner_server, importer, sidecars, expected
+):
+    """With ``_tags.txt`` stored, tags come from ``img_tags.txt`` only.
+    Wrong if the ComfyUI prompt in ``img.txt`` becomes the tags, as it did
+    when an upload probed every convention whatever was stored."""
+    srv, client = owner_server
+    _read_captions(srv)
+    set_caption_sync(srv.vault.db, tags_suffix="_tags.txt")
+
+    importer(client, "suffixed", sidecars)
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert tags == expected, tags
+
+
+def _give_tags(srv, picture_id, *tags):
+    def write(session):
+        for tag in session.exec(select(Tag).where(Tag.picture_id == picture_id)):
+            session.delete(tag)
+        session.add_all(Tag(picture_id=picture_id, tag=t) for t in tags)
+        session.commit()
+
+    srv.vault.db.run_task(write)
+
+
+def test_a_captioned_picture_skips_the_tagger_by_default(owner_server):
+    srv, client = owner_server
+    _read_captions(srv)
+
+    _one_shot_prompt_import(client, "captioned-default")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert "a cat" in tags and TAG_PENDING_SENTINEL not in tags, tags
 
 
 # A caption sidecar tags only the pictures in its own folder. A dropped folder
@@ -1023,6 +1328,7 @@ def test_a_staged_zip_keeps_each_folders_caption_with_that_folders_picture(
 ):
     srv, client = owner_server
     archive = _zip_bytes(_two_folder_tree("fd-staged-zip"))
+    _read_captions(srv)
 
     status = _open_stage_commit(
         client,
@@ -1038,6 +1344,7 @@ def test_a_staged_zip_keeps_each_folders_caption_with_that_folders_picture(
 
 def test_a_dropped_folder_tree_keeps_each_folders_caption(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     tree = _two_folder_tree("fd-staged-tree")
 
     status = _open_stage_commit(client, lambda c, sid: _stage_tree(c, sid, tree))
@@ -1048,6 +1355,7 @@ def test_a_dropped_folder_tree_keeps_each_folders_caption(owner_server):
 
 def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     archive = _zip_bytes(_two_folder_tree("fd-one-shot-zip"))
 
     r = client.post(
@@ -1062,6 +1370,7 @@ def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
 
 def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     tree = {
         "shoot/fd-zipped.txt": b"test-tag-zipped, test-shoot",
         "shoot/bundle.zip": _zip_bytes({"fd-zipped.png": _sized_png(37, (205, 1, 1))}),
@@ -1078,6 +1387,7 @@ def test_a_zip_in_a_dropped_folder_keeps_its_folders_apart_from_the_drops(
     owner_server,
 ):
     srv, client = owner_server
+    _read_captions(srv)
     tree = _two_folder_tree("fd-nested")
     # The b/ half moves into a zip under shoot/ and is renamed a/ there, so the
     # drop holds an a/ at the top and another inside shoot/tree.zip.
@@ -1414,7 +1724,8 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
             return time.time() + self.offset_s
 
     clock = _LaterClock()
-    next_import = {}
+    next_import_started = threading.Event()
+    next_import = queue.Queue()
 
     class _Task(dict):
         def __setitem__(self, key, value):
@@ -1426,12 +1737,18 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
             ):
                 # The stage runs past the grace with no progress to report.
                 clock.offset_s = grace_s + 60
-            elif key == "status" and value != "in_progress" and not next_import:
+            elif (
+                key == "status"
+                and value != "in_progress"
+                and not next_import_started.is_set()
+            ):
                 # Set before posting: the next import's own end starts nothing.
-                next_import["started"] = True
-                next_import["response"] = client.post(
-                    f"{API}/pictures/import",
-                    files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
+                next_import_started.set()
+                next_import.put(
+                    client.post(
+                        f"{API}/pictures/import",
+                        files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
+                    )
                 )
 
     class _Tasks(dict):
@@ -1447,7 +1764,8 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
     )
     assert r.status_code == 200, r.text
     assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
-    response = next_import["response"]
+    # The first import reads as completed before the next one is answered.
+    response = next_import.get(timeout=30)
     assert response.status_code == 200, response.text
     next_task_id = response.json()["task_id"]
     assert wait_for_import_task(client, next_task_id)["status"] == "completed"
@@ -1486,6 +1804,37 @@ def test_a_one_shot_import_announces_its_pictures_before_it_reports_completed(
         "change_kind": "updated",
     }
     assert (EventType.CHANGED_PICTURES, restored) in delivered
+
+
+def test_a_staged_import_announces_its_pictures_before_it_reports_completed(
+    owner_server, monkeypatch
+):
+    """The staged import's task is COMPLETED before the vault announces its
+    pictures, so the status waits for the announcement to say "completed"."""
+    srv, client = owner_server
+    delivered = []
+    real_notify = srv.vault.notify
+
+    def slow_notify(kind, payload=None):
+        if kind in (EventType.CHANGED_PICTURES, EventType.PICTURE_IMPORTED):
+            time.sleep(0.5)  # a slow listener
+        delivered.append(kind)
+        return real_notify(kind, payload)
+
+    monkeypatch.setattr(srv.vault, "notify", slow_notify)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes((7, 77, 177)), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    assert status["imported_count"] == 1, status
+    assert EventType.PICTURE_IMPORTED in delivered
 
 
 def _record_planner_holds(srv, monkeypatch) -> tuple:

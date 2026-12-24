@@ -80,6 +80,7 @@ from pixlstash.inference.cpu_query_encoders import (
     CpuQueryEncodersNotReadyError,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
@@ -1927,7 +1928,28 @@ def test_the_likeness_sort_lists_a_projects_no_character_view_like_the_default_s
     } == {"listed": default, "counted": 1, "counted without a reference": 1}
 
 
-def test_import_sidecar_txt_tags_for_matching_image(client):
+@pytest.fixture
+def caption_tags_on(server):
+    """The library's caption tags switch, on for one test. A ``.txt`` beside
+    an imported picture is read only while it is on. Set through the service,
+    so no root rescan is queued.
+
+    The suffix is named and cleared again. The planner's own root scan stores
+    ``_tags.txt`` over an unset one while the switch is on, and every later
+    test on this server would then have its ``.txt`` ignored."""
+    set_caption_sync(server.vault.db, sync_tags=True, tags_suffix=".txt")
+    try:
+        yield
+    finally:
+        set_caption_sync(
+            server.vault.db,
+            sync_tags=False,
+            tags_suffix=None,
+            description_suffix=None,
+        )
+
+
+def test_import_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
     """Import should apply matching sidecar .txt tags and ignore orphan .txt files."""
     image_name = "sidecar_sample.png"
     files = [
@@ -1967,7 +1989,7 @@ def test_import_sidecar_txt_tags_for_matching_image(client):
     assert "smiling" in tags
 
 
-def test_import_zip_sidecar_txt_tags_for_matching_image(client):
+def test_import_zip_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
     """Zip import should apply matching sidecar .txt tags and ignore orphan .txt files."""
     zip_buffer = BytesIO()
     with zipfile.ZipFile(zip_buffer, "w") as zip_file:
@@ -2009,7 +2031,9 @@ def test_import_zip_sidecar_txt_tags_for_matching_image(client):
     assert "smiling" in tags
 
 
-def test_duplicate_import_with_sidecar_replaces_existing_tags(server, client):
+def test_duplicate_import_with_sidecar_replaces_existing_tags(
+    server, client, caption_tags_on
+):
     """Duplicate import with sidecar captions should replace existing tags atomically."""
     # First import creates a picture.
     first_files = [("file", ("replace_tags.png", random_images[2], "image/png"))]
