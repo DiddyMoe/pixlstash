@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    PictureStack,
     Project,
     ReferenceFolder,
 )
@@ -746,6 +747,43 @@ def test_full_restore_drops_a_missing_source_picture(server):
     assert _get_picture(server, source.id) is None
     kept = _get_picture(server, made.id)
     assert kept is not None and kept.source_picture_id is None
+
+
+def test_full_restore_gives_a_stack_whose_cover_file_is_gone_a_new_cover(server):
+    """The grid shows a stack by its live member at position 0."""
+    for name in ("second.jpg", "third.jpg"):
+        _create_file(server, name)
+    ids = [
+        _add_picture(server, filename=name).id
+        for name in ("ghost_cover.jpg", "second.jpg", "third.jpg")
+    ]
+    cover_id, second_id, third_id = ids
+
+    def _stack(session):
+        stack = PictureStack(name="stack")
+        session.add(stack)
+        session.flush()
+        for position, picture_id in enumerate(ids):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = stack.id
+            picture.stack_position = position
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_stack)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert not report.errors, report.errors
+    assert _get_picture(server, cover_id) is None
+    assert {
+        picture_id: (
+            _get_picture(server, picture_id).stack_id,
+            _get_picture(server, picture_id).stack_position,
+        )
+        for picture_id in (second_id, third_id)
+    } == {second_id: (stack_id, 0), third_id: (stack_id, 1)}
 
 
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):

@@ -28,6 +28,7 @@ from pixlstash.db_models.tag import (
 )
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.stacking import repair_stack_order
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.services.folder_structure_commit_service import root_import_answered
@@ -1041,9 +1042,11 @@ class ReferenceFolderScanTask(BaseTask):
                         continue
                     doomed.append(pic)
                 deleted = [pic.id for pic in doomed]
+                stack_ids = {pic.stack_id for pic in doomed} - {None}
                 clear_links_to_source_pictures(session, deleted)
                 for pic in doomed:
                     session.delete(pic)
+                repair_stack_order(session, stack_ids)
                 session.commit()
                 return deleted
 

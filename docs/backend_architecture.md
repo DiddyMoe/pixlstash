@@ -1157,6 +1157,12 @@ scans and removal, restore). Taking a member out of a
 stack is an update, and the code that does it deletes the emptied row itself
 (`delete_emptied_stacks`, the dissolve in `routes/stacks.py`).
 
+**The trigger does not give the pictures that stay a cover.** The grid shows a
+stack by its live member at `stack_position` 0, so code that hard-deletes picture
+rows collects their `stack_id`s and calls `stacking.repair_stack_order` before it
+commits. Delete-forever is the exception: it only takes scrapheaped rows, and a
+scrapheaped picture is never the cover.
+
 **Multi-project characters and picture sets (issue #125, v1.9).** A character or
 picture set may belong to **several** projects. The join tables above are the read
 model; the scalar `Character.project_id` / `PictureSet.project_id` foreign keys

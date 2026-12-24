@@ -156,9 +156,15 @@ def repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
     members on one position (#4015). A stack with neither fault keeps its
     positions exactly as they are, gaps included.
 
+    Every write that hard-deletes ``Picture`` rows owes this call for their
+    stacks, before its commit. The row of an emptied stack goes by itself
+    (migration 0168). Does not commit.
+
     Returns:
         The live members of *stack_ids*.
     """
+    if not stack_ids:
+        return []
     # Imported here: ``pixlstash.utils.service`` imports this module.
     from pixlstash.utils.service.scope_table import scope_id_subquery
 

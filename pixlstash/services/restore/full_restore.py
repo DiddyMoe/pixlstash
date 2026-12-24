@@ -47,6 +47,7 @@ from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
+from pixlstash.stacking import repair_stack_order
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -703,10 +704,20 @@ class FullRestoreMixin:
                             )
                     clear_links_to_source_pictures(session, all_drop_ids)
                     dropped = 0
+                    stack_ids: set[int] = set()
                     for chunk in chunked(all_drop_ids):
+                        stack_ids.update(
+                            session.exec(
+                                select(Picture.stack_id).where(
+                                    Picture.id.in_(chunk),
+                                    Picture.stack_id.is_not(None),
+                                )
+                            ).all()
+                        )
                         dropped += session.execute(
                             sa_delete(Picture).where(Picture.id.in_(chunk))
                         ).rowcount
+                    repair_stack_order(session, stack_ids)
                     logger.info(
                         "RestoreService: dropped %d picture row(s) after restore "
                         "(%d missing-file, %d permanently deleted, %d scrapheap "
