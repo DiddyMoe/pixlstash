@@ -16,12 +16,10 @@ filter inline via ``fetch_scope_allowed_picture_ids`` /
 """
 
 import asyncio
-from io import BytesIO
 from typing import Optional
 
 import cv2
 import numpy as np
-from PIL import Image
 from fastapi import Body, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
@@ -30,6 +28,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import open_search_image
 from pixlstash.scoring import (
     compute_character_likeness_for_faces,
     find_pictures_by_character_likeness_sql,
@@ -777,13 +776,9 @@ def register_routes(router, server):
                     status_code=400,
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
-            try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File {idx + 1}: could not decode uploaded image.",
-                ) from exc
+            # Each file starts from zero, so only the cap for one image applies:
+            # the ComfyUI gate node sends a batch of 16 frames in one request.
+            pil_image, _ = open_search_image(raw_bytes, idx, 0)
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────

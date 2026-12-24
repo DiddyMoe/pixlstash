@@ -1961,6 +1961,39 @@ def test_photo_likeness_compares_only_faces_of_the_active_pack(pack_env, monkeyp
     assert (likeness(_E1), likeness(_E2)) == ((1.0, 1.0), (0.0, 0.0))
 
 
+def test_gate_score_reads_an_upload_upright_within_the_pixel_cap(pack_env, monkeypatch):
+    """The gate score looks for faces in the photo as it is shown, and refuses
+    one over the per-image pixel cap before decoding it. The per-request total
+    is not applied: the ComfyUI gate node sends 16 frames at a time."""
+    client, server, _ids, person = pack_env
+    seen = []
+
+    def _no_faces(task, _timeout):
+        seen.extend(image.shape[:2] for image in task._bgr_images)
+        return [[] for _ in task._bgr_images]
+
+    monkeypatch.setattr(server.vault._task_runner, "submit_and_wait", _no_faces)
+
+    def score(*uploads):
+        return client.post(
+            f"{API_PREFIX}/pictures/score_character_likeness",
+            files=[("files", (f"{i}.img", raw)) for i, raw in enumerate(uploads)],
+            data={"reference_character_id": person},
+        )
+
+    resp = score(_photo_stored_on_its_side())
+    assert resp.status_code == 200, resp.text
+    assert seen == [(512, 384)]
+
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_PIXELS", 10_000)
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_TOTAL_PIXELS", 15_000)
+    resp = score(_png(200, 200))
+    assert resp.status_code == 413, resp.text
+    assert "too large in pixels" in resp.json()["detail"]
+    resp = score(_png(100, 100), _png(100, 100))
+    assert resp.status_code == 200, resp.text
+
+
 def test_stored_likeness_scores_no_face_across_packs(pack_env):
     """Stored faces compare within one pack: the person's references are their
     active-pack faces, and a candidate face of another pack scores as a face
