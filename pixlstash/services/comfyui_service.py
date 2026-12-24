@@ -39,7 +39,9 @@ from pixlstash.db_models import (
     Picture,
     PicturePendingPerson,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
+    Project,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -70,7 +72,7 @@ from pixlstash.services.face_passes import pass_of
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
-from pixlstash.stacking import place_at_stack_front
+from pixlstash.stacking import place_at_stack_front, stack_for_output
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -1825,17 +1827,20 @@ def _assign_outputs_to_stack_front(
     server,
     stack_id: int,
     picture_ids: list[int],
+    source_picture_id: int | None = None,
 ) -> None:
     """Put a run's output first in its source's stack, as its new cover.
 
     Every edit lands the same way, a filter's result as well as a run's, so
-    the newest edit is always the one in front.
+    the newest edit is always the one in front. *stack_id* is the stack the
+    source was in when the run started.
     """
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session):
-        place_at_stack_front(session, stack_id, picture_ids)
+        target = stack_for_output(session, stack_id, source_picture_id)
+        place_at_stack_front(session, target, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -1968,6 +1973,26 @@ def _assign_pictures_to_view_context(
             picture_ids=new_ids,
         )
 
+        # The run can outlast the set or project it was started for. The pictures
+        # are kept without it: a row for a missing one would fail the commit, and
+        # with it everything that still has to happen to this run's pictures.
+        for sid in [s for s in effective_set_ids if not session.get(PictureSet, s)]:
+            logger.warning(
+                "Set %s was deleted before the run's pictures %s could be added to it",
+                sid,
+                new_ids,
+            )
+            effective_set_ids.remove(sid)
+        target_project_id = project_id
+        if project_id is not None and not session.get(Project, project_id):
+            logger.warning(
+                "Project %s was deleted before the run's pictures %s could be "
+                "added to it",
+                project_id,
+                new_ids,
+            )
+            target_project_id = None
+
         for pic_id in new_ids:
             existing_sets = {
                 row.set_id
@@ -1981,7 +2006,7 @@ def _assign_pictures_to_view_context(
                 if sid not in existing_sets:
                     session.add(PictureSetMember(set_id=sid, picture_id=pic_id))
 
-            if project_id is not None:
+            if target_project_id is not None:
                 existing_projects = {
                     row.project_id
                     for row in session.exec(
@@ -1990,9 +2015,11 @@ def _assign_pictures_to_view_context(
                         )
                     ).all()
                 }
-                if project_id not in existing_projects:
+                if target_project_id not in existing_projects:
                     session.add(
-                        PictureProjectMember(project_id=project_id, picture_id=pic_id)
+                        PictureProjectMember(
+                            project_id=target_project_id, picture_id=pic_id
+                        )
                     )
         session.commit()
 
@@ -2583,7 +2610,9 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(
+                pinned_server, stack_id, new_ids, source_picture_id
+            )
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and
