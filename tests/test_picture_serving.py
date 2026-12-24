@@ -168,9 +168,13 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
         assert served.headers["x-content-type-options"] == "nosniff"
 
 
-def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
+@pytest.mark.parametrize("stored_folder", ["", "Other Client/", "C:\\Other Client\\"])
+def test_an_original_named_outside_latin_1_is_served_with_its_name(
+    server, tmp_path, stored_folder
+):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
-    as ``filename*`` instead of failing the response."""
+    as ``filename*`` instead of failing the response. A folder an upload once
+    stored with the name is left out, for the owner and through a share link."""
     folder = tmp_path / "refs"
     picture = folder / "写真.png"
     _write_png(str(picture))
@@ -180,7 +184,7 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
 
     def _name(session):
         pic = session.get(Picture, pic_id)
-        pic.original_file_name = picture.name
+        pic.original_file_name = stored_folder + picture.name
         session.add(pic)
         session.commit()
 
@@ -192,13 +196,27 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
         )
         assert login.status_code == 200, login.text
         served = owner.get(f"/pictures/{pic_id}.png")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    guest = bearer_client(server, link)
+    try:
+        shared = guest.get(f"/pictures/{pic_id}.png")
+    finally:
+        guest.close()
 
     assert (served.status_code, served.content) == (200, picture.read_bytes())
-    assert served.headers["content-disposition"] == (
-        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
-    )
+    assert shared.status_code == 200
+    for response in (served, shared):
+        assert response.headers["content-disposition"] == (
+            "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
+        )
 
 
 @pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])

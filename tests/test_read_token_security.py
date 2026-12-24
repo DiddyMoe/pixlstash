@@ -2176,7 +2176,9 @@ class TestResourceScopedReadTokenIsolation:
 
         A token tied to one object reads only the picture's file name, on every
         route that serves the row, and the layout route names it no folder. The
-        owner and a read token for the whole library read the stored values.
+        owner and a read token for the whole library read the stored values. The
+        original name can hold a folder too: an upload once kept the one it was
+        sent with.
         """
         folders = {
             "import_source_folder": "/srv/Other Client",
@@ -2212,15 +2214,13 @@ class TestResourceScopedReadTokenIsolation:
             f"{API}/picture_sets/{env.set_a}",
             f"{picture}/metadata",
         )
-        before = _store("project/person,set", file_path=stored_path, **folders)
+        names = {"file_path": stored_path, "original_file_name": stored_path}
+        before = _store("project/person,set", **names, **folders)
         try:
             for client in (env.owner_client, _guest()):
                 for url in rows:
                     assert "Other Client" in client.get(url).text, url
-                assert client.get(f"{picture}/file_path").json() == {
-                    "file_path": stored_path
-                }
-                for name, value in folders.items():
+                for name, value in {**names, **folders}.items():
                     assert client.get(f"{picture}/{name}").json() == {name: value}
                 if stored_path == os.path.join("Other Client", "shoot.png"):
                     r = client.get(f"{picture}/layout")
@@ -2236,9 +2236,9 @@ class TestResourceScopedReadTokenIsolation:
                         continue  # the picture link does not reach the set
                     assert r.status_code == 200, r.text
                     assert "Other Client" not in r.text, url
-                assert link.get(f"{picture}/file_path").json() == {
-                    "file_path": "shoot.png"
-                }
+                for name in names:
+                    r = link.get(f"{picture}/{name}")
+                    assert r.json() == {name: "shoot.png"}
                 for name in folders:
                     assert link.get(f"{picture}/{name}").json() == {name: None}
                 r = link.get(f"{picture}/layout")

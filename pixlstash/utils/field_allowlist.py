@@ -94,14 +94,16 @@ CHARACTER_EXTRA_SERVABLE_FIELDS = frozenset({"thumbnail"})
 #: see, so the id is always withheld from one (#719, §16.6). The owner and
 #: unscoped tokens read the real value.
 #:
-#: The last four are paths on the server's disk rather than ids. A folder can be
-#: named after another project, a person or the owner, so a scoped token reads
-#: only the file name of the picture (``"file_name"``) and none of the others.
+#: The last five are paths on the server's disk, or a name an upload once stored
+#: with its folder, rather than ids. A folder can be named after another project,
+#: a person or the owner, so a scoped token reads only the file name of the
+#: picture (``"file_name"``) and none of the others.
 PICTURE_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
     "source_picture_id": "picture",
     "pending_character_id": "character",
     "reference_folder_id": None,
     "file_path": "file_name",
+    "original_file_name": "file_name",
     "import_source_folder": None,
     "tags_file": None,
     "description_file": None,
