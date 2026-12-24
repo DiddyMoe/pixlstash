@@ -355,6 +355,8 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
     await nextTick();
 
     expect(form(w).props("modelValue")).toEqual({ threshold_offset: -0.2 });
+    // Saves the edit now, not half a second later in the middle of another test.
+    w.unmount();
   });
 
   it("keeps an unsaved edit when the settings object is replaced by an equal copy", async () => {
@@ -367,6 +369,8 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
     await nextTick();
 
     expect(form(w).props("modelValue")).toEqual({ threshold_offset: -0.2 });
+    // Saves the edit now, not half a second later in the middle of another test.
+    w.unmount();
   });
 
   it("does reseed when the saved params really change", async () => {
