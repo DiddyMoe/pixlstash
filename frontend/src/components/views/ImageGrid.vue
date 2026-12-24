@@ -4770,6 +4770,12 @@ async function runKeepCoverOnly() {
     // THIS tab as well as any other and routes to `refreshStackFacets`
     // (useGridRealtimeSync's stack-facet branch). One mechanism, so the undo
     // and a second tab converge through exactly the same path.
+    //
+    // What the covers took over is not in that announcement, and this tab
+    // ignores its own metadata event, so the heart and the stars are read here.
+    if (result?.covers_gaining_metadata) {
+      void refreshStackFacets(result.cover_picture_ids, { ratings: true });
+    }
     keepCoverOnlyOpen.value = false;
     keepCoverOnlyPreview.value = null;
     keepCoverOnlyTargetStackIds.value = [];
@@ -7830,9 +7836,13 @@ const STACK_FACET_CHUNK = 200;
  * them the one-click undo they advertise.
  *
  * @param {Array<number|string>} pictureIds - any members of the stacks to fix.
+ * @param {Object} [options]
+ * @param {boolean} [options.ratings] - also take `score` and `favourite` of the
+ *   pictures read. Only for pictures this tab just changed on the server: a
+ *   star given just before any other read may not be saved yet.
  * @returns {Promise<void>}
  */
-async function refreshStackFacets(pictureIds) {
+async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
   const wanted = [
     ...new Set(
       (Array.isArray(pictureIds) ? pictureIds : [])
@@ -7843,6 +7853,7 @@ async function refreshStackFacets(pictureIds) {
   if (!wanted.length) return;
 
   const countByStackId = new Map();
+  const ratingByPictureId = new Map();
   for (let i = 0; i < wanted.length; i += STACK_FACET_CHUNK) {
     const chunk = wanted.slice(i, i + STACK_FACET_CHUNK);
     let rows;
@@ -7859,6 +7870,12 @@ async function refreshStackFacets(pictureIds) {
       continue;
     }
     for (const row of Array.isArray(rows) ? rows : []) {
+      if (ratings) {
+        ratingByPictureId.set(getPictureId(row?.id), {
+          score: row?.score,
+          favourite: row?.favourite,
+        });
+      }
       const stackId = getPictureStackId(row);
       if (!stackId) continue;
       const count = Number(row?.stack_count ?? row?.stackCount);
@@ -7866,22 +7883,32 @@ async function refreshStackFacets(pictureIds) {
       countByStackId.set(stackId, count);
     }
   }
-  if (!countByStackId.size) return;
+  if (!countByStackId.size && !ratingByPictureId.size) return;
 
   let changed = false;
   const source = Array.isArray(lastFetchedGridImages.value)
     ? lastFetchedGridImages.value
     : [];
   const next = source.map((img) => {
-    const stackId = getPictureStackId(img);
-    if (!stackId || !countByStackId.has(stackId)) return img;
-    const count = countByStackId.get(stackId);
-    if (getStackBadgeCount(img) === count) return img;
+    const patch = {};
+    const count = countByStackId.get(getPictureStackId(img));
+    if (count !== undefined && getStackBadgeCount(img) !== count) {
+      // Both spellings. The fetched row carries `stack_count`;
+      // `collapseStackImages` writes the card's `stackCount`, which would
+      // otherwise win over the fresh value on the next rebuild.
+      patch.stack_count = count;
+      patch.stackCount = count;
+    }
+    const rating = ratingByPictureId.get(getPictureId(img?.id));
+    if (
+      rating &&
+      (rating.score !== img.score || rating.favourite !== img.favourite)
+    ) {
+      Object.assign(patch, rating);
+    }
+    if (!Object.keys(patch).length) return img;
     changed = true;
-    // Both spellings. The fetched row carries `stack_count`; `collapseStackImages`
-    // writes the card's `stackCount`, which would otherwise win over the fresh
-    // value on the next rebuild.
-    return { ...img, stack_count: count, stackCount: count };
+    return { ...img, ...patch };
   });
   // No rebuild when nothing moved: the rebuild reassigns `allGridImages`, which
   // several watchers read as "the grid changed under you".

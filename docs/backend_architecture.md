@@ -9046,7 +9046,10 @@ soft-deleted to the Scrapheap.
   leaves, so `_plan_one_stack` plans both and the mutation writes them before
   the soft delete: the cover becomes a favourite when a leaving copy is one, and
   it takes the first leaving copy's description when it has none itself (NULL,
-  empty or a pending caption). A cover's own text is never replaced.
+  empty or a pending caption). A cover's own text is never replaced. The route
+  then writes the cover's caption file in the background
+  (`sync_picture_sidecar`), because a later scan leaves a file alone that has
+  not changed since it was last read.
 - **The stack is not dissolved and no member is detached.** A soft-deleted
   picture keeps its `stack_id`, which is what makes undo a flag flip and makes
   `POST /pictures/scrapheap/restore` (which already clears `deleted_at` and

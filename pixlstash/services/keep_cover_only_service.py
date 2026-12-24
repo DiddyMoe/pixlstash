@@ -1128,6 +1128,7 @@ def keep_cover_only_in_session(
         ),
         "batch_id": None,
         "event_picture_ids": [],
+        "described_cover_ids": [],
     }
     if not eligible:
         logger.info(
@@ -1319,7 +1320,11 @@ def keep_cover_only(
     expected_picture_ids: Optional[Iterable[int]] = None,
     before_write=None,
 ) -> dict[str, Any]:
-    """Write-path vault wrapper around :func:`keep_cover_only_in_session`."""
+    """Write-path vault wrapper around :func:`keep_cover_only_in_session`.
+
+    The result keeps ``described_cover_ids``, the covers that took over a
+    description, so that the route can write their caption files.
+    """
     result = vault.db.run_task(
         keep_cover_only_in_session,
         list(stack_ids or []),
@@ -1390,7 +1395,7 @@ def keep_cover_only(
             },
         )
         vault.notify(EventType.CHANGED_TAGS, {"origin_client_id": origin_client_id})
-    described = result.pop("described_cover_ids", None)
+    described = result["described_cover_ids"]
     if described:
         # The grid's rail re-reads a description on this event only.
         vault.notify(

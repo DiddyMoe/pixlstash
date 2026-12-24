@@ -299,6 +299,47 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  it("shows the heart and stars a cover took over, in the tab that ran it", async () => {
+    const wrapper = await mountGrid();
+    const operationStore = useOperationStore();
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBeFalsy();
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+
+    apiGet.mockClear();
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes("/pictures?")) {
+        const [row] = stackRow(1);
+        return Promise.resolve({
+          data: [{ ...row, score: 5, favourite: true }],
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: [200],
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+
+    // The server's own event for this change is ignored in the acting tab.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+        score: 5,
+        favourite: true,
+      }),
+    );
+    // And the removed picture on screen keeps its ghosted tile, with the undo.
+    expect(gridQueryCount()).toBe(0);
+    expect(operationStore.ghostPictureIds).toEqual([200]);
+
+    wrapper.unmount();
+  });
+
   it("does not touch the grid at all when the count has not moved", async () => {
     const wrapper = await mountGrid();
     apiGet.mockClear();

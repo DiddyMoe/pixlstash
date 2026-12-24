@@ -424,7 +424,9 @@ number as its stack badge.
   when a cover gained something. It stays apart from the `stack_count` one,
   because narrowing it to that field would tell a client sorting by score that
   the change cannot affect its order, which is false. A cover that took over a
-  description is also named in a `descriptions_changed` event.
+  description is also named in a `descriptions_changed` event. The tab that ran
+  the action ignores its own metadata event, so it reads the covers' `score` and
+  `favourite` itself when `covers_gaining_metadata` is not 0.
 - **`stack_count` is the field name because it is the derived, listing-only
   value the client re-reads.** The server computes it per stack over the LIVE
   members the caller can see, in the `fields=grid` projection
