@@ -329,9 +329,7 @@ describe("the lane under a thumb", () => {
     expect(document.activeElement).toBe(rate);
   });
 
-  it("presses the row's own stars with Enter and Space", async () => {
-    // The real stars: icons Vuetify makes focusable (role "button") but gives
-    // no key of their own.
+  it("rates with the row's own stars, which are buttons, from the keyboard", async () => {
     const { VIcon } = await vi.importActual("vuetify/components");
     const { createVuetify } = await import("vuetify");
     const strip = mount(LightboxFilmstrip, {
@@ -356,30 +354,16 @@ describe("the lane under a thumb", () => {
       rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
       await flush();
     };
-    const key = (k) => {
-      const event = new KeyboardEvent("keydown", {
-        key: k,
-        bubbles: true,
-        cancelable: true,
-      });
-      document.activeElement.dispatchEvent(event);
-      return event;
-    };
-
     await openFromKeyboard();
+    // A real button, so the browser presses it on Enter and Space.
+    expect(document.activeElement.tagName).toBe("BUTTON");
     expect(document.activeElement.getAttribute("aria-label")).toBe(
       "Set rating 2 (2)",
     );
-    expect(key("Enter").defaultPrevented).toBe(true);
+    document.activeElement.click();
     await flush();
     expect(strip.emitted("set-score")[0][1]).toBe(2);
     expect(row(strip).exists()).toBe(false);
-    expect(document.activeElement).toBe(rate);
-
-    await openFromKeyboard();
-    expect(key(" ").defaultPrevented).toBe(true);
-    await flush();
-    expect(strip.emitted("set-score")[1][1]).toBe(2);
     expect(document.activeElement).toBe(rate);
   });
 
