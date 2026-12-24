@@ -131,8 +131,15 @@ def sweep_share_links(image_root: str) -> int:
     folder is left alone: a training job's folder is named like a batch too.
     """
     root = share_links_root(image_root)
-    expected = share_links_root(real_path(image_root))
-    if os.path.normcase(real_path(root)) != os.path.normcase(expected):
+    try:
+        expected = share_links_root(real_path(image_root))
+        actual = real_path(root)
+    except OSError as exc:
+        # This runs while the app starts: old links that stay cost disk space
+        # only, and the next sweep tries again.
+        logger.warning("Not sweeping share links %s: %s", root, exc)
+        return 0
+    if os.path.normcase(actual) != os.path.normcase(expected):
         logger.warning("Not sweeping share links %s: it leads to another folder", root)
         return 0
     return sweep_share_copies(root)

@@ -1,6 +1,7 @@
 """Share-ready copies (#2417): generation data stripped by default, pixels kept."""
 
 import datetime
+import errno
 import functools
 import json
 import os
@@ -27,6 +28,7 @@ from pixlstash.services.edit_copies import (
 from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service import share_copies
 from pixlstash.utils.service.share_copies import (
     METADATA_KEPT,
     METADATA_REMOVED,
@@ -657,6 +659,20 @@ def test_a_share_folder_that_is_a_link_is_not_swept(tmp_path, target):
 
     assert sweep_share_links(str(image_root)) == 0
     assert batch.is_dir()
+
+
+def test_a_share_folder_that_cannot_be_read_does_not_stop_the_library(
+    tmp_path, monkeypatch, caplog
+):
+    """This runs while the app starts, so a disk error here is only logged."""
+
+    def disk_error(path):
+        raise OSError(errno.EIO, "Input/output error", path)
+
+    monkeypatch.setattr(share_copies, "real_path", disk_error)
+
+    assert sweep_share_links(str(tmp_path)) == 0
+    assert "Input/output error" in caplog.text
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
