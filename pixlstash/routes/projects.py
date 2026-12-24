@@ -1107,7 +1107,10 @@ def create_router(server) -> APIRouter:
                     # Cut only a name that is too long to unpack on Linux.
                     # `_unique_name` tells equal names apart.
                     stem = _unique_export_stem(stem, {}, ext=ext)
-                    fname = _unique_name(used_attachment_names, f"{stem}{ext}")
+                    # The cut can leave a space at the end, which Windows drops.
+                    fname = _unique_name(
+                        used_attachment_names, f"{stem}{ext}".rstrip(". ")
+                    )
                     try:
                         zf.write(full, f"{root}/attachments/{fname}")
                     except OSError as exc:
