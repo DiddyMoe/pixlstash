@@ -330,6 +330,30 @@ describe.each(kinds)("$name", (kind) => {
     expect(posted).toEqual(kind.cancelledNotices);
   });
 
+  // An ended export hides the card a few seconds later. The next one has
+  // the card by then, and Abort is on it.
+  it.each(["completed", "failed"])(
+    "keeps the card of an export started right after one that %s",
+    async (end) => {
+      await mountGrid();
+      exportStatus.mockResolvedValueOnce(
+        end === "completed" ? kind.completed(3) : { status: "failed" },
+      );
+      await kind.start(wrapper.vm);
+      expect(card().status).toBe(end);
+
+      exportStatus.mockImplementation(async () => running(statusCalls()));
+      const next = kind.start(wrapper.vm);
+      await advanceSeconds(5);
+
+      expect(card().visible).toBe(true);
+      expect(card().status).toBe("in_progress");
+      wrapper.vm.$.setupState.abortExport();
+      await advanceSeconds(1);
+      await next;
+    },
+  );
+
   // A cancel sent from elsewhere by the export's starter ends it as
   // "cancelled". The loop stopped only on "completed" or "failed".
   it("stops following an export the server reports as cancelled", async () => {
@@ -441,17 +465,49 @@ it("offers a ZIP whose download broke off again, without a new export", async ()
   expect(notice.action.label).toBe("Download again");
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
 
-  await advanceSeconds(3);
   noticeStore.invokeAction(notice.id);
-  // The failed card's own timer runs out while the second download runs.
-  expect(card().status).toBe("completed");
-  expect(card().visible).toBe(true);
   await flushPromises();
 
   kinds[0].expectFinished();
   expect(downloads).toBe(2);
   expect(kinds[0].requests()).toHaveLength(1);
-  expect(noticeStore.notices).toEqual([]);
+  expect(noticeStore.notices.map(({ level, text }) => [level, text])).toEqual([
+    ["info", "Downloading the export again."],
+  ]);
+});
+
+// The card belongs to the export that is running, with its Abort.
+it("downloads a ZIP again without touching a running export's card", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValueOnce(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  let downloads = 0;
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL && ++downloads <= 2) {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    }
+    return answer(url, config);
+  });
+  await wrapper.vm.exportCurrentViewToZip({});
+  exportStatus.mockImplementation(async () => running(7));
+  const next = kinds[1].start(wrapper.vm);
+  await advanceSeconds(1);
+  const shown = { ...card() };
+  expect(shown).toMatchObject({ visible: true, status: "in_progress" });
+
+  // The first retry breaks off as well and is offered once more.
+  for (const saved of [0, 1]) {
+    noticeStore.invokeAction(noticeStore.notices.find((n) => n.action).id);
+    await flushPromises();
+    expect(card()).toEqual(shown);
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(saved);
+  }
+  await advanceSeconds(5);
+  expect(card()).toEqual(shown);
+
+  wrapper.vm.$.setupState.abortExport();
+  await advanceSeconds(1);
+  await next;
 });
 
 // The server has lost the export, so there is nothing to download again.

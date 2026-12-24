@@ -10532,9 +10532,26 @@ async function exportCurrentViewToZip(options = {}) {
     }
 
     await saveExportZip(downloadUrl);
+    hideExportCard("completed", 2000);
   } catch (e) {
+    exportProgress.status = "failed";
+    exportProgress.message = "Export failed";
+    hideExportCard("failed", 4000);
     zipExportFailed(e, downloadUrl);
   }
+}
+
+/**
+ * Hide the progress card of an export that ended as `status` after `delay` ms.
+ * An export started since then has the card, and keeps it.
+ */
+function hideExportCard(status, delay) {
+  setTimeout(() => {
+    if (exportProgress.status !== status) return;
+    exportProgress.visible = false;
+    exportProgress.status = "idle";
+    exportProgress.message = "";
+  }, delay);
 }
 
 async function saveExportZip(downloadUrl) {
@@ -10548,9 +10565,6 @@ async function saveExportZip(downloadUrl) {
   setTimeout(() => {
     URL.revokeObjectURL(link.href);
     document.body.removeChild(link);
-    exportProgress.visible = false;
-    exportProgress.status = "idle";
-    exportProgress.message = "";
   }, 2000);
 }
 
@@ -10560,8 +10574,6 @@ async function saveExportZip(downloadUrl) {
  * instead of a whole new export.
  */
 function zipExportFailed(e, downloadUrl) {
-  exportProgress.status = "failed";
-  exportProgress.message = "Export failed";
   console.error("ZIP export failed", e);
   if (downloadUrl && noServerAnswer(e)) {
     noticeStore.error("The export is ready, but its download broke off.", {
@@ -10575,19 +10587,16 @@ function zipExportFailed(e, downloadUrl) {
     noticeStore.error(`Export failed. ${errorDetail(e)}`, { key: "export-zip",
     });
   }
-  setTimeout(() => {
-    // "Download again" may have the card by now.
-    if (exportProgress.status !== "failed") return;
-    exportProgress.visible = false;
-    exportProgress.status = "idle";
-    exportProgress.message = "";
-  }, 4000);
 }
 
+/**
+ * Download a finished ZIP once more. The progress card may belong to another
+ * export by now, so this one says what it does in notices.
+ */
 async function downloadZipAgain(downloadUrl) {
-  exportProgress.visible = true;
-  exportProgress.status = "completed";
-  exportProgress.message = "Finalizing download...";
+  noticeStore.info("Downloading the export again.", {
+    key: "export-zip-again",
+  });
   try {
     await saveExportZip(downloadUrl);
   } catch (e) {
@@ -10768,11 +10777,7 @@ async function exportCurrentViewToFolder(options = {}) {
         { key: "export-folder" },
       );
     }
-    setTimeout(() => {
-      exportProgress.visible = false;
-      exportProgress.status = "idle";
-      exportProgress.message = "";
-    }, 2000);
+    hideExportCard("completed", 2000);
   } catch (e) {
     exportProgress.status = "failed";
     exportProgress.message = "Export failed";
@@ -10787,11 +10792,7 @@ async function exportCurrentViewToFolder(options = {}) {
             ? "That folder isn't empty. Pick or create an empty folder to export into."
             : `Export failed. ${errorDetail(e)}`;
     noticeStore.error(message, { key: "export-folder" });
-    setTimeout(() => {
-      exportProgress.visible = false;
-      exportProgress.status = "idle";
-      exportProgress.message = "";
-    }, 4000);
+    hideExportCard("failed", 4000);
   }
 }
 
