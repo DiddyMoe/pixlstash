@@ -50,6 +50,9 @@ vi.mock("../../utils/apiClient", async () => {
     logout: vi.fn(),
     sessionContext: makeRef({ scope: "ALL" }),
     setRequestClientId: vi.fn(),
+    operationBatchHeaders: (batchId) =>
+      batchId ? { headers: { "X-Operation-Batch-Id": batchId } } : undefined,
+    newOperationBatchId: vi.fn(() => `cli-${crypto.randomUUID()}`),
     API_BASE_URL: "/api/v1",
   };
 });
