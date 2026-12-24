@@ -2808,7 +2808,8 @@ def _restore(
     Once every state is written, the registered post-restore hooks run on this
     same session (see :func:`register_post_restore_hook`) so an operation that
     also decided something outside the picture facets can reopen that decision in
-    the same transaction. A hook that raises aborts the restore.
+    the same transaction. A hook that raises aborts the restore. The pictures the
+    hooks name are in ``lifecycle["hook_ids"]``, for :func:`_emit` to announce.
 
     Stacks the restore empties are then deleted (:func:`delete_emptied_stacks`),
     the mirror of :func:`_apply_stack` recreating a dissolved stack's row. The
@@ -2822,9 +2823,9 @@ def _restore(
         ``{"scrapheaped": [...], "restored": [...]}`` - the pictures this
         restoration moves into and out of the scrapheap, so the caller can
         announce them as ``removed`` / ``restored`` instead of ``updated`` -
-        plus the ``stack_siblings``, ``restacked`` and ``hook_ids`` ids
-        :func:`_emit` announces, plus ``skipped`` (one sentence per kind of part
-        that had nothing left to write to, from :func:`_skipped_summary`) and
+        plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
+        announces, plus ``skipped`` (one sentence per kind of part that had
+        nothing left to write to, from :func:`_skipped_summary`) and
         ``nothing_applied`` (something was skipped and no picture changed).
 
     ``nothing_applied`` comes from what the appliers report they changed
