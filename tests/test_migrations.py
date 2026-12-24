@@ -3297,7 +3297,7 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-def test_0170_fills_tag_count_from_a_populated_vault():
+def test_0174_fills_tag_count_from_a_populated_vault():
     """Each tag gets its pictures outside the Scrapheap and its binned ones, and
     a pending-retag sentinel gets no row. A tag row whose picture is gone (99)
     counts nothing. The downgrade drops the table and its triggers, so the tag
