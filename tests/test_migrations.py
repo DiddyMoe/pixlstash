@@ -3209,3 +3209,53 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert layer["draw"]["nose_scatter"]["parts"] == parts
     assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
     assert rows == {name: text for name, (_, text) in kept.items()}
+
+
+def test_0173_brings_back_a_stack_without_a_cover_and_leaves_the_others():
+    """The grid shows a stack by its live member at position 0. A stack without
+    one gets it from the member next in line; every other stack keeps its
+    positions, gaps included."""
+    # picture id: (stack, position, deleted) before, and the position after
+    pictures = {
+        1: ((1, 2, 0), 1),
+        2: ((1, 1, 0), 0),
+        3: ((1, 0, 1), 3),
+        4: ((1, None, 0), 2),
+        5: ((2, None, 0), 0),
+        6: ((3, 0, 0), 0),
+        7: ((3, 5, 0), 5),
+        8: ((4, 3, 1), 3),
+        9: ((None, 4, 0), 4),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for stack_id in (1, 2, 3, 4):
+                insert_minimal_row(conn, "picturestack", id=stack_id)
+            for picture_id, ((stack_id, position, deleted), _) in pictures.items():
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    id=picture_id,
+                    file_path=f"{picture_id}.png",
+                    stack_id=stack_id,
+                    stack_position=position,
+                    deleted=deleted,
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            after = dict(conn.execute("SELECT id, stack_position FROM picture"))
+
+    assert after == {picture_id: want for picture_id, (_, want) in pictures.items()}
