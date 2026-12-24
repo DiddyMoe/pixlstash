@@ -3297,7 +3297,7 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-def test_0178_hands_every_colour_summary_back_for_the_new_blue_centres():
+def test_0174_hands_every_colour_summary_back_for_the_new_blue_centres():
     """Summaries stored with one blue centre are cleared, so the finder
     recomputes them and old and new pictures answer colour search alike."""
     with tempfile.TemporaryDirectory() as tmp:
