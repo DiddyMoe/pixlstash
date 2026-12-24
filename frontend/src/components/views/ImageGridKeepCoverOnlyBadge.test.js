@@ -451,6 +451,52 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  it("keeps a heart that is still being saved when the covers are read", async () => {
+    const wrapper = await mountGrid();
+    let answerHeart;
+    apiPost.mockImplementation((url) =>
+      String(url ?? "").includes("favourite")
+        ? new Promise((resolve) => {
+            answerHeart = resolve;
+          })
+        : Promise.resolve({
+            data: {
+              picture_ids_moved: COPY_IDS,
+              cover_picture_ids: [COVER_ID],
+              covers_gaining_metadata: 1,
+            },
+          }),
+    );
+    const saved = wrapper.vm.setFavourite([COVER_ID], true);
+    expect(answerHeart).toBeTypeOf("function");
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+    // The covers are read before the heart is stored, so the read has none.
+    const [row] = stackRow(1);
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes("/pictures?")
+          ? [{ ...row, score: 5, favourite: false }]
+          : [],
+      }),
+    );
+    await wrapper.vm.runKeepCoverOnly();
+
+    // The stars show that the read was used. The heart is the person's.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(5),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    answerHeart({ data: { updated_ids: [COVER_ID] } });
+    expect(await saved).toBe(true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.unmount();
+  });
+
   /** Collapse the seeded stack; the cover takes over a heart and five stars. */
   async function collapse(wrapper) {
     wrapper.vm.selectedImageIds = [COVER_ID];

@@ -7657,6 +7657,7 @@ watch(
 const {
   setScore,
   setFavourite,
+  isFavouriteBeingSaved,
   toggleFavourite,
   setGuestScore,
   handleGuestConsentAccepted,
@@ -7908,7 +7909,8 @@ const STACK_FACET_CHUNK = 200;
  * @param {boolean} [options.ratings] - also take `score` and `favourite` of the
  *   pictures read. Only for pictures this tab just changed on the server: a
  *   star given just before any other read may not be saved yet. A star or heart
- *   given during the read stays, and so does the result of a newer card read.
+ *   given during the read stays, and so does a heart still being saved when the
+ *   read starts, and the result of a newer card read.
  * @returns {Promise<void>}
  */
 async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
@@ -7931,6 +7933,9 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
       getPictureId(img?.id),
       img,
     ]),
+  );
+  const unsavedHearts = new Set(
+    ratings ? wanted.filter(isFavouriteBeingSaved) : [],
   );
   for (let i = 0; i < wanted.length; i += STACK_FACET_CHUNK) {
     const chunk = wanted.slice(i, i + STACK_FACET_CHUNK);
@@ -7981,6 +7986,7 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
     const outdated = latestCardRefresh.get(id) > seq;
     const rating = (!outdated && ratingByPictureId.get(id)) || {};
     for (const key of Object.keys(rating)) {
+      if (key === "favourite" && unsavedHearts.has(id)) continue;
       if (rating[key] !== img[key] && img[key] === rowsBefore.get(id)?.[key]) {
         patch[key] = rating[key];
       }
