@@ -46,6 +46,12 @@ from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
+from pixlstash.services.project_membership_service import (
+    character_project_ids,
+    picture_set_project_ids,
+    set_character_projects,
+    set_picture_set_projects,
+)
 from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
@@ -1903,6 +1909,166 @@ def test_restored_picture_and_a_set_described_anew(server, caplog, live_name, ke
     )
     assert filed == ([set_id] if kept else [])
     assert ("without the reference set" in caplog.text) is not kept
+
+
+@pytest.mark.parametrize("restored_as", ["picture", "batch"])
+@pytest.mark.parametrize("linked_by", ["reference_set", "face", "set"])
+def test_restored_parent_of_a_deleted_project(server, linked_by, restored_as):
+    """The picture is not in the project its person or set was in, so nothing asks
+    about that one. The person or set comes back without it."""
+    _create_file(server, "elsewhere.jpg")
+    pic = _add_picture(server, filename="elsewhere.jpg")
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+    parent = PictureSet if linked_by == "set" else Character
+
+    def _setup(session):
+        gone, kept = Project(name="Gone"), Project(name="Kept")
+        session.add_all([gone, kept])
+        session.flush()
+        parent_id = person_id
+        if linked_by == "reference_set":
+            session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
+        elif linked_by == "face":
+            session.add(Face(picture_id=pic.id, face_index=0, character_id=person_id))
+        else:
+            holiday = PictureSet(name="Holiday")
+            session.add(holiday)
+            session.flush()
+            session.add(PictureSetMember(set_id=holiday.id, picture_id=pic.id))
+            parent_id = holiday.id
+        in_projects = [gone.id, kept.id] if linked_by == "face" else [gone.id]
+        if parent is Character:
+            person = session.get(Character, person_id)
+            set_character_projects(session, person, in_projects)
+        else:
+            set_picture_set_projects(session, holiday, in_projects)
+        session.commit()
+        return parent_id, gone.id, kept.id
+
+    parent_id, gone_id, kept_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    if parent is Character:
+        _delete_person_with_reference_set(server, person_id, set_id)
+    else:
+
+        def _delete_holiday(session):
+            session.delete(session.get(PictureSet, parent_id))
+            session.commit()
+
+        server.vault.db.run_task(_delete_holiday)
+    server.vault.db.run_task(delete_projects, [gone_id])
+
+    restore = server.vault.restore_service
+    if restored_as == "picture":
+        restore.restore_resource(
+            cp.id, "picture", pic.id, confirm_restore_dependencies=True
+        )
+    else:
+        report = restore.restore_batch(
+            cp.id,
+            [{"type": "picture", "id": pic.id}],
+            confirm_restore_dependencies=True,
+        )
+        assert not report.errors, f"errors: {report.errors}"
+
+    ids_of = character_project_ids if parent is Character else picture_set_project_ids
+    main_project, in_projects = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(parent, parent_id).project_id, ids_of(s, parent_id))
+    )
+    left = [kept_id] if linked_by == "face" else []
+    assert in_projects == left
+    assert main_project == (left[0] if left else None)
+
+
+@pytest.mark.parametrize("restored_as", ["picture", "batch", "batch_with_person"])
+def test_restored_locked_reference_set_takes_its_pictures(server, restored_as):
+    """The set was locked in the snapshot and comes back under a new id. The lock
+    is the snapshot's own, so it does not refuse the pictures it held."""
+    pics = []
+    for name in ("first.jpg", "second.jpg"):
+        _create_file(server, name)
+        pics.append(_add_picture(server, filename=name).id)
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _file_pictures(session):
+        session.get(PictureSet, set_id).locked = True
+        for pic_id in pics:
+            session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_file_pictures)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    items = [{"type": "picture", "id": pic_id} for pic_id in pics]
+    if restored_as == "batch_with_person":
+        # The person looks like somebody else now, so they get a new set too.
+        items.insert(0, {"type": "character", "id": person_id})
+
+        def _change(session):
+            session.get(Character, person_id).name = "Bob"
+            changed = session.get(PictureSet, set_id)
+            changed.description = "Best of Bob"
+            changed.locked = False
+            session.commit()
+
+        server.vault.db.run_task(_change)
+    else:
+        _delete_person_with_reference_set(server, person_id, set_id)
+        _add_person_with_reference_set(server, "Cem", set_id=set_id)
+
+    restore = server.vault.restore_service
+    if restored_as == "picture":
+        pics = pics[:1]
+        restore.restore_resource(
+            cp.id, "picture", pics[0], confirm_restore_dependencies=True
+        )
+    else:
+        report = restore.restore_batch(cp.id, items, confirm_restore_dependencies=True)
+        assert not report.errors, f"errors: {report.errors}"
+
+    own_set, filed = server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.get(PictureSet, s.get(Character, person_id).reference_picture_set_id),
+            s.exec(select(PictureSetMember.set_id, PictureSetMember.picture_id)).all(),
+        )
+    )
+    assert own_set.id != set_id
+    assert own_set.locked
+    assert set(filed) == {(own_set.id, pic_id) for pic_id in pics}
+
+
+def test_a_batch_keeps_out_of_a_locked_reference_set_still_in_the_library(server):
+    """The person is gone but their set is not, and it was locked since. The batch
+    brings the person back to it. Its members stay as they are."""
+    _create_file(server, "left_out.jpg")
+    pic = _add_picture(server, filename="left_out.jpg")
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _file_picture(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_file_picture)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_characters, [person_id])
+
+    def _take_out_and_lock(session):
+        session.exec(delete(PictureSetMember))
+        session.get(PictureSet, set_id).locked = True
+        session.commit()
+
+    server.vault.db.run_task(_take_out_and_lock)
+
+    report = server.vault.restore_service.restore_batch(
+        cp.id,
+        [{"type": "picture", "id": pic.id}],
+        confirm_restore_dependencies=True,
+    )
+    assert len(report.errors) == 1
+    own_set_id = server.vault.db.run_immediate_read_task(
+        lambda s: s.get(Character, person_id).reference_picture_set_id
+    )
+    assert own_set_id == set_id
+    assert _members(server, set_id) == set()
 
 
 def test_restore_two_deleted_people_of_a_deleted_project(server):

@@ -288,7 +288,11 @@ def _live_reference_set(
 
 
 def _restore_reference_set(
-    session: Session, person_id: int, person_name: str, fields: dict
+    session: Session,
+    person_id: int,
+    person_name: str,
+    fields: dict,
+    restored_set_ids: set[int],
 ) -> int:
     """Bring back a person's reference set when it was deleted with them.
 
@@ -299,6 +303,7 @@ def _restore_reference_set(
         person_id: The person being restored.
         person_name: Their name in the snapshot.
         fields: The set's columns in the snapshot.
+        restored_set_ids: Gets the id of the set if this call brings one back.
 
     Returns:
         The id the person's row has to name.
@@ -312,6 +317,7 @@ def _restore_reference_set(
         restored.id = None
     session.add(restored)
     session.flush()
+    restored_set_ids.add(restored.id)
     if restored.id != fields["id"]:
         logger.info(
             "RestoreService: set %s now belongs to somebody else; the reference "
@@ -564,11 +570,15 @@ class ResourceRestoreMixin:
                     )
                     if batch_missing and not confirm_restore_dependencies:
                         raise MissingDependenciesError(batch_missing)
+                    restored_set_ids = set(batch_missing.get("picture_sets", ()))
                     if batch_missing:
                         # Confirmed - restore parents once for the whole batch.
                         def _restore_confirmed_parents(session):
                             self._restore_parent_rows(
-                                session, union_candidates, batch_missing
+                                session,
+                                union_candidates,
+                                batch_missing,
+                                restored_set_ids,
                             )
                             session.commit()
 
@@ -593,7 +603,7 @@ class ResourceRestoreMixin:
                                 rtype,
                                 rid,
                                 vault_root,
-                                restored_set_ids=batch_missing.get("picture_sets", ()),
+                                restored_set_ids=restored_set_ids,
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -644,7 +654,7 @@ class ResourceRestoreMixin:
         resource_id: int,
         vault_root: str,
         confirm_restore_dependencies: bool = False,
-        restored_set_ids: Collection[int] = (),
+        restored_set_ids: set[int] | None = None,
     ) -> RestoreReport:
         """Upsert resource rows from the snapshot into the live database.
 
@@ -655,7 +665,8 @@ class ResourceRestoreMixin:
             resource_id: Primary key.
             vault_root: Vault root directory for file existence checks.
             restored_set_ids: Sets a batch restored from this snapshot before
-                this item; their locks do not refuse it.
+                this item; their locks do not refuse it. A reference set this
+                item brings back is added, for the items after it.
 
         Returns:
             RestoreReport with counts.
@@ -667,6 +678,8 @@ class ResourceRestoreMixin:
             resource_type=resource_type,
             resource_id=resource_id,
         )
+        if restored_set_ids is None:
+            restored_set_ids = set()
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
@@ -799,7 +812,9 @@ class ResourceRestoreMixin:
             if missing:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
-                self._restore_parent_rows(session, candidate_parents, missing)
+                self._restore_parent_rows(
+                    session, candidate_parents, missing, restored_set_ids
+                )
                 _file_reference_members(session, snap_rows)
             for member, person, _fields in snap_rows["reference_members"]:
                 logger.warning(
@@ -809,7 +824,10 @@ class ResourceRestoreMixin:
                     person.id,
                     member.set_id,
                 )
-            return self._upsert_rows(session, snap_rows, valid_picture_ids), unshare
+            count = self._upsert_rows(
+                session, snap_rows, valid_picture_ids, restored_set_ids
+            )
+            return count, unshare
 
         upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
         for share_type, ids in unshare.items():
@@ -1046,6 +1064,7 @@ class ResourceRestoreMixin:
         live_session: Session,
         candidate_parents: dict[str, list[dict]],
         missing_ids: dict[str, list[int]],
+        restored_set_ids: set[int],
     ) -> int:
         """Re-insert the missing parent rows from the snapshot into live.
 
@@ -1058,18 +1077,36 @@ class ResourceRestoreMixin:
         model, so merging the row alone would restore an entity that is
         unreachable from the project it belongs to. Only memberships whose
         project actually exists live are re-created - a project the user did not
-        restore would violate the foreign key.
+        restore would violate the foreign key. The row's own ``project_id`` moves
+        to a project that is left, or to None, for the same reason.
 
         Args:
             live_session: Live writer session.
             candidate_parents: Output of ``_collect_candidate_parents``.
             missing_ids: Output of ``_find_missing_parent_ids``.
+            restored_set_ids: Gets the ids of the reference sets that are
+                brought back with their people.
 
         Returns:
             Number of parent rows restored.
         """
         restored = 0
         pending_memberships: list[tuple[type, str, int, list[int]]] = []
+        # The projects a restored row can name: live ones, and those restored below.
+        named_projects = {
+            project_id
+            for plural in ("picture_sets", "characters")
+            for parent in candidate_parents.get(plural, [])
+            for project_id in (parent["project_id"], *parent[_PROJECT_IDS_KEY])
+            if project_id is not None
+        }
+        live_project_ids = set(missing_ids.get("projects", ()))
+        for chunk in chunked(sorted(named_projects)):
+            live_project_ids.update(
+                live_session.execute(sa_select(Project.id).where(Project.id.in_(chunk)))
+                .scalars()
+                .all()
+            )
         # Projects first: adding a reference set writes the people before it too,
         # and their rows name a project. Sets before people: a person's new
         # reference set must not take the id of a set still to be restored.
@@ -1089,7 +1126,17 @@ class ResourceRestoreMixin:
                 reference_set = fields.pop(_REFERENCE_SET_KEY, None)
                 if reference_set is not None:
                     fields["reference_picture_set_id"] = _restore_reference_set(
-                        live_session, fields["id"], fields["name"], reference_set
+                        live_session,
+                        fields["id"],
+                        fields["name"],
+                        reference_set,
+                        restored_set_ids,
+                    )
+                if model is not Project and (
+                    fields["project_id"] not in live_project_ids
+                ):
+                    fields["project_id"] = min(
+                        live_project_ids.intersection(project_ids), default=None
                     )
                 live_session.merge(model(**fields))
                 restored += 1
@@ -1117,18 +1164,6 @@ class ResourceRestoreMixin:
             # Flush the parents first so the membership FKs resolve, and only
             # link projects that exist live.
             live_session.flush()
-            wanted_projects = {
-                pid for _m, _c, _e, pids in pending_memberships for pid in pids
-            }
-            live_project_ids: set[int] = set()
-            for chunk in chunked(sorted(wanted_projects)):
-                live_project_ids.update(
-                    live_session.execute(
-                        sa_select(Project.id).where(Project.id.in_(chunk))
-                    )
-                    .scalars()
-                    .all()
-                )
             for (
                 membership_model,
                 id_field,
@@ -1256,7 +1291,11 @@ class ResourceRestoreMixin:
         return rows
 
     def _upsert_rows(
-        self, session: Session, snap_rows: dict, valid_picture_ids: list[int]
+        self,
+        session: Session,
+        snap_rows: dict,
+        valid_picture_ids: list[int],
+        restored_set_ids: set[int],
     ) -> int:
         """Upsert all collected snapshot rows into the live session.
 
@@ -1266,6 +1305,7 @@ class ResourceRestoreMixin:
             valid_picture_ids: Picture IDs being restored; their picture-scoped
                 dependents (Face/Tag/PSM/PPM) are deleted and re-inserted so
                 the restored pictures mirror the snapshot exactly.
+            restored_set_ids: Gets the id of a reference set that is brought back.
 
         Returns:
             Total number of objects upserted.
@@ -1289,7 +1329,11 @@ class ResourceRestoreMixin:
             person = snap_rows["character"]
             if snap_rows["reference_set"] is not None:
                 person.reference_picture_set_id = _restore_reference_set(
-                    session, person.id, person.name, snap_rows["reference_set"]
+                    session,
+                    person.id,
+                    person.name,
+                    snap_rows["reference_set"],
+                    restored_set_ids,
                 )
             _merge(person)
 
