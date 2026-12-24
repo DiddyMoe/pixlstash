@@ -25,9 +25,11 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils import watermark as watermark_utils
+from pixlstash.utils.service import export_utils
 from pixlstash.utils.service.export_utils import (
     ExportUtils,
     safe_archive_stem,
+    _FolderSink,
     _unique_export_stem,
 )
 from tests.utils import (
@@ -103,6 +105,7 @@ def test_pictures_export_produces_valid_zip():
 
         resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
         assert resp.status_code == 200
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
@@ -159,6 +162,7 @@ def test_project_export_produces_valid_zip():
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
         assert "zip" in resp.headers.get("content-type", "").lower()
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         with zipfile.ZipFile(buf) as zf:
@@ -206,6 +210,32 @@ def _project_holding(client, pid) -> int:
     )
     assert resp.status_code == 200, resp.text
     return project_id
+
+
+def test_a_picture_dated_before_1980_is_exported():
+    """A ZIP cannot hold a date before 1980. A file with one, such as a copy that
+    lost its date and reads 1970, is exported with the earliest date instead of
+    failing the whole export."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        path = os.path.join(
+            server.vault.image_root,
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(Picture, pid).file_path
+            ),
+        )
+        os.utime(path, (86400, 86400))
+        stored = Path(path).read_bytes()
+
+        exported = _exported_pictures(client, project_id)
+
+        assert exported == {"zip": stored, "project": stored}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def _pixels(data: bytes) -> bytes:
@@ -742,6 +772,38 @@ def test_safe_archive_stem_preserves_legitimate_names():
     assert safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
 
 
+def test_export_to_folder_writes_caption_files_with_lf_like_the_zip(
+    tmp_path, monkeypatch
+):
+    """A caption file is byte-for-byte the same in a folder as in a ZIP.
+
+    The ZIP stores the text as given, with ``\n``. Text mode on Windows turns
+    every ``\n`` into ``\r\n`` unless the write asks for no translation, so
+    the folder export and the training dataset wrote CRLF there. The patched
+    ``open`` does what Windows does, so this fails on every platform.
+    """
+    real_open = open
+
+    def windows_open(file, mode="r", *args, newline=None, **kwargs):
+        if "b" in mode:
+            return real_open(file, mode, *args, **kwargs)
+        return real_open(
+            file, mode, *args, newline="\r\n" if newline is None else newline, **kwargs
+        )
+
+    monkeypatch.setattr(export_utils, "open", windows_open, raising=False)
+    caption = "a red bicycle\nleaning on a wall\n"
+    with _FolderSink(str(tmp_path)) as sink:
+        sink.writestr("bike.txt", caption)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("bike.txt", caption)
+    with zipfile.ZipFile(buffer) as archive:
+        from_zip = archive.read("bike.txt")
+
+    assert (tmp_path / "bike.txt").read_bytes() == from_zip == caption.encode()
+
+
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
 # ASCII spellings are here: the superscript ones the rewrite also covers
 # (``COM¹``) are defensive and are deliberately not claimed against the real OS.
@@ -907,6 +969,211 @@ def test_unique_export_stem_stays_linear_when_long_names_share_a_cut(monkeypatch
     assert all(len(f"{name}.png".encode()) <= 255 for name in handed_out)
     # A few name checks per picture, not one per suffix taken before it.
     assert calls <= 8 * len(handed_out), calls
+
+
+def test_abort_stops_an_export_on_the_server(monkeypatch):
+    """Abort in the app used to stop only the progress card. The server still
+    built the whole ZIP, or wrote every picture into the folder and opened it.
+    A cancel now stops the export before its next picture."""
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        _upload_picture(client, "Bad2.png")
+        prepare = ExportUtils._prepare_feature_maps_and_total
+        answers = []
+
+        def cancel_once_prepared(srv, pics, params):
+            # The person presses Abort while the export is running.
+            result = prepare(srv, pics, params)
+            (task_id,) = [
+                tid
+                for tid, task in srv.export_tasks.items()
+                if task["status"] == "in_progress"
+            ]
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            answers.append((resp.status_code, resp.json()))
+            return result
+
+        monkeypatch.setattr(
+            ExportUtils,
+            "_prepare_feature_maps_and_total",
+            staticmethod(cancel_once_prepared),
+        )
+        tmp_root = tempfile.gettempdir()
+        before = set(os.listdir(tmp_root))
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        zip_task = resp.json()["task_id"]
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": zip_task}
+        ).json()
+        assert status["status"] == "cancelled", status
+        assert status["processed"] == 0, status
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{zip_task}")
+        assert resp.status_code == 404, resp.text
+        left = [
+            name
+            for name in set(os.listdir(tmp_root)) - before
+            if name.startswith(f"pixlstash_export_{zip_task}")
+        ]
+        assert left == [], left
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": destination}
+            )
+            assert resp.status_code == 200, resp.text
+            folder_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": folder_task},
+            ).json()
+            assert status["status"] == "cancelled", status
+            opener.assert_not_called()
+        assert os.listdir(destination) == []
+        assert answers == [(200, {"status": "in_progress"})] * 2
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_cancel_during_the_last_picture_still_stops_the_export(monkeypatch):
+    """The cancel check ran only before each picture. A cancel taken while the
+    last picture was written (every one-picture export) was missed: the ZIP was
+    still published and the folder still opened. A cancel taken while the
+    folder was opened was accepted as in progress, then never seen: it must
+    be told it came too late."""
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        _upload_picture(client, "Bad2.png")
+        write = ExportUtils._write_export_pictures
+        answers = []
+
+        def cancel_after_the_last_check(sink, srv, task_id, *args):
+            write(sink, srv, task_id, *args)
+            # Abort arrives after the loop checked for the last time.
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            answers.append((resp.status_code, resp.json()))
+
+        monkeypatch.setattr(
+            ExportUtils,
+            "_write_export_pictures",
+            staticmethod(cancel_after_the_last_check),
+        )
+        tmp_root = tempfile.gettempdir()
+        before = set(os.listdir(tmp_root))
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        zip_task = resp.json()["task_id"]
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": zip_task}
+        ).json()
+        assert status["status"] == "cancelled", status
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{zip_task}")
+        assert resp.status_code == 404, resp.text
+        left = [
+            name
+            for name in set(os.listdir(tmp_root)) - before
+            if name.startswith(f"pixlstash_export_{zip_task}")
+        ]
+        assert left == [], left
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": destination}
+            )
+            assert resp.status_code == 200, resp.text
+            folder_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": folder_task},
+            ).json()
+            assert status["status"] == "cancelled", status
+            opener.assert_not_called()
+        # Every picture was written before the cancel, and they stay.
+        assert len(os.listdir(destination)) >= 2
+        assert answers == [(200, {"status": "in_progress"})] * 2
+
+        monkeypatch.setattr(ExportUtils, "_write_export_pictures", staticmethod(write))
+        late = []
+
+        def cancel_while_opening(path):
+            task_id = next(
+                tid
+                for tid, task in server.export_tasks.items()
+                if task.get("mode") == "folder" and task["status"] == "in_progress"
+            )
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            late.append((resp.status_code, resp.json()))
+            return True
+
+        late_destination = os.path.join(temp_dir.name, "late-destination")
+        os.makedirs(late_destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            side_effect=cancel_while_opening,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": late_destination}
+            )
+            assert resp.status_code == 200, resp.text
+            late_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": late_task},
+            ).json()
+            opener.assert_called_once()
+        assert late == [(200, {"status": "completed"})]
+        assert status["status"] == "completed", status
+        assert status["opened"] is True, status
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_cancel_drops_a_finished_export_and_refuses_an_unknown_one():
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        private_dir = server.export_tasks[task_id]["private_dir"]
+        assert os.path.isdir(private_dir)
+
+        resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"status": "completed"}
+        assert not os.path.lexists(private_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 404, resp.text
+
+        resp = client.post(f"{API_PREFIX}/pictures/export/cancel/nonexistent-task")
+        assert resp.status_code == 404, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def test_export_status_unknown_task_returns_404():

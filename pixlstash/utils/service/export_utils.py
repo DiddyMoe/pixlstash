@@ -8,8 +8,10 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unicodedata
 import zipfile
+from contextlib import nullcontext
 from io import BytesIO
 
 from PIL import Image, ImageSequence, PngImagePlugin
@@ -28,11 +30,17 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
 )
 from sqlmodel import select
 
 
 logger = logging.getLogger(__name__)
+
+# Held by an export's last cancel check together with the change that follows
+# it, and by the cancel route while it reads the status and records the cancel.
+# So a cancel is either seen by that check or told it came too late.
+EXPORT_CANCEL_LOCK = threading.Lock()
 
 # Characters that must never survive into a zip member name. A member name is
 # interpreted as a *relative path* by the extracting tool, so a stored
@@ -210,6 +218,10 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
     return candidate
 
 
+class ExportCancelled(Exception):
+    """Raised inside an export when its starter asked to stop it (Abort)."""
+
+
 class _FolderSink:
     """Write export members as plain files instead of into a ZIP archive.
 
@@ -236,7 +248,9 @@ class _FolderSink:
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8"}
+        # No newline translation: a ZIP member keeps the text as given, so a
+        # caption written here on Windows must keep its LF too.
+        kwargs = {} if mode == "wb" else {"encoding": "utf-8", "newline": ""}
         with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
             f.write(data)
 
@@ -927,7 +941,7 @@ class ExportUtils:
             ).all()
             return [int(r) if not isinstance(r, tuple) else int(r[0]) for r in rows]
 
-        return server.vault.db.run_task(_query, int(character_id))
+        return server.vault.db.run_immediate_read_task(_query, int(character_id))
 
     @staticmethod
     def _gather_export_pictures(server, request, task_id, background_data, params):
@@ -988,7 +1002,7 @@ class ExportUtils:
                     select_fields=select_fields,
                 )
 
-            pics = server.vault.db.run_task(fetch_members, set_id)
+            pics = server.vault.db.run_immediate_read_task(fetch_members, set_id)
         elif background_data.get("character_id") is not None:
             character_id = background_data["character_id"]
             logger.debug("Exporting pictures for character %s", character_id)
@@ -996,7 +1010,7 @@ class ExportUtils:
                 server, character_id, only_deleted
             )
             if char_pic_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=char_pic_ids,
                     select_fields=select_fields,
@@ -1146,6 +1160,51 @@ class ExportUtils:
         return feature_faces_by_pic, face_tags_by_face, detections_by_pic, total_items
 
     @staticmethod
+    def _remove_unfinished_zip(task_id, temp_export_dir) -> None:
+        """Remove the private folder of a ZIP export that will never be served.
+
+        A cancelled or failed task records no ``private_dir``, so no later
+        sweep removes this folder; a failure is logged rather than ignored.
+        """
+        if temp_export_dir is None:
+            return
+        try:
+            shutil.rmtree(temp_export_dir)
+        except OSError as exc:
+            logger.warning(
+                "Export task %s: could not remove the unfinished export folder "
+                "%s; it stays in the temp folder: %s",
+                task_id,
+                temp_export_dir,
+                exc,
+            )
+
+    @staticmethod
+    def _stop_if_cancelled(export_tasks, task_id, written: int, total: int) -> None:
+        """Raise :class:`ExportCancelled` once Abort has asked to stop the task.
+
+        Abort sets ``cancel_requested`` through ``POST
+        /pictures/export/cancel``. The writers check before each picture and
+        again after the last one, so a cancel taken while the last picture was
+        written still stops the ZIP from being published or the folder opened.
+        """
+        if export_tasks[task_id].get("cancel_requested"):
+            raise ExportCancelled(f"stopped after {written} of {total}")
+
+    @staticmethod
+    def _pass_last_cancel_point(export_tasks, task_id, total: int, **fields) -> None:
+        """Check for a cancel one last time, then record *fields* on the task.
+
+        Both happen under :data:`EXPORT_CANCEL_LOCK`, which the cancel route
+        also holds. A cancel that comes later reads the recorded fields and
+        answers that it came too late, so it is never accepted and then left
+        unseen.
+        """
+        with EXPORT_CANCEL_LOCK:
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, total, total)
+            export_tasks[task_id].update(fields)
+
+    @staticmethod
     def _write_export_pictures(
         sink,
         server,
@@ -1168,7 +1227,9 @@ class ExportUtils:
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
         they are. ``params["watermark_bytes"]`` (a watermark token's export)
-        watermarks every picture member.
+        watermarks every picture member. With ``params["contained_copy_dir"]``
+        (a share link's export) each picture is read from a copy made there by
+        :meth:`_contained_copy`.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
@@ -1181,13 +1242,17 @@ class ExportUtils:
         use_original_file_names = params.get("use_original_file_names", False)
         tag_format_d = params.get("tag_format_d", "spaces")
         bbox_mode_d = params.get("bbox_mode_d", "none")
+        copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
+            if full_path and copy_dir is not None:
+                full_path = ExportUtils._contained_copy(server, pic, copy_dir)
             if full_path and os.path.exists(full_path):
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
@@ -1368,6 +1433,29 @@ class ExportUtils:
                         )
 
     @staticmethod
+    def _contained_copy(server, pic, folder: str) -> str | None:
+        """*pic*'s file copied into *folder* for a share link's recipient, or
+        ``None`` when it is not one of this library's pictures once every link
+        in its path is resolved (§13).
+
+        Copied from the handle ``Vault.open_contained_picture`` checked, so the
+        file exported is the file that was checked. Each copy replaces the last
+        one with the same extension.
+        """
+        stored = getattr(pic, "file_path", None)
+        try:
+            with server.vault.open_contained_picture(stored) as source:
+                copy = os.path.join(folder, f"original{os.path.splitext(stored)[1]}")
+                with open(copy, "wb") as target:
+                    shutil.copyfileobj(source, target)
+        except OSError as exc:
+            logger.warning(
+                "Left picture id=%s out of a share link's export: %s", pic.id, exc
+            )
+            return None
+        return copy
+
+    @staticmethod
     def _training_pictures(server, set_id, character_id, params, clips=False):
         """The pictures a training dataset of the set or character holds.
 
@@ -1517,7 +1605,7 @@ class ExportUtils:
                 )
             return len(near), others
 
-        near, others = server.vault.db.run_task(near_and_others)
+        near, others = server.vault.db.run_immediate_read_task(near_and_others)
         return {
             "count": len(ids),
             "clips": len(rows) - len(pics),
@@ -1784,7 +1872,23 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            # A share link's recipient is sent a picture only when every link
+            # in its path leads inside the library's folders (§13).
+            copies = (
+                tempfile.TemporaryDirectory(dir=temp_export_dir)
+                if is_resource_scoped_request(request)
+                else nullcontext()
+            )
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the export.
+            with (
+                zipfile.ZipFile(
+                    zip_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+                ) as zip_file,
+                copies as copy_dir,
+            ):
+                if copy_dir is not None:
+                    params["contained_copy_dir"] = copy_dir
                 ExportUtils._write_export_pictures(
                     zip_file,
                     server,
@@ -1796,20 +1900,30 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
-
             zip_size = os.path.getsize(zip_path)
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
 
-            export_tasks[task_id]["status"] = "completed"
-            export_tasks[task_id]["file_path"] = zip_path
-            export_tasks[task_id]["private_dir"] = temp_export_dir
+            # A cancel after this sees "completed" and drops the task with its
+            # private_dir, so the paths are recorded in the same step.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks,
+                task_id,
+                len(pics),
+                file_path=zip_path,
+                private_dir=temp_export_dir,
+                status="completed",
+            )
+        except ExportCancelled as exc:
+            # Nobody will download a part-built ZIP, so it goes now.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s cancelled: %s", task_id, exc)
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
-            if temp_export_dir is not None:
-                shutil.rmtree(temp_export_dir, ignore_errors=True)
             logger.error(f"Export task {task_id} failed: {exc}")
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
 
     @staticmethod
     def generate_folder_export(server, request, task_id, export_tasks, background_data):
@@ -1873,6 +1987,11 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
+            # Every picture is written. From here the folder is opened, which
+            # can take a while, and a cancel is answered as too late.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks, task_id, len(pics), finishing=True
+            )
 
             logger.debug(
                 f"Export task {task_id}: {len(pics)} pictures written to {destination}."
@@ -1893,6 +2012,11 @@ class ExportUtils:
 
             export_tasks[task_id]["status"] = "completed"
             export_tasks[task_id]["opened"] = opened
+        except ExportCancelled as exc:
+            # The files already written stay: they are in a folder the person
+            # chose, and the app tells them so. The folder is not opened.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s to %s cancelled: %s", task_id, destination, exc)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             logger.error(f"Export task {task_id} failed: {exc}")
