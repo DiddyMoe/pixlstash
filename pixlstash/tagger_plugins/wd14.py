@@ -34,8 +34,6 @@ WD14_CSV_FILE = "selected_tags.csv"
 # The default of the model author's own demo and of the kohya_ss tagging script.
 # The model card puts precision = recall at 0.27, so 0.85 dropped most tags.
 WD14_GENERAL_THRESHOLD = 0.35
-WD14_UNDESIRED_TAGS = "solo, general, meme, sensitive"
-WD14_CAPTION_SEPARATOR = ", "
 WD14_DATALOADER_TIMEOUT = 30
 
 
@@ -183,12 +181,6 @@ class WD14Service:
             Dict mapping each path to its list of tags.
         """
         preloaded_map = preloaded_map or {}
-        undesired_tags = {
-            t.strip()
-            for t in WD14_UNDESIRED_TAGS.split(WD14_CAPTION_SEPARATOR.strip())
-            if t.strip()
-        }
-        logger.debug("WD14: removing tags: %s", ", ".join(sorted(undesired_tags)))
 
         remaining_paths = [p for p in image_paths if str(p) not in preloaded_map]
         inference_batch_size = max(1, int(self._batch_size_fn()))
@@ -227,7 +219,6 @@ class WD14Service:
             image_paths,
             preloaded_map,
             inference_batch_size,
-            undesired_tags,
             all_results,
         )
 
@@ -237,7 +228,6 @@ class WD14Service:
             stop_event,
             inference_batch_size,
             worker_count,
-            undesired_tags,
             all_results,
         )
         if failed:
@@ -249,7 +239,7 @@ class WD14Service:
         # Flush any remaining images in the accumulation buffer.
         if b_imgs and not (stop_event is not None and stop_event.is_set()):
             b_imgs = [(str(p), img) for p, img in b_imgs]
-            batch_result = self._run_batch(b_imgs, undesired_tags)
+            batch_result = self._run_batch(b_imgs)
             if batch_result is None:
                 logger.warning("Tagging failed for batch: %s", [p for p, _ in b_imgs])
             else:
@@ -402,14 +392,14 @@ class WD14Service:
         self._rating_tags = [row[1] for row in rows if row[2] == "9"]
         self._general_tags = [row[1] for row in rows if row[2] == "0"]
 
-    def _run_batch(self, path_imgs: list, undesired_tags: set) -> dict | None:
+    def _run_batch(self, path_imgs: list) -> dict | None:
         limit = self._batch_limit
         if limit is not None and len(path_imgs) > limit:
             # Gathered at the size the call started with, which a split since
             # then has found too large.
             results: dict = {}
             for start in range(0, len(path_imgs), limit):
-                part = self._run_batch(path_imgs[start : start + limit], undesired_tags)
+                part = self._run_batch(path_imgs[start : start + limit])
                 if part is None:
                     return None
                 results.update(part)
@@ -438,14 +428,14 @@ class WD14Service:
                 half,
                 exc,
             )
-            return self._run_batch(path_imgs, undesired_tags)
+            return self._run_batch(path_imgs)
         probs = probs[: len(path_imgs)]
         result = {}
         for (image_path, _), prob in zip(path_imgs, probs):
             tag_probs = [
                 (self._general_tags[i], p)
                 for i, p in enumerate(prob[4 : 4 + len(self._general_tags)])
-                if p >= self._threshold and self._general_tags[i] not in undesired_tags
+                if p >= self._threshold
             ]
             combined_tags = [
                 tag for tag, _ in sorted(tag_probs, key=lambda x: x[1], reverse=True)
@@ -474,7 +464,6 @@ class WD14Service:
         image_paths,
         preloaded_map: dict,
         inference_batch_size: int,
-        undesired_tags: set,
         out_results: dict,
     ) -> None:
         from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
@@ -493,12 +482,12 @@ class WD14Service:
                 continue
             wd14_batch.append((str(path), prepared))
             if len(wd14_batch) >= inference_batch_size:
-                batch_result = self._run_batch(wd14_batch, undesired_tags)
+                batch_result = self._run_batch(wd14_batch)
                 if batch_result is not None:
                     out_results.update(naturalize_tags(batch_result))
                 wd14_batch.clear()
         if wd14_batch:
-            batch_result = self._run_batch(wd14_batch, undesired_tags)
+            batch_result = self._run_batch(wd14_batch)
             if batch_result is not None:
                 out_results.update(naturalize_tags(batch_result))
 
@@ -507,7 +496,6 @@ class WD14Service:
         data_loader,
         stop_event,
         inference_batch_size: int,
-        undesired_tags: set,
     ):
         b_imgs: list = []
         results: dict = {}
@@ -529,7 +517,7 @@ class WD14Service:
                 b_imgs.append((image_path, image))
                 if len(b_imgs) >= inference_batch_size:
                     b_imgs = [(str(p), img) for p, img in b_imgs]
-                    batch_result = self._run_batch(b_imgs, undesired_tags)
+                    batch_result = self._run_batch(b_imgs)
                     if batch_result is None:
                         logger.error(
                             "Tagging failed for batch: %s", [p for p, _ in b_imgs]
@@ -546,7 +534,6 @@ class WD14Service:
         stop_event,
         inference_batch_size: int,
         worker_count: int,
-        undesired_tags: set,
         out_results: dict,
     ):
         from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
@@ -577,7 +564,7 @@ class WD14Service:
                 worker_count, WD14_DATALOADER_TIMEOUT if worker_count > 0 else 0
             )
             failed, b_imgs, dataloader_results = self._run_tagging_loop(
-                loader, stop_event, inference_batch_size, undesired_tags
+                loader, stop_event, inference_batch_size
             )
             out_results.update(dataloader_results)
             return b_imgs, failed
@@ -590,7 +577,7 @@ class WD14Service:
                 )
                 loader = make_loader(0, 0)
                 failed, b_imgs, dataloader_results = self._run_tagging_loop(
-                    loader, stop_event, inference_batch_size, undesired_tags
+                    loader, stop_event, inference_batch_size
                 )
                 out_results.update(dataloader_results)
                 return b_imgs, failed
