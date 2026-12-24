@@ -18,6 +18,7 @@ from pixlstash.server import Server
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import TaskType
 from pixlstash.vault import Vault
+from pixlstash.utils.service import user_settings_utils
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from tests.utils import upload_pictures_and_wait
 
@@ -432,6 +433,9 @@ def test_settings_patches_run_off_the_loop_and_apply_in_the_order_they_saved(
 
         monkeypatch.setattr(server.hub_engine, "run_task", spy_run_task)
         monkeypatch.setattr(server.vault, "set_max_vram_usage_gb", spy_set_cap)
+        # A cap above the card is refused, so the size of this machine's card
+        # must not decide whether the test runs.
+        monkeypatch.setattr(user_settings_utils, "max_vram_budget_gb", lambda: 24.0)
 
         earlier, later = _patch_twice_on_one_loop(
             server,
