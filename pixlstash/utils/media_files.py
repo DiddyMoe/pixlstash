@@ -22,6 +22,7 @@ SUPPORTED_IMAGE_EXTS: frozenset[str] = frozenset(
     {
         ".jpg",
         ".jpeg",
+        ".mpo",  # a JPEG that holds more than one image
         ".png",
         ".webp",
         ".gif",
