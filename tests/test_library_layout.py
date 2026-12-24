@@ -40,6 +40,7 @@ from pixlstash.services.operation_log_service import (
     apply_state_in_session,
     capture_state_in_session,
     record_operation_in_session,
+    redo_in_session,
     undo_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import (
@@ -909,82 +910,112 @@ def test_undo_puts_the_file_back(library):
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
 
 
-@pytest.mark.parametrize("raw_file_in", [None, "2024 Shoots", "Client · Nordvik"])
-def test_a_move_and_its_undo_carry_the_xmp_files(library, raw_file_in):
+XMP_FILES = ["0412.png.xmp", "0412.xmp"]
+
+
+def _write_xmp_files(folder):
+    for name in XMP_FILES:
+        with open(os.path.join(folder, name), "w") as handle:
+            handle.write(name)
+
+
+def _move_the_picture(library, how="match"):
+    """Move the fixture's picture to where its new project puts it. Returns the
+    id of the recorded operation."""
+    from pixlstash.tasks.layout_move_task import LayoutMoveTask
+
+    session = library["session"]
+    _swap_project(library)
+    vault = _StubVault(session, library["root"])
+    if how == "match":
+        return engine.move_to_match(vault, [library["picture_id"]])[2]
+    if how == "migration":
+        return migration.run_migration_pass(vault)["operation_id"]
+    picture = session.get(Picture, library["picture_id"])
+    return LayoutMoveTask(vault, [picture])._run_task()["operation"]
+
+
+@pytest.mark.parametrize(
+    "how, raw_file_in",
+    [
+        ("match", None),
+        ("task", None),
+        ("migration", None),
+        ("match", "2024 Shoots"),
+        ("match", "Client · Nordvik"),
+    ],
+)
+def test_a_move_its_undo_and_its_redo_carry_the_xmp_files(library, how, raw_file_in):
     """``0412.xmp`` may be about the raw file of that name, so it stays when one
     is in either folder. ``0412.png.xmp`` can only be about the picture."""
     session, root = library["session"], library["root"]
     old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
-    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
-    os.makedirs(new)
-    for name in ("0412.png.xmp", "0412.xmp"):
-        with open(os.path.join(old, name), "w") as handle:
-            handle.write(name)
+    _write_xmp_files(old)
     if raw_file_in:
-        with open(os.path.join(root, raw_file_in, "Mira", "2026-08", "0412.cr2"), "w"):
+        folder = os.path.join(root, raw_file_in, "Mira", "2026-08")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "0412.cr2"), "w"):
             pass
-    _swap_project(library)
-    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+    carried = XMP_FILES[:1] if raw_file_in else XMP_FILES
 
-    before = capture_state_in_session(session, [library["picture_id"]])
-    engine.apply_moves(session, plan, image_root=root)
-    after = capture_state_in_session(session, [library["picture_id"]])
-    operation = record_operation_in_session(
-        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
-    )
-    session.commit()
+    def folder_and_xmp_files():
+        picture = session.get(Picture, library["picture_id"])
+        folder = os.path.dirname(os.path.join(root, picture.file_path))
+        return folder, sorted(n for n in os.listdir(folder) if n.endswith(".xmp"))
 
-    assert os.path.isfile(os.path.join(new, "0412.png"))
-    assert os.path.isfile(os.path.join(new, "0412.png.xmp"))
-    assert os.path.isfile(os.path.join(old if raw_file_in else new, "0412.xmp"))
+    operation_id = _move_the_picture(library, how)
+    new, xmp_files = folder_and_xmp_files()
+    assert (new != old, xmp_files) == (True, carried)
 
-    undo_in_session(session, operation.id, image_root=root)
-    session.commit()
-
-    assert os.path.isfile(os.path.join(old, "0412.png"))
-    for name in ("0412.png.xmp", "0412.xmp"):
+    undo_in_session(session, operation_id, image_root=root)
+    assert folder_and_xmp_files() == (old, XMP_FILES)
+    for name in XMP_FILES:
         with open(os.path.join(old, name)) as handle:
             assert handle.read() == name
 
+    redo_in_session(session, image_root=root)
+    assert folder_and_xmp_files() == (new, carried)
 
-@pytest.mark.parametrize("written", ["before the move", "after the move"])
+
+@pytest.mark.parametrize(
+    "written", ["before the move", "after the move", "where its own would go"]
+)
 def test_undo_leaves_the_xmp_files_the_move_did_not_bring(library, written):
-    """An XMP file that was in the new folder first stays there. One that a photo
-    program writes beside the moved picture goes back with it."""
+    """They stay in the new folder, also when the move journal is long gone."""
     session, root = library["session"], library["root"]
     old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
     new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
     os.makedirs(new)
-
-    def write_xmp_files():
-        for name in ("0412.png.xmp", "0412.xmp"):
-            with open(os.path.join(new, name), "w") as handle:
-                handle.write(name)
-
-    if written == "before the move":
-        write_xmp_files()
-    _swap_project(library)
-    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
-    before = capture_state_in_session(session, [library["picture_id"]])
-    engine.apply_moves(session, plan, image_root=root)
-    after = capture_state_in_session(session, [library["picture_id"]])
-    operation = record_operation_in_session(
-        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
-    )
-    session.commit()
+    if written == "where its own would go":
+        _write_xmp_files(old)
+    if written != "after the move":
+        _write_xmp_files(new)
+    operation_id = _move_the_picture(library)
     if written == "after the move":
-        write_xmp_files()
-
-    undo_in_session(session, operation.id, image_root=root)
+        _write_xmp_files(new)
+    for name in os.listdir(old):
+        os.remove(os.path.join(old, name))
+    for row in session.exec(select(PictureMove)).all():
+        session.delete(row)
     session.commit()
 
-    xmp_files = ["0412.png.xmp", "0412.xmp"]
-    if written == "before the move":
-        assert sorted(os.listdir(new)) == xmp_files
-        assert os.listdir(old) == ["0412.png"]
-    else:
-        assert os.listdir(new) == []
-        assert sorted(os.listdir(old)) == ["0412.png", *xmp_files]
+    undo_in_session(session, operation_id, image_root=root)
+
+    assert os.listdir(old) == ["0412.png"]
+    assert sorted(os.listdir(new)) == XMP_FILES
+
+
+def test_redo_leaves_the_xmp_files_the_move_did_not_bring(library):
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    undo_in_session(session, _move_the_picture(library), image_root=root)
+    _write_xmp_files(old)
+
+    redo_in_session(session, image_root=root)
+
+    assert os.listdir(new) == ["0412.png"]
+    assert sorted(os.listdir(old)) == XMP_FILES
 
 
 def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(library):
@@ -1017,15 +1048,7 @@ def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(li
     session.commit()
     _swap_project(library)
     ids = [library["picture_id"], picture.id]
-    plan, _ = engine.plan_moves(session, ids, root)
-
-    before = capture_state_in_session(session, ids)
-    engine.apply_moves(session, plan, image_root=root)
-    after = capture_state_in_session(session, ids)
-    operation = record_operation_in_session(
-        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
-    )
-    session.commit()
+    operation_id = engine.move_to_match(_StubVault(session, root), ids)[2]
 
     new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
     assert sorted(os.listdir(new)) == [
@@ -1035,8 +1058,7 @@ def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(li
         "0412.png.xmp",
     ]
 
-    undo_in_session(session, operation.id, image_root=root)
-    session.commit()
+    undo_in_session(session, operation_id, image_root=root)
 
     assert os.listdir(new) == []
     for name, folder in folders.items():

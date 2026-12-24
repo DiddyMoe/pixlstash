@@ -2806,6 +2806,57 @@ def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
     )
 
 
+def test_move_leaves_an_xmp_file_whose_new_name_is_taken(server, tmp_path, monkeypatch):
+    """Under another name, such as ``cat_1.xmp``, it could be read as the XMP
+    file of another picture."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    _write(os.path.join(source_dir, "cat.xmp"), "about the cat")
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat.xmp"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(source_dir) == {"cat.xmp": b"about the cat"}
+    assert _contents(dest_dir) == {"cat.png": picture, "cat.xmp": b"another file"}
+
+
+def test_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(
+    server, tmp_path
+):
+    """In the new folder ``cat.xmp`` could be about either picture."""
+    client = _login_client(server)
+    dest_dir = str(tmp_path / "dest")
+    dest_folder_id = _make_folder(server, dest_dir)
+    folders, ids = {}, []
+    for name in ("cat.jpg", "cat.png"):
+        folders[name] = str(tmp_path / f"source of {name}")
+        folder_id = _make_folder(server, folders[name])
+        ids.append(_index_picture(server, folder_id, _make_image(folders[name], name)))
+        for xmp in (f"{name}.xmp", "cat.xmp"):
+            _write(os.path.join(folders[name], xmp), name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": ids},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(dest_dir)) == [
+        "cat.jpg",
+        "cat.jpg.xmp",
+        "cat.png",
+        "cat.png.xmp",
+    ]
+    for name, folder in folders.items():
+        assert _contents(folder) == {"cat.xmp": name.encode()}
+
+
 def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
     server, tmp_path, monkeypatch
 ):

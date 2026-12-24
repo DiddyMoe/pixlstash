@@ -23,7 +23,7 @@ import stat
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
@@ -360,22 +360,25 @@ def xmp_files_beside(image_path: str) -> list[str]:
     return [path for path in names if os.path.isfile(path)]
 
 
-def xmp_sidecars(
-    image_path: str, destination: str, recorded: Collection[str | None]
-) -> list[str]:
+def xmp_sidecars(image_path: str, destination: str) -> list[str]:
     """The XMP files of other photo programs that move along with a picture.
 
     ``photo.jpg.xmp`` always does. ``photo.xmp`` does not when *image_path* has a
     namesake such as ``photo.cr2``, because it may be about that file. It also
-    stays when *destination* has one: moving the picture back would then leave
-    it there. A file in *recorded*, such as the picture's caption files, is left
-    out.
+    stays when *destination* has one, because there it could be about either.
     """
     shared = f"{os.path.splitext(image_path)[0]}.xmp"
     found = xmp_files_beside(image_path)
     if shared in found and (_has_namesake(image_path) or _has_namesake(destination)):
         found.remove(shared)
-    return [path for path in found if path not in recorded]
+    return found
+
+
+def shared_xmp_names(destinations: Iterable[str]) -> set[str]:
+    """The ``photo.xmp`` paths that could be about two or more of *destinations*,
+    the new paths of pictures that move together. No file is moved to one."""
+    names = Counter(f"{os.path.splitext(path)[0]}.xmp" for path in set(destinations))
+    return {name for name, count in names.items() if count > 1}
 
 
 def is_recorded_sidecar_shape(image_path: str, path: str | None) -> bool:

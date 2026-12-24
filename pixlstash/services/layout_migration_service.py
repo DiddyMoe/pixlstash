@@ -474,6 +474,7 @@ def run_migration_pass(
     one path that can lose a picture's metadata for good.
     """
     from pixlstash.services.operation_log_service import (
+        add_xmp_files,
         capture_state_in_session,
         enforce_batch_is_latest,
         record_operation_in_session,
@@ -531,6 +532,7 @@ def run_migration_pass(
         moved = record_moves(session, landed, image_root=image_root)
         drop_unlanded_journal(session, plan, landed)
         after = capture_state_in_session(session, targets)
+        add_xmp_files(before, after, [move for move, _ in landed])
         operation = None
         if moved:
             operation = record_operation_in_session(
