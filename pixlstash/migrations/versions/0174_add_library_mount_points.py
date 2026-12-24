@@ -8,8 +8,8 @@ keep its pictures' rows. NULL until the next scan fills it in.
 
 Schema-only and additive.
 
-Revision ID: 0173_add_library_mount_points
-Revises: 0172_update_saved_freckle_rules
+Revision ID: 0174_add_library_mount_points
+Revises: 0173_add_undesired_tags
 Create Date: 2026-12-23
 """
 
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0173_add_library_mount_points"
-down_revision: Union[str, None] = "0172_update_saved_freckle_rules"
+revision: str = "0174_add_library_mount_points"
+down_revision: Union[str, None] = "0173_add_undesired_tags"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
