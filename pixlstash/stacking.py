@@ -148,6 +148,95 @@ def normalize_stack_positions(session: Session, stack_id: int) -> None:
             session.add(pic)
 
 
+def repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
+    """Renumber the stacks a write left without a cover or a clear order.
+
+    A member that left, or a position restored from a record, can leave no live
+    member at position 0, which hides the whole stack from the grid, or two
+    members on one position (#4015). A stack with neither fault keeps its
+    positions exactly as they are, gaps included.
+
+    Returns:
+        The live members of *stack_ids*.
+    """
+    # Imported here: ``pixlstash.utils.service`` imports this module.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
+    scope = scope_id_subquery(session, stack_ids, name="_pixlstash_repair_stack_ids")
+    live: list[int] = []
+    positions: dict[int, list[int]] = {}
+    covered: dict[int, bool] = {}
+    for picture_id, stack_id, position, deleted in session.exec(
+        select(
+            Picture.id, Picture.stack_id, Picture.stack_position, Picture.deleted
+        ).where(Picture.stack_id.in_(scope))
+    ).all():
+        if position is not None:
+            positions.setdefault(stack_id, []).append(position)
+        if not deleted:
+            live.append(int(picture_id))
+            covered[stack_id] = covered.get(stack_id, False) or position == 0
+    for stack_id, has_cover in sorted(covered.items()):
+        taken = positions.get(stack_id, [])
+        if not has_cover or len(taken) != len(set(taken)):
+            normalize_stack_positions(session, stack_id)
+    return live
+
+
+def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
+    """Settle the stacks some picture was just moved off of.
+
+    A stack with no members left loses its ``PictureStack`` row: an undone
+    stacking would otherwise leave an empty row behind (#643). Only a stack with
+    **zero** members goes, soft-deleted ones counted: over-deletion would break a
+    pointer this write never touched. A stack that still has members gets a new
+    cover when the picture that left was its cover (:func:`repair_stack_order`).
+
+    Every write that moves a picture out of its stack owes this call for the
+    stacks it touched, before its commit. Does not commit.
+
+    Args:
+        session: The session of the write; the caller commits.
+        stack_ids: Ids of the stacks a picture left.
+    """
+    if not stack_ids:
+        return
+    # Make the in-session writes visible to the membership query below.
+    session.flush()
+    surviving: set[int] = set()
+    for stack_id in sorted(stack_ids):
+        stack = session.get(PictureStack, stack_id)
+        if stack is None:
+            # Already gone - e.g. a restore replayed a dissolve, whose forward
+            # path deleted the row itself. Nothing to clean up; logged so the
+            # skip is visible rather than silent.
+            logger.debug(
+                "Stack %d lost a member but its row is already gone; nothing to delete",
+                stack_id,
+            )
+            continue
+        survivor = session.exec(
+            select(Picture.id).where(Picture.stack_id == stack_id).limit(1)
+        ).first()
+        if survivor is not None:
+            logger.debug(
+                "Stack %d still has members (e.g. picture %d); keeping its row",
+                stack_id,
+                survivor,
+            )
+            surviving.add(stack_id)
+            continue
+        logger.info(
+            "Deleting stack %d (name=%r): its last member is gone, and an empty "
+            "stack row would otherwise be left orphaned",
+            stack_id,
+            stack.name,
+        )
+        session.delete(stack)
+    if surviving:
+        repair_stack_order(session, surviving)
+
+
 # The default order a new stack is sorted in, so its first member is the cover
 # (#3318). The date signal is spelled by its direction, ``newest`` or ``oldest``.
 DEFAULT_STACK_COVER_ORDER = (
