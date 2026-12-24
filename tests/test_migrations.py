@@ -3207,7 +3207,7 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-def test_0173_clears_the_metadata_hash_of_a_picture_with_caption_files():
+def test_0174_clears_the_metadata_hash_of_a_picture_with_caption_files():
     """The hash leaves out the names and times of caption files, so a hash that
     covers them is cleared. Any other picture still matches its snapshots."""
     with tempfile.TemporaryDirectory() as tmp:
