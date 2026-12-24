@@ -2632,6 +2632,55 @@ def _stored_memberships(server):
     return _run(server, read)
 
 
+def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(server):
+    """A part of a group, stored while the buckets still chain, gets no decision.
+
+    A row for the part would outlive a clear of the finished group and answer
+    for the same pictures later, when the group has shrunk to that part.
+    """
+    ids = _seed(
+        server,
+        [
+            {"perceptual_hash": phash, "width": side, "height": side, "file_path": path}
+            for phash, side, path in (
+                (PHASH_ZERO, 100, "/a/one.png"),
+                (PHASH_ONE_BIT, 100, "/b/two.png"),
+                (PHASH_FOUR_BITS, 200, "/b/three.png"),
+                (PHASH_FOUR_BITS, 200, "/b/four.png"),
+            )
+        ],
+    )
+    near = TierPolicy(near_enabled=True)
+
+    def scan():
+        """Scan, then return the one stored group: signature, resolved."""
+        assert _run_requested_scan(server, near)["status"] == "complete"
+        ((signature, resolved),) = _run(
+            server,
+            lambda session: session.exec(
+                select(DedupGroup.signature, DedupGroup.resolved)
+            ).all(),
+        )
+        return signature, resolved
+
+    whole, _resolved = scan()
+    _run(server, verdicts.apply_keep_separate_in_session, whole, None)
+    _soft_delete(server, ids[3])
+    left, resolved = scan()
+    assert _stored_memberships(server) == [ids[:3]]
+    assert resolved
+    decided = _run(
+        server, lambda session: session.exec(select(DedupVerdict.signature)).all()
+    )
+    assert sorted(decided) == sorted([whole, left])
+
+    _run(server, verdicts.reopen_verdict_in_session, left)
+    _soft_delete(server, ids[2])
+    _signature, resolved = scan()
+    assert _stored_memberships(server) == [ids[:2]]
+    assert not resolved
+
+
 def test_each_exact_page_is_built_from_the_pictures_as_they_are_now(
     server, monkeypatch
 ):

@@ -1941,59 +1941,82 @@ def verdict_signatures_in_session(
     return found
 
 
-def _carry_verdicts_in_session(session: Session, groups: list[DetectedGroup]) -> int:
+def carry_verdicts_in_session(session: Session, scan_id: Optional[int]) -> int:
     """Give what is left of a decided group the decision it already has.
 
     A signature names one exact set of files, so a decided group that loses a
-    picture comes back under a signature no verdict knows. A group without a row
-    of its own takes the newest decision made on a larger group that held all of
-    its pictures, as a row of its own under the same batch. The Decided page, a
-    clear and an undo then treat it like the original. A decision that was
-    cleared is not carried, and a group with a row of its own, live or cleared,
-    keeps that.
+    picture comes back under a signature no verdict knows. Each group of
+    *scan_id* without a row of its own takes the decision of the smallest larger
+    group that held all of its pictures, as a new row. When that smallest group
+    was cleared, nothing is carried and the group is asked. From then on the row
+    stands for itself: a clear changes only the row it names. The ``batch_id``
+    is copied, so an undo of the decision still reaches every row it made.
 
     A ``stacked`` verdict only says something about the pictures left out of the
     stack. It is carried while one of those is in the group and the stacked ones
     still share a stack.
 
+    Call it once the scan has stored all its groups. A near scan stores parts of
+    a group while its buckets still chain, and a row for such a part would keep
+    answering for it after the whole group is cleared.
+
     Returns:
         The number of verdicts added. The caller commits.
     """
-    by_signature = {group.signature: group for group in groups}
-    signatures = sorted(by_signature)
-    for start in range(0, len(signatures), ID_CHUNK):
-        for signature in session.exec(
-            select(DedupVerdict.signature).where(
-                DedupVerdict.signature.in_(signatures[start : start + ID_CHUNK])
-            )
-        ).all():
-            del by_signature[signature]
-    if not by_signature:
+    group_ids: dict[str, int] = {}
+    stack_of: dict[str, dict[int, Optional[int]]] = {}
+    for group_id, signature, picture_id, stack_id in session.exec(
+        select(DedupGroup.id, DedupGroup.signature, Picture.id, Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.group_id == DedupGroup.id)
+        .join(Picture, Picture.id == DedupGroupMember.picture_id)
+        .where(
+            DedupGroup.scan_id == scan_id,
+            DedupGroup.signature.not_in(select(DedupVerdict.signature)),
+        )
+    ).all():
+        group_ids[signature] = group_id
+        stack_of.setdefault(signature, {})[picture_id] = stack_id
+    if not group_ids:
         return 0
 
-    larger = session.exec(
+    # A verdict that holds a whole group holds its first picture, so only those
+    # are asked for. The member lists are JSON without an index: this reads the
+    # verdict table once, inside SQLite.
+    first_ids = {min(stacks) for stacks in stack_of.values()}
+    asked = func.json_each(json.dumps(sorted(first_ids))).table_valued("value")
+
+    def holds_an_asked_picture(column):
+        held = func.json_each(column).table_valued("value")
+        return select(held.c.value).where(held.c.value.in_(select(asked.c.value)))
+
+    decided: dict[int, list[tuple[DedupVerdict, set[int], set[int]]]] = {}
+    for verdict in session.exec(
         select(DedupVerdict)
         .where(
-            func.json_array_length(DedupVerdict.picture_ids)
-            + func.json_array_length(DedupVerdict.excluded_picture_ids)
-            > 2
+            holds_an_asked_picture(DedupVerdict.picture_ids).exists()
+            | holds_an_asked_picture(DedupVerdict.excluded_picture_ids).exists()
         )
-        .order_by(DedupVerdict.decided_at.desc(), DedupVerdict.id.desc())
-    ).all()
-    decided: dict[int, list[tuple[DedupVerdict, set[int], set[int]]]] = {}
-    for verdict in larger:
+        # Smallest first. Of two the same size a cleared one, then the newest.
+        .order_by(
+            func.json_array_length(DedupVerdict.picture_ids)
+            + func.json_array_length(DedupVerdict.excluded_picture_ids),
+            DedupVerdict.reopened_at.is_(None),
+            DedupVerdict.decided_at.desc(),
+            DedupVerdict.id.desc(),
+        )
+    ).all():
         included = set(json.loads(verdict.picture_ids))
         excluded = set(json.loads(verdict.excluded_picture_ids))
-        for picture_id in included | excluded:
+        for picture_id in first_ids & (included | excluded):
             decided.setdefault(picture_id, []).append((verdict, included, excluded))
 
-    carried = 0
-    for signature, group in by_signature.items():
-        member_ids = set(group.picture_ids)
+    carried: list[str] = []
+    for signature, stacks in stack_of.items():
+        member_ids = set(stacks)
         verdict, included, excluded = next(
             (
                 entry
-                for entry in decided.get(group.members[0].id, [])
+                for entry in decided.get(min(member_ids), [])
                 if member_ids < entry[1] | entry[2]
             ),
             (None, set(), set()),
@@ -2002,9 +2025,8 @@ def _carry_verdicts_in_session(session: Session, groups: list[DetectedGroup]) ->
             continue
         if verdict.verdict == VERDICT_STACKED:
             stack_units = {
-                member.stack_id or -member.id
-                for member in group.members
-                if member.id in included
+                stacks[picture_id] or -picture_id
+                for picture_id in member_ids & included
             }
             if member_ids <= included or len(stack_units) > 1:
                 continue
@@ -2024,14 +2046,17 @@ def _carry_verdicts_in_session(session: Session, groups: list[DetectedGroup]) ->
                 decided_at=verdict.decided_at,
             )
         )
-        carried += 1
+        carried.append(signature)
     if carried:
-        session.flush()
+        session.execute(
+            update(DedupGroup),
+            [{"id": group_ids[signature], "resolved": True} for signature in carried],
+        )
         logger.info(
             "[dedup] %d group(s) keep the decision made before they lost a picture",
-            carried,
+            len(carried),
         )
-    return carried
+    return len(carried)
 
 
 def persist_groups_in_session(
@@ -2044,9 +2069,7 @@ def persist_groups_in_session(
     Upserting rather than inserting is what makes a rescan idempotent: the same
     files produce the same signature, so the row is refreshed in place and the
     queue does not grow duplicates of its own. A group whose signature already
-    carries a live verdict, or that is what is left of a decided group
-    (:func:`_carry_verdicts_in_session`), is stored ``resolved=True`` and never
-    re-asked.
+    carries a live verdict is stored ``resolved=True`` and never re-asked.
 
     The writes are set-based: one lookup per chunk of signatures, one insert for
     the new groups, one update for the stored ones, and one delete and one
@@ -2056,7 +2079,6 @@ def persist_groups_in_session(
     """
     if not groups:
         return 0
-    _carry_verdicts_in_session(session, groups)
     resolved_signatures = verdict_signatures_in_session(
         session, (group.signature for group in groups)
     )
@@ -3214,6 +3236,8 @@ def run_scan_now_in_session(
         else:
             groups = find_embedding_groups_in_session(session, policy, scope)
         found += persist_groups_in_session(session, groups)
+    found -= carry_verdicts_in_session(session, None)
+    session.commit()
     return {
         "scope": scope.as_dict(),
         "policy": policy.as_dict(),
@@ -3416,6 +3440,7 @@ __all__ = [
     "build_group_evidence",
     "build_group_stacks",
     "build_near_buckets",
+    "carry_verdicts_in_session",
     "count_by_tier_in_session",
     "count_decided_by_verdict_in_session",
     "count_unresolved",

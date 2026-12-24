@@ -621,6 +621,7 @@ class DedupScanTask(BaseTask):
         retired = dedup_tier_service.delete_scan_groups_in_session(
             session, scan_id, obsolete_group_ids
         )
+        dedup_tier_service.carry_verdicts_in_session(session, scan_id)
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE
         scan.error = "; ".join(unique_reasons)[:2000] if unique_reasons else None
@@ -823,6 +824,7 @@ class DedupScanTask(BaseTask):
                 session, scan_id, signatures_by_tier, complete_tiers
             ),
         )
+        dedup_tier_service.carry_verdicts_in_session(session, scan_id)
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE
         scan.error = "; ".join(unique_reasons)[:2000] if unique_reasons else None

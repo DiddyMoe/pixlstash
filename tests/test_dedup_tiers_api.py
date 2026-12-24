@@ -1544,10 +1544,10 @@ def test_undo_returns_a_kept_separate_group_to_the_queue():
 def test_a_decision_holds_for_what_is_left_of_a_group():
     """Deleting one picture of a decided group does not ask about the rest again.
 
-    What is left has a signature of its own, so the scan carries the decision
-    over: for pictures kept apart, and for a copy left out of a stack. A clear
-    takes back the whole decision, so the first group is open as well once its
-    third picture returns.
+    What is left has a signature of its own, so the scan gives it the decision:
+    for pictures kept apart, and for a copy left out of a stack. Once cleared it
+    keeps asking, also when it loses another picture. The clear does not reach
+    the decision on the whole group, which holds when its pictures return.
     """
     temp_dir, client, server, _ids, _token, _set_id = _env()
 
@@ -1560,59 +1560,218 @@ def test_a_decision_holds_for_what_is_left_of_a_group():
         _run(server, forget_groups)
         _rescan(server)
 
-    try:
-        pair = _signature(client)
-        apart, stacked = _add_exact_groups(server, count=2, members=3)
-        _rescan(server)
-        signature_of = {
-            group["candidates"][0]["picture_id"]: group["signature"]
-            for group in client.get(GROUPS_URL).json()["groups"]
+    def discard(*picture_ids):
+        for picture_id in picture_ids:
+            deleted = client.delete(f"{API}/pictures/{picture_id}")
+            assert deleted.status_code == 200, deleted.text
+        rescan()
+
+    def listed(**params):
+        return {
+            tuple(sorted(c["picture_id"] for c in group["candidates"])): group
+            for group in client.get(GROUPS_URL, params=params).json()["groups"]
         }
+
+    try:
+        (pair,) = listed()
+        apart, stacked = _add_exact_groups(server, count=2, members=4)
+        _rescan(server)
+        whole = listed()
         kept = client.post(
-            KEEP_SEPARATE_URL, json={"signature": signature_of[apart[0]]}
+            KEEP_SEPARATE_URL, json={"signature": whole[tuple(apart)]["signature"]}
         )
         assert kept.status_code == 200, kept.text
         stack = client.post(
             STACK_URL,
             json={
-                "signature": signature_of[stacked[0]],
+                "signature": whole[tuple(stacked)]["signature"],
                 "cover_picture_id": stacked[0],
-                "excluded_picture_ids": [stacked[2]],
+                "excluded_picture_ids": [stacked[3]],
             },
         )
         assert stack.status_code == 200, stack.text
-        assert _signatures(client) == {pair}
+        assert set(listed()) == {pair}
 
-        for picture_id in (apart[2], stacked[1]):
-            deleted = client.delete(f"{API}/pictures/{picture_id}")
-            assert deleted.status_code == 200, deleted.text
-        rescan()
+        discard(apart[3], stacked[2])
 
-        assert _signatures(client) == {pair}
-        decided = client.get(GROUPS_URL, params={"decided": True}).json()
-        left = {
-            tuple(sorted(c["picture_id"] for c in group["candidates"])): group
-            for group in decided["groups"]
-        }
-        stacked_left = (stacked[0], stacked[2])
+        assert set(listed()) == {pair}
+        left = listed(decided=True)
+        apart_left = tuple(apart[:3])
+        stacked_left = (stacked[0], stacked[1], stacked[3])
         assert {ids: group["verdict"] for ids, group in left.items()} == {
-            tuple(apart[:2]): "keep_separate",
+            apart_left: "keep_separate",
             stacked_left: "stacked",
         }
 
         for group in left.values():
             reopened = client.post(REOPEN_URL, json={"signature": group["signature"]})
             assert reopened.status_code == 200, reopened.text
+        rescan()
+        assert set(listed()) == {pair, apart_left, stacked_left}
+        discard(apart[2])
+        assert set(listed()) == {pair, tuple(apart[:2]), stacked_left}
+
         restored = client.post(
-            f"{API}/pictures/scrapheap/restore", json={"picture_ids": [apart[2]]}
+            f"{API}/pictures/scrapheap/restore",
+            json={"picture_ids": [apart[2], apart[3]]},
         )
         assert restored.status_code == 200, restored.text
         rescan()
-        assert _signatures(client) == {
-            pair,
-            signature_of[apart[0]],
-            left[stacked_left]["signature"],
+        assert set(listed()) == {pair, stacked_left}
+        assert set(listed(decided=True)) == {tuple(apart)}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_of_one_part_of_a_split_group_reaches_no_other_decision():
+    """Two parts of one stacked group each hold the decision for themselves.
+
+    Deleting the picture that joined them splits the group in two. A clear of
+    one part leaves the whole decision and the other part decided, and an undo
+    of the clear gives back that one part and the stack.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def insert_chain(session):
+        created = [
+            Picture(
+                file_path=f"/vault/chain_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bin_index=(100 << 32) + 100,
+                size_bytes=900 + index,
+                pixel_sha=f"chain-{index}",
+                perceptual_hash=perceptual_hash,
+            )
+            # Four bits apart from each neighbour, eight from end to end.
+            for index, perceptual_hash in enumerate(
+                ["0" * 16] * 3 + ["0" * 15 + "f"] + ["0" * 14 + "ff"] * 2
+            )
+        ]
+        session.add_all(created)
+        session.commit()
+        return [int(picture.id) for picture in created]
+
+    def rescan():
+        _run(
+            server,
+            tiers.run_scan_now_in_session,
+            TierPolicy(near_enabled=True),
+            None,
+        )
+
+    def decisions():
+        """Which pictures each stored decision covers, and whether it is live."""
+        return _run(
+            server,
+            lambda session: {
+                tuple(
+                    sorted(
+                        json.loads(row.picture_ids)
+                        + json.loads(row.excluded_picture_ids)
+                    )
+                ): (row.signature, row.reopened_at is None)
+                for row in session.exec(select(DedupVerdict)).all()
+            },
+        )
+
+    def stacked_pictures():
+        return _run(
+            server,
+            lambda session: set(
+                session.exec(
+                    select(Picture.id).where(Picture.stack_id.is_not(None))
+                ).all()
+            ),
+        )
+
+    try:
+        chain = _run(server, insert_chain)
+        rescan()
+        (signature,) = _run(
+            server,
+            lambda session: session.exec(
+                select(DedupGroup.signature).where(DedupGroup.member_count == 6)
+            ).all(),
+        )
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": signature,
+                "cover_picture_id": chain[0],
+                "excluded_picture_ids": [chain[2], chain[5]],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        deleted = client.delete(f"{API}/pictures/{chain[3]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+
+        whole, part, other = tuple(chain), tuple(chain[:3]), tuple(chain[4:])
+        before = decisions()
+        assert {ids: live for ids, (_signature, live) in before.items()} == {
+            whole: True,
+            part: True,
+            other: True,
         }
+        in_a_stack = stacked_pictures()
+        assert {chain[0], chain[1], chain[4]} <= in_a_stack
+
+        reopened = client.post(REOPEN_URL, json={"signature": before[part][0]})
+        assert reopened.status_code == 200, reopened.text
+        assert decisions() == {**before, part: (before[part][0], False)}
+
+        undone = client.post(f"{API}/operations/undo", json={})
+        assert undone.status_code == 200, undone.text
+        assert decisions() == before
+        assert stacked_pictures() == in_a_stack
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_leaves_another_decision_made_at_the_same_time():
+    """A redo of one gesture stamps all its decisions with one time.
+
+    That time says nothing about which decisions belong together: a clear of the
+    pair leaves the later decision on the pair and its third copy alone.
+    """
+    temp_dir, client, server, ids, _token, _set_id = _env()
+    try:
+        gesture = "cli-same-time-644"
+        signatures = [_signature(client)]
+        kept = client.post(
+            KEEP_SEPARATE_URL,
+            json={"signature": signatures[0], "batch_id": gesture},
+        )
+        assert kept.status_code == 200, kept.text
+
+        def make_third_copy(session):
+            first, third = (session.get(Picture, ids[index]) for index in (0, 2))
+            third.pixel_sha, third.size_bytes = first.pixel_sha, first.size_bytes
+            session.add(third)
+            session.commit()
+
+        _run(server, make_third_copy)
+        _rescan(server)
+        signatures.append(_signature(client))
+        kept = client.post(
+            KEEP_SEPARATE_URL,
+            json={"signature": signatures[1], "batch_id": gesture},
+        )
+        assert kept.status_code == 200, kept.text
+        for step in ("undo", "redo"):
+            replayed = client.post(f"{API}/operations/{step}", json={})
+            assert replayed.status_code == 200, replayed.text
+        pair, trio = (_verdict_row(server, signature) for signature in signatures)
+        assert pair.decided_at == trio.decided_at
+        assert pair.reopened_at is None and trio.reopened_at is None
+
+        reopened = client.post(REOPEN_URL, json={"signature": signatures[0]})
+        assert reopened.status_code == 200, reopened.text
+
+        assert _verdict_row(server, signatures[0]).reopened_at is not None
+        assert _verdict_row(server, signatures[1]).reopened_at is None
     finally:
         _teardown(temp_dir, server)
 
