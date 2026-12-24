@@ -106,9 +106,10 @@ def clean_db(server):
         ],
     )
 
-    cp_dir = os.path.join(server.vault.image_root, "snapshots")
-    if os.path.isdir(cp_dir):
-        shutil.rmtree(cp_dir)
+    for folder in ("snapshots", snapshot_service_module.SKIN_DETAIL_DIR):
+        path = os.path.join(server.vault.image_root, folder)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
     yield
     # A full restore that fails after closing authentication leaves it closed
     # on purpose; production recovers by restarting. On this module-shared
@@ -588,28 +589,57 @@ def test_full_restore_keeps_a_snapshot_made_while_it_waits_for_tasks(
     assert cp.relative_path in listed
 
 
-def test_full_restore_survives_its_snapshot_being_pruned_while_it_waits(
-    server, task_runner, monkeypatch
+@pytest.mark.parametrize("removed_by", ["the next daily snapshot", "a request"])
+def test_full_restore_keeps_its_snapshot_until_it_ends(
+    server, task_runner, monkeypatch, removed_by
 ):
-    """A new daily snapshot removes the oldest one, which can be the one being
-    restored. Its content is unpacked by then, so the restore can go on. Wrong
-    if it fails after sign-in was closed, which only a restart opens again."""
+    """The restore copies skin detail maps from the snapshot after the swap.
+    Wrong if the snapshot can be removed before that: the restore then reports
+    success, and a layer deleted since the snapshot comes back without its map.
+    """
     monkeypatch.setattr(snapshot_service_module, "GFS_KEEP_DAILY", 1)
+    skin_map = Path(
+        server.vault.image_root, snapshot_service_module.SKIN_DETAIL_DIR, "3", "a.npz"
+    )
+    skin_map.parent.mkdir(parents=True)
+    skin_map.write_bytes(b"map")
     _create_file(server, "kept.jpg")
     _add_picture(server, filename="kept.jpg")
     cp = server.vault.snapshot_service.create_snapshot("DAILY")
+    skin_map.unlink()
     _create_file(server, "later.jpg")
     _add_picture(server, filename="later.jpg")
 
+    def listed_id():
+        for snap in server.vault.snapshot_service.list_snapshots():
+            if snap.relative_path == cp.relative_path:
+                return snap.id
+        return None
+
+    def remove():
+        """Try to remove the snapshot, and say how a request was answered."""
+        if removed_by == "a request":
+            return owner.delete(f"/api/v1/snapshots/{listed_id()}").status_code
+        server.vault.snapshot_service.create_snapshot("DAILY")
+        return None
+
+    owner = _owner(server)
+    answers = []
     _restore_while_a_task_finishes(
-        server,
-        task_runner,
-        cp.id,
-        lambda: server.vault.snapshot_service.create_snapshot("DAILY"),
+        server, task_runner, cp.id, lambda: answers.append(remove())
     )
 
+    assert skin_map.is_file(), "the restored layer has no map"
+    assert skin_map.read_bytes() == b"map"
+    assert listed_id() is not None
     assert not server.auth.is_auth_closed_for_restore()
     assert _live_picture_paths(server) == {"kept.jpg"}
+
+    # Only while the restore runs: afterwards it goes like any other.
+    owner = _owner(server)
+    answers.append(remove())
+    assert listed_id() is None
+    assert answers == ([409, 204] if removed_by == "a request" else [None, None])
 
 
 def test_full_restore_is_refused_while_a_task_does_not_stop(

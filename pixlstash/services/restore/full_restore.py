@@ -232,7 +232,6 @@ class FullRestoreMixin:
             try:
                 return self._restore_full_steps(
                     snapshot_id,
-                    cp.manifest_relative_path,
                     vault_root,
                     report,
                     upgraded_snapshot,
@@ -271,11 +270,7 @@ class FullRestoreMixin:
         # know what they are doing (e.g. live DB is already broken and the
         # whole point IS to overwrite it) can pass allow_without_safety.
         try:
-            # It can push the oldest safety snapshot out of retention, and that
-            # may be the one being restored.
-            self._vault.snapshot_service.create_snapshot(
-                "OPPORTUNISTIC", keep_snapshot_id=report.snapshot_id
-            )
+            self._vault.snapshot_service.create_snapshot("OPPORTUNISTIC")
         except Exception as exc:
             if not allow_without_safety:
                 msg = (
@@ -364,7 +359,6 @@ class FullRestoreMixin:
     def _restore_full_steps(
         self,
         snapshot_id: int,
-        snapshot_manifest: str,
         vault_root: str,
         report: "RestoreReport",
         upgraded_snapshot: str,
@@ -372,11 +366,7 @@ class FullRestoreMixin:
         restore_request_lease: int | None,
     ) -> "RestoreReport":
         """Full restore steps 3b-9, after ``RESTORE_STARTED`` (separated so
-        the lifecycle wrapper in ``_restore_full_inner`` stays narrow).
-
-        ``snapshot_manifest`` is passed in because the snapshot's row may be
-        gone by now: a daily snapshot that ends meanwhile can prune it.
-        """
+        the lifecycle wrapper in ``_restore_full_inner`` stays narrow)."""
         db = self._vault.db
 
         # 3b. Capture the live likeness pipeline state BEFORE the swap so
@@ -832,6 +822,9 @@ class FullRestoreMixin:
             if auth_service is not None:
                 auth_service.close_auth_for_restore(restore_request_lease)
 
+            snapshot_manifest = self._get_snapshot_or_raise(
+                snapshot_id
+            ).manifest_relative_path
             db.run_control_task(_do_swap)
             # The skin-detail freckle maps are files beside the database; bring
             # back the ones the restored rows may name again.

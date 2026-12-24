@@ -7016,9 +7016,10 @@ else `DAILY` if today has no automatic snapshot at all. Because a higher tier
 fills the lower slots (a monthly counts as this week's weekly and today's
 daily), an aligned boundary day yields a single monthly rather than three
 near-identical snapshots. `_apply_gfs_retention` then prunes each tier to its
-keep count independently. The safety snapshot of a full restore passes the
-snapshot being restored as `keep_snapshot_id`, so its own pruning cannot remove
-it. The whole schedule is gated by the
+keep count independently. A snapshot that is being restored in full stays until
+the restore has ended (`_snapshot_id_being_restored`), because the restore takes
+its skin-detail maps after the swap: pruning passes over it, and
+`delete_snapshot` refuses it with 409. The whole schedule is gated by the
 `daily_snapshots` server-config switch (`Vault.daily_snapshots_enabled`).
 
 ### 18.3 `metadata_hash`
@@ -7138,7 +7139,7 @@ Clearing `usertoken` in the swapped-in database is only half of it. `AuthService
 | `GET` | `/api/v1/snapshots/status` | Active restore job status. |
 | `POST` | `/api/v1/snapshots` | Create a MANUAL snapshot. |
 | `PATCH` | `/api/v1/snapshots/{id}` | Update a snapshot's label. |
-| `DELETE` | `/api/v1/snapshots/{id}` | Delete a snapshot and its files. |
+| `DELETE` | `/api/v1/snapshots/{id}` | Delete a snapshot and its files. 409 while a full restore of it runs. |
 | `GET` | `/api/v1/snapshots/{id}/restore/preview` | Dry-run preview for full restore. |
 | `POST` | `/api/v1/snapshots/{id}/restore` | Full restore (body: `dry_run`). |
 | `POST` | `/api/v1/snapshots/{id}/restore/batch` | Batch per-resource restore. |

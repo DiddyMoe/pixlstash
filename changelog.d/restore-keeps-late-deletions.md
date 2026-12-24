@@ -1,2 +1,2 @@
 - A full restore no longer brings back a picture that was deleted for good while the restore was waiting for running tasks. A snapshot made in that time also stays in the list.
-- A full restore now finishes when a new daily snapshot removes the snapshot being restored. Before, it failed halfway and nobody could sign in until a restart.
+- The snapshot being restored now stays until the restore has ended. Before, a new daily snapshot could remove it. The restore then failed halfway, and nobody could sign in until a restart.
