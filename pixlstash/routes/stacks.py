@@ -351,9 +351,10 @@ class KeepCoverOnlyPreviewResponse(BaseModel):
     )
     covers_gaining_metadata: int = Field(
         description=(
-            "Eligible stacks whose cover gains tags **or** score, the union "
-            "of the two counts above, and the row the dialog shows. Not their "
-            "sum: a cover can gain both. Example: `12`."
+            "Eligible stacks whose cover gains tags, score, the heart **or** "
+            "a description it lacked from a copy that leaves, and the row the "
+            "dialog shows. Not a sum of the counts above: a cover can gain "
+            "more than one. Example: `12`."
         ),
         examples=[12],
     )
@@ -509,7 +510,8 @@ class KeepCoverOnlyResponse(BaseModel):
     )
     covers_gaining_metadata: int = Field(
         description=(
-            "Covers that gained tags or score from a copy in this run. Example: `12`."
+            "Covers that gained tags, score, the heart or a description from a "
+            "copy in this run. Example: `12`."
         ),
         examples=[12],
     )

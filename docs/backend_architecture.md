@@ -9041,6 +9041,12 @@ soft-deleted to the Scrapheap.
   soft delete**, and is idempotent where it already ran. Do not optimise it away
   on the grounds that the queue does it; the queue is not the only way stacks
   get made.
+- **The heart and the description come over too, but not through the union.**
+  Stacking keeps every copy, so it must not spread either one. Here the copy
+  leaves, so `_plan_one_stack` plans both and the mutation writes them before
+  the soft delete: the cover becomes a favourite when a leaving copy is one, and
+  it takes the first leaving copy's description when it has none itself (NULL,
+  empty or a pending caption). A cover's own text is never replaced.
 - **The stack is not dissolved and no member is detached.** A soft-deleted
   picture keeps its `stack_id`, which is what makes undo a flag flip and makes
   `POST /pictures/scrapheap/restore` (which already clears `deleted_at` and
@@ -9103,10 +9109,11 @@ soft-deleted to the Scrapheap.
     property; a collapse whose union found nothing new said nothing at all
     about the cover, so every view went on drawing a stack of five around a
     picture that was alone (the owner's report);
-  * one for the metadata union, with **no** `fields`, emitted only when the
-    union did something (plus `CHANGED_TAGS`). Kept separate because narrowing
-    it to `stack_count` would tell a client sorting by score that the change
-    cannot affect its order, which is false.
+  * one for the metadata, with **no** `fields`, emitted only when the union or
+    the heart and description carry-over did something (plus `CHANGED_TAGS`, and
+    `CHANGED_DESCRIPTIONS` for the covers that took over a text). Kept separate
+    because narrowing it to `stack_count` would tell a client sorting by score
+    that the change cannot affect its order, which is false.
 
   `stack_count` is the field name because it is the **derived, listing-only**
   value the client re-reads: computed per stack over the live members the
