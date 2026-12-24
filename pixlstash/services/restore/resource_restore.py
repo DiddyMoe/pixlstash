@@ -65,6 +65,11 @@ _PROJECT_IDS_KEY = "__project_ids"
 # The same for a person's reference set, which is deleted along with them.
 _REFERENCE_SET_KEY = "__reference_set"
 
+# On a picture set's dict: whether the restore reaches it only as a person's
+# reference set. Its pictures go to the set that person has now, so a deleted
+# one may have been replaced rather than be missing.
+_REFERENCE_ONLY_KEY = "__reference_only"
+
 # What tells a snapshot row from a different live row that took its id (SQLite
 # reuses a deleted row's id), first field both sides carry wins. Only projects
 # and pictures record when their row was created; sets and people record
@@ -348,6 +353,30 @@ def _file_reference_members(session: Session, snap_rows: dict) -> None:
             member.set_id = set_id
             members.append(member)
     snap_rows["reference_members"] = waiting
+
+
+def _replaced_reference_sets(
+    session: Session, candidate_parents: dict[str, list[dict]], gone: set[int]
+) -> set[int]:
+    """Return the sets in *gone* whose people all have another reference set now.
+
+    ``_file_reference_members`` files the pictures there, so the restore does not
+    need the old set.
+    """
+    people: dict[int, list[dict]] = {}
+    for person in candidate_parents.get("characters", []):
+        people.setdefault(person["reference_picture_set_id"], []).append(person)
+    return {
+        fields["id"]
+        for fields in candidate_parents["picture_sets"]
+        if fields["id"] in gone
+        and fields[_REFERENCE_ONLY_KEY]
+        and all(
+            _live_reference_set(session, person["id"], person["name"], fields)
+            is not None
+            for person in people[fields["id"]]
+        )
+    }
 
 
 def _drop_links_to_removed_rows(session: Session, picture: Picture) -> None:
@@ -857,10 +886,10 @@ class ResourceRestoreMixin:
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
-        seen_ids: dict[str, set] = {
-            "characters": set(),
-            "picture_sets": set(),
-            "projects": set(),
+        seen: dict[str, dict[int, dict]] = {
+            "characters": {},
+            "picture_sets": {},
+            "projects": {},
         }
         union: dict[str, list[dict]] = {
             "characters": [],
@@ -924,9 +953,12 @@ class ResourceRestoreMixin:
                     for key in ("characters", "picture_sets", "projects"):
                         for parent in candidates.get(key, []):
                             pid = parent["id"]
-                            if pid not in seen_ids[key]:
-                                seen_ids[key].add(pid)
+                            if pid not in seen[key]:
+                                seen[key][pid] = parent
                                 union[key].append(parent)
+                            elif not parent.get(_REFERENCE_ONLY_KEY, True):
+                                # Another item restores the set itself.
+                                seen[key][pid][_REFERENCE_ONLY_KEY] = False
         finally:
             snap_engine.dispose()
 
@@ -963,7 +995,8 @@ class ResourceRestoreMixin:
             for f in snap_rows.get("faces", [])
             if f.character_id is not None
         }
-        set_ids = {m.set_id for m in snap_rows.get("picture_set_members", [])}
+        own_set_ids = {m.set_id for m in snap_rows.get("picture_set_members", [])}
+        set_ids = set(own_set_ids)
         for member, person, _fields in snap_rows.get("reference_members", []):
             char_ids.add(person.id)
             set_ids.add(member.set_id)
@@ -1012,6 +1045,8 @@ class ResourceRestoreMixin:
             for sid in sorted(set_ids)
             if snap_session.get(PictureSet, sid) is not None
         ]
+        for row in picture_sets:
+            row[_REFERENCE_ONLY_KEY] = row["id"] not in own_set_ids
         projects = [
             _column_values(snap_session.get(Project, pid))
             for pid in sorted(proj_ids)
@@ -1028,6 +1063,9 @@ class ResourceRestoreMixin:
         live_session: Session, candidate_parents: dict[str, list[dict]]
     ) -> dict[str, list[int]]:
         """Return the subset of candidate parent IDs that don't exist in live.
+
+        A reference set that is gone is left out when its person has another one
+        now: the restore uses that one.
 
         Args:
             live_session: Read session on the live DB.
@@ -1054,9 +1092,11 @@ class ResourceRestoreMixin:
                     .scalars()
                     .all()
                 )
-            gone = sorted(wanted - live_ids)
+            gone = wanted - live_ids
+            if gone and model is PictureSet:
+                gone -= _replaced_reference_sets(live_session, candidate_parents, gone)
             if gone:
-                missing[plural] = gone
+                missing[plural] = sorted(gone)
         return missing
 
     @staticmethod
@@ -1123,6 +1163,7 @@ class ResourceRestoreMixin:
                     continue
                 fields = dict(parent)
                 project_ids = fields.pop(_PROJECT_IDS_KEY, None)
+                fields.pop(_REFERENCE_ONLY_KEY, None)
                 reference_set = fields.pop(_REFERENCE_SET_KEY, None)
                 if reference_set is not None:
                     fields["reference_picture_set_id"] = _restore_reference_set(

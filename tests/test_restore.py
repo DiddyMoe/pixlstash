@@ -1927,6 +1927,99 @@ def test_restored_picture_and_a_set_described_anew(server, caplog, live_name, ke
     assert ("without the reference set" in caplog.text) is not kept
 
 
+def _add_reference_picture_of_a_replaced_set(server, live_name, has_set):
+    """Snapshot a picture in Ada's reference set, then delete that set for good.
+
+    Returns the snapshot, the picture id, the deleted set id and the id of the set
+    the person has now (None without *has_set*).
+    """
+    _create_file(server, "reference.jpg")
+    pic = _add_picture(server, filename="reference.jpg")
+    person_id, old_id = _add_person_with_reference_set(server, "Ada")
+
+    def _file_picture(session):
+        session.add(PictureSetMember(set_id=old_id, picture_id=pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_file_picture)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _replace(session):
+        person = session.get(Character, person_id)
+        person.name = live_name
+        own_set = PictureSet(name="reference_pictures", description=live_name)
+        if has_set:
+            session.add(own_set)
+            session.flush()
+        person.reference_picture_set_id = own_set.id
+        session.commit()
+        return own_set.id
+
+    own_id = server.vault.db.run_task(_replace)
+    server.vault.db.run_task(_delete_set, old_id)
+    assert own_id != old_id
+    return cp, pic.id, old_id, own_id
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("restored_as", ["picture", "batch"])
+def test_a_replaced_reference_set_is_not_asked_for_or_brought_back(
+    server, restored_as, confirm
+):
+    """The person has another set by now and the picture goes there, so the
+    deleted one is not missing."""
+    cp, pic_id, _, own_id = _add_reference_picture_of_a_replaced_set(
+        server, "Ada", has_set=True
+    )
+
+    restore = server.vault.restore_service
+    if restored_as == "picture":
+        restore.restore_resource(
+            cp.id, "picture", pic_id, confirm_restore_dependencies=confirm
+        )
+    else:
+        report = restore.restore_batch(
+            cp.id,
+            [{"type": "picture", "id": pic_id}],
+            confirm_restore_dependencies=confirm,
+        )
+        assert not report.errors, f"errors: {report.errors}"
+
+    sets, filed = server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.exec(select(PictureSet.id)).all(),
+            s.exec(select(PictureSetMember.set_id, PictureSetMember.picture_id)).all(),
+        )
+    )
+    assert sets == [own_id]
+    assert filed == [(own_id, pic_id)]
+
+
+@pytest.mark.parametrize("restored_as", ["picture", "batch"])
+@pytest.mark.parametrize("why", ["no_set_now", "renamed_person", "picked"])
+def test_a_reference_set_nothing_replaces_is_still_asked_for(server, why, restored_as):
+    """The deleted set is missing when its person has no set now, when that person
+    may be somebody else, and when the set itself is restored."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    cp, pic_id, old_id, _ = _add_reference_picture_of_a_replaced_set(
+        server,
+        "Bob" if why == "renamed_person" else "Ada",
+        has_set=why != "no_set_now",
+    )
+
+    items = [{"type": "picture", "id": pic_id}]
+    if why == "picked":
+        items.append({"type": "picture_set", "id": old_id})
+    restore = server.vault.restore_service
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        if restored_as == "picture":
+            restore.restore_resource(cp.id, items[-1]["type"], items[-1]["id"])
+        else:
+            restore.restore_batch(cp.id, items)
+    assert exc_info.value.missing == {"picture_sets": [old_id]}
+
+
 @pytest.mark.parametrize("restored_as", ["picture", "batch"])
 @pytest.mark.parametrize("linked_by", ["reference_set", "face", "set"])
 def test_restored_parent_of_a_deleted_project(server, linked_by, restored_as):
