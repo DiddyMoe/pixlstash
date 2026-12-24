@@ -70,6 +70,10 @@ class SslSetupMixin:
                     .sign(private_key, hashes.SHA256())
                 )
                 # 0600: whoever reads the key can impersonate this server.
+                # An older key is removed first: writing into it would keep its
+                # mode, and overwrite the key a link there leads to.
+                if os.path.isfile(keyfile):
+                    os.unlink(keyfile)
                 key_fd = os.open(
                     keyfile,
                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),

@@ -129,6 +129,34 @@ class TestEnsureSslCertificates:
         assert stat.S_IMODE(os.stat(config["ssl_keyfile"]).st_mode) == 0o600
         assert stat.S_IMODE(os.stat(tmp_path / "ssl").st_mode) == 0o700
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    def test_a_key_made_again_does_not_keep_the_old_mode(self, tmp_path):
+        """An expired certificate is replaced by deleting it, and an older
+        version left its key there readable for others."""
+        config = _make_ssl_config(str(tmp_path))
+        key = tmp_path / "key.pem"
+        key.write_bytes(b"old key")
+        key.chmod(0o644)
+
+        _call_ensure_ssl(config)
+
+        assert key.read_bytes().startswith(b"-----BEGIN RSA PRIVATE KEY-----")
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="links need a privilege there")
+    def test_a_supplied_key_behind_a_link_is_left_alone(self, tmp_path):
+        config = _make_ssl_config(str(tmp_path))
+        supplied = tmp_path / "supplied.pem"
+        supplied.write_bytes(b"supplied key")
+        supplied.chmod(0o640)
+        os.symlink(supplied, tmp_path / "key.pem")
+
+        _call_ensure_ssl(config)
+
+        assert supplied.read_bytes() == b"supplied key"
+        assert stat.S_IMODE(supplied.stat().st_mode) == 0o640
+        assert stat.S_IMODE(os.lstat(tmp_path / "key.pem").st_mode) == 0o600
+
     def test_key_matches_cert_public_key(self, tmp_path):
         config = _make_ssl_config(str(tmp_path))
         _call_ensure_ssl(config)
