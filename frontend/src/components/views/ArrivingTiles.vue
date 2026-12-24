@@ -324,6 +324,12 @@ function tileLabel(tile) {
   return `${tile.name}: ${what}`;
 }
 
+function stripReason(tile) {
+  if (tile.state === "duplicate") return "In library";
+  if (tile.state === "failed") return "Could not be read";
+  return "Restored";
+}
+
 const showReading = computed(
   () => arrivals.reading.active && arrivals.runs.length === 0,
 );
@@ -547,16 +553,15 @@ onBeforeUnmount(() => {
                     ? "mdi-alert-circle-outline"
                     : "mdi-delete-restore"
               }}</VIcon>
-              <span class="arr-strip-text" :title="tileLabel(tile)">
-                <span v-if="tile.state === 'failed'" class="arr-fn">{{
-                  tile.name
-                }}</span>
-                <span>{{
-                  tile.state === "duplicate"
-                    ? "In library"
-                    : tile.state === "failed"
-                      ? "Could not be read"
-                      : "Restored"
+              <span class="arr-strip-text">
+                <span
+                  v-if="tile.state === 'failed'"
+                  class="arr-fn"
+                  :title="tile.name"
+                  >{{ tile.name }}</span
+                >
+                <span class="arr-strip-line" :title="stripReason(tile)">{{
+                  stripReason(tile)
                 }}</span>
               </span>
               <button
@@ -868,14 +873,14 @@ button.arr-chip:hover {
   opacity: var(--opacity-text-secondary);
 }
 
-/* A narrow tile cuts the words with an ellipsis; the title holds them whole. */
+/* A narrow tile cuts a line with an ellipsis; its title holds the line whole. */
 .arr-strip-text {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.arr-strip-text > span {
+.arr-strip-line {
   overflow: hidden;
   text-overflow: ellipsis;
 }

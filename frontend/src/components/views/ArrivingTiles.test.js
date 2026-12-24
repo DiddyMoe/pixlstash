@@ -304,11 +304,13 @@ describe("ArrivingTiles failed tiles", () => {
     expect(tile.find(".arr-named").text()).toContain("text.png");
   });
 
-  it("keeps the whole strip text in its title for a narrow tile", async () => {
+  it("keeps each strip line whole in its title for a narrow tile", async () => {
     const tile = await failedWithPreview("a-long-name-that-is-cut.jpg");
 
-    expect(tile.find(".arr-strip [title]").attributes("title")).toBe(
-      "a-long-name-that-is-cut.jpg: could not be read",
-    );
+    const lines = tile.findAll(".arr-strip [title]");
+    expect(lines.map((line) => line.attributes("title"))).toEqual([
+      "a-long-name-that-is-cut.jpg",
+      "Could not be read",
+    ]);
   });
 });
