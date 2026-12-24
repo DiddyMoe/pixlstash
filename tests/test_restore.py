@@ -39,6 +39,7 @@ from pixlstash.db_models.picture_likeness import (
 )
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
@@ -47,8 +48,16 @@ from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
+from pixlstash.services.tag_prediction_service import reset_pictures_tags
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
+from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.service.label_ledger import (
+    NEG,
+    POS,
+    clear_human_label,
+    record_human_label,
+)
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
@@ -96,6 +105,7 @@ def clean_db(server):
             PictureSetMember,
             Face,
             Tag,
+            TagPrediction,
             DeletedFileLog,
             Picture,
             ReferenceFolder,
@@ -1198,6 +1208,267 @@ def test_restore_resource_picture_replaces_dependents(server):
     assert len(other_faces) == 1, (
         "Face on unrelated picture must survive a picture-scoped restore"
     )
+
+
+# ---------------------------------------------------------------------------
+# Per-resource restore: the accepts and rejects of a picture's tags
+# ---------------------------------------------------------------------------
+
+
+def _add_scored_tags(session, pic_id, confidences, applied=(), version="m1"):
+    """Give a picture tagger scores, and the tags in *applied*."""
+    for tag in applied:
+        session.add(Tag(picture_id=pic_id, tag=tag))
+    for tag, confidence in confidences.items():
+        session.add(
+            TagPrediction(
+                picture_id=pic_id,
+                tag=tag,
+                confidence=confidence,
+                model_version=version,
+                status="CONFIRMED" if tag in applied else "REJECTED",
+            )
+        )
+    session.flush()
+
+
+def _predictions(server, pic_id) -> dict[str, dict]:
+    """Return the picture's prediction rows by tag, without their row id."""
+
+    def _read(session):
+        rows = session.exec(
+            select(TagPrediction).where(TagPrediction.picture_id == pic_id)
+        ).all()
+        return {row.tag: row.model_dump(exclude={"id"}) for row in rows}
+
+    return server.vault.db.run_immediate_read_task(_read)
+
+
+def _tags(server, pic_id) -> set[str]:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: set(
+            session.exec(select(Tag.tag).where(Tag.picture_id == pic_id)).all()
+        )
+    )
+
+
+@pytest.mark.parametrize("kind", ["picture", "picture_set", "batch"])
+def test_restore_resource_sets_tag_labels_to_the_snapshots(server, kind):
+    """The owner's accepts and rejects are the snapshot's again, in both
+    directions, and the next retag follows them. The tagger's own scores on the
+    same rows are newer than the snapshot and stay."""
+    _create_file(server, "labels.jpg")
+    _create_file(server, "labels_other.jpg")
+    pic = _add_picture(server, filename="labels.jpg")
+    other = _add_picture(server, filename="labels_other.jpg")
+
+    def _setup(session):
+        _add_scored_tags(
+            session,
+            pic.id,
+            {
+                "rejected since": 0.9,
+                "accepted since": 0.1,
+                "turned round": 0.9,
+                "cleared since": 0.9,
+                "never decided": 0.4,
+                "not scored since": 0.3,
+            },
+            applied=("rejected since", "cleared since", "by hand"),
+        )
+        record_human_label(session, pic.id, "turned round", NEG)
+        record_human_label(session, pic.id, "cleared since", POS)
+        record_human_label(session, pic.id, "by hand", POS)
+        picture_set = PictureSet(name="labels")
+        session.add(picture_set)
+        session.flush()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=pic.id))
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_setup)
+    at_snapshot = _predictions(server, pic.id)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _decide_again(session):
+        for tag, state in (
+            ("rejected since", NEG),
+            ("accepted since", POS),
+            ("turned round", POS),
+            ("by hand", NEG),
+            ("by hand since", NEG),
+        ):
+            record_human_label(session, pic.id, tag, state)
+        clear_human_label(session, pic.id, "cleared since")
+        session.exec(delete(Tag).where(Tag.picture_id == pic.id))
+        session.add(Tag(picture_id=pic.id, tag="accepted since"))
+        session.add(Tag(picture_id=pic.id, tag="turned round"))
+        # A newer tagger scored the picture again.
+        session.exec(
+            sa_update(TagPrediction)
+            .where(
+                TagPrediction.picture_id == pic.id,
+                TagPrediction.model_version == "m1",
+            )
+            .values(model_version="m2", confidence=0.6)
+        )
+        session.exec(
+            delete(TagPrediction).where(
+                TagPrediction.picture_id == pic.id,
+                TagPrediction.tag == "not scored since",
+            )
+        )
+        record_human_label(session, other.id, "watermark", NEG)
+        session.commit()
+
+    server.vault.db.run_task(_decide_again)
+    others = _predictions(server, other.id)
+
+    service = server.vault.restore_service
+    if kind == "batch":
+        report = service.restore_batch(cp.id, [{"type": "picture", "id": pic.id}])
+    else:
+        report = service.restore_resource(
+            cp.id, kind, pic.id if kind == "picture" else set_id
+        )
+    assert not report.errors, f"restore errors: {report.errors}"
+
+    expected = {
+        tag: row
+        if row["model_version"] == "manual"
+        else {**row, "model_version": "m2", "confidence": 0.6}
+        for tag, row in at_snapshot.items()
+        if tag != "not scored since"
+    }
+    assert _predictions(server, pic.id) == expected
+    assert _predictions(server, other.id) == others
+
+    reset_pictures_tags(server.vault, [pic.id])
+    server.vault.db.run_task(
+        TagTask._add_tags_bulk,
+        [{"pic_id": pic.id, "tags": ["rejected since", "turned round"]}],
+    )
+    assert _tags(server, pic.id) == {"rejected since", "cleared since", "by hand"}
+
+
+def test_restore_resource_brings_all_scores_back_when_none_are_left(server):
+    """The backfill skips a picture that has any prediction row, so a picture
+    without scores gets the snapshot's whole set and not only the labelled ones."""
+    _create_file(server, "scores_gone.jpg")
+    _create_file(server, "scores_cleared.jpg")
+    gone = _add_picture(server, filename="scores_gone.jpg")
+    cleared = _add_picture(server, filename="scores_cleared.jpg")
+
+    def _setup(session):
+        for pic_id in (gone.id, cleared.id):
+            _add_scored_tags(session, pic_id, {"watermark": 0.9, "noise": 0.2})
+            record_human_label(session, pic_id, "watermark", NEG)
+        session.commit()
+
+    server.vault.db.run_task(_setup)
+    at_snapshot = {
+        pic_id: _predictions(server, pic_id) for pic_id in (gone.id, cleared.id)
+    }
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _lose_the_scores(session):
+        session.delete(session.get(Picture, gone.id))
+        session.exec(
+            delete(TagPrediction).where(TagPrediction.picture_id == cleared.id)
+        )
+        record_human_label(session, cleared.id, "blurry", NEG)
+        session.commit()
+
+    server.vault.db.run_task(_lose_the_scores)
+    report = server.vault.restore_service.restore_batch(
+        cp.id, [{"type": "picture", "id": pic_id} for pic_id in at_snapshot]
+    )
+    assert not report.errors, f"restore errors: {report.errors}"
+    for pic_id, rows in at_snapshot.items():
+        assert _predictions(server, pic_id) == rows
+
+
+def test_restore_resource_keeps_a_smart_score_only_for_the_snapshots_tag_state(server):
+    """The snapshot's smart score comes back with its labels. It is recomputed
+    when a newer tagger has changed a score it was computed from."""
+    pics = []
+    for name in ("score_same.jpg", "score_moved.jpg"):
+        _create_file(server, name)
+        pics.append(_add_picture(server, filename=name).id)
+    same, moved = pics
+
+    def _setup(session):
+        for pic_id in pics:
+            _add_scored_tags(
+                session, pic_id, {"watermark": 0.9}, applied=("watermark",)
+            )
+            session.get(Picture, pic_id).smart_score = 0.5
+        session.commit()
+
+    server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _change(session):
+        record_human_label(session, same, "watermark", NEG)
+        session.exec(
+            sa_update(TagPrediction)
+            .where(TagPrediction.picture_id == moved)
+            .values(model_version="m2", confidence=0.7)
+        )
+        for pic_id in pics:
+            session.get(Picture, pic_id).smart_score = 0.8
+        session.commit()
+
+    server.vault.db.run_task(_change)
+    report = server.vault.restore_service.restore_batch(
+        cp.id, [{"type": "picture", "id": pic_id} for pic_id in pics]
+    )
+    assert not report.errors, f"restore errors: {report.errors}"
+    assert _get_picture(server, same).smart_score == 0.5
+    assert _get_picture(server, moved).smart_score is None
+
+
+def test_restore_resource_from_a_snapshot_older_than_tag_labels(server):
+    """A snapshot from before labels were kept has none, so a reject made since
+    does not outlive the restore."""
+    _create_file(server, "labels_old.jpg")
+    pic = _add_picture(server, filename="labels_old.jpg")
+
+    def _setup(session):
+        _add_scored_tags(session, pic.id, {"watermark": 0.9}, applied=("watermark",))
+        session.commit()
+
+    server.vault.db.run_task(_setup)
+    at_snapshot = _predictions(server, pic.id)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    archive = os.path.join(server.vault.image_root, cp.relative_path)
+    plain = archive[: -len(".zst")]
+    materialize_snapshot(archive, plain)
+    with closing(sqlite3.connect(plain)) as conn:
+        for column in ("label_state", "label_source"):
+            conn.execute(f"DROP INDEX ix_tag_prediction_{column}")
+        for column in (
+            "label_state",
+            "label_source",
+            "labeled_at",
+            "label_model_version",
+            "label_confidence",
+        ):
+            conn.execute(f"ALTER TABLE tag_prediction DROP COLUMN {column}")
+        conn.execute("UPDATE alembic_version SET version_num = '0059_add_tagger_run'")
+        conn.commit()
+
+    def _reject(session):
+        session.get(Snapshot, cp.id).relative_path = cp.relative_path[: -len(".zst")]
+        session.exec(delete(Tag).where(Tag.picture_id == pic.id))
+        record_human_label(session, pic.id, "watermark", NEG)
+        session.commit()
+
+    server.vault.db.run_task(_reject)
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert not report.errors, f"restore errors: {report.errors}"
+    assert _predictions(server, pic.id) == at_snapshot
 
 
 # ---------------------------------------------------------------------------

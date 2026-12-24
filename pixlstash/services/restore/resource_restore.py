@@ -14,10 +14,15 @@ from datetime import datetime, timezone
 
 from sqlmodel import Session, select
 from sqlalchemy import (
+    case,
     delete as sa_delete,
     inspect as sa_inspect,
+    not_,
+    or_,
     select as sa_select,
+    update as sa_update,
 )
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pixlstash.db_models import (
     Character,
@@ -30,6 +35,7 @@ from pixlstash.db_models import (
     PictureSetProjectMember,
     Project,
     Tag,
+    TagPrediction,
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -41,6 +47,11 @@ from pixlstash.services.set_lock_service import (
     locked_sets_for_pictures,
 )
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.service.label_ledger import MANUAL_MODEL_VERSION, UNKNOWN
+from pixlstash.utils.service.smart_score_invalidation import (
+    anomaly_state_signature,
+    invalidate_changed_anomaly_scores,
+)
 from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
@@ -229,6 +240,74 @@ def _refuse_changes_to_locked_sets(
         )
 
 
+def _restore_tag_labels(
+    session: Session, predictions: list[dict], picture_ids: list[int]
+) -> None:
+    """Make the accepts and rejects of *picture_ids* those of the snapshot.
+
+    Only the label is replaced. The score on a row that is still there belongs
+    to the tagger, which may have run since the snapshot, so it stays (the rule
+    undo follows too). The pictures' ``Tag`` rows must be restored and flushed
+    first. Does not commit.
+
+    Args:
+        session: Live writer session.
+        predictions: Rows from :meth:`ResourceRestoreMixin._collect_tag_predictions`.
+        picture_ids: Pictures being restored.
+    """
+    applied = (
+        sa_select(Tag.id)
+        .where(Tag.picture_id == TagPrediction.picture_id, Tag.tag == TagPrediction.tag)
+        .exists()
+    )
+    for chunk in chunked(picture_ids):
+        # Only a person's decision creates a manual row, so one the snapshot
+        # does not put back below was made after it.
+        session.execute(
+            sa_delete(TagPrediction).where(
+                TagPrediction.picture_id.in_(chunk),
+                TagPrediction.model_version == MANUAL_MODEL_VERSION,
+            )
+        )
+        session.execute(
+            sa_update(TagPrediction)
+            .where(
+                TagPrediction.picture_id.in_(chunk),
+                TagPrediction.label_source.is_not(None),
+            )
+            .values(
+                # What the tagger writes on a row nobody has decided about.
+                status=case((applied, "CONFIRMED"), else_="REJECTED"),
+                label_state=UNKNOWN,
+                label_source=None,
+                labeled_at=None,
+                label_model_version=None,
+                label_confidence=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+    if not predictions:
+        return
+    insert = sqlite_insert(TagPrediction.__table__)
+    session.execute(
+        insert.on_conflict_do_update(
+            index_elements=["picture_id", "tag"],
+            set_={
+                name: insert.excluded[name]
+                for name in (
+                    "status",
+                    "label_state",
+                    "label_source",
+                    "labeled_at",
+                    "label_model_version",
+                    "label_confidence",
+                )
+            },
+        ),
+        predictions,
+    )
+
+
 class ResourceRestoreMixin:
     """Per-resource and batch restore behaviour.
 
@@ -246,7 +325,8 @@ class ResourceRestoreMixin:
 
         Supported *resource_type* values:
         - ``'picture'``  - restores the Picture row plus Face, Tag,
-          PictureSetMember, and PictureProjectMember dependents.
+          PictureSetMember, and PictureProjectMember dependents, and the
+          accepts and rejects recorded for its tags.
         - ``'picture_set'`` - restores the PictureSet row and all member
           pictures (recursive picture restore).
         - ``'character'`` - restores the Character row only. **Does not
@@ -609,6 +689,13 @@ class ResourceRestoreMixin:
                     resource_type,
                     resource_id,
                     valid_picture_ids,
+                )
+                snap_rows["tag_predictions"] = self._collect_tag_predictions(
+                    snap_session, valid_picture_ids
+                )
+                # The tag state the snapshot's smart scores were computed from.
+                snap_rows["anomaly_state"] = anomaly_state_signature(
+                    snap_session, valid_picture_ids
                 )
                 # Materialise referenced parents (Characters / PictureSets /
                 # Projects) so the live session can either reject the restore
@@ -1071,6 +1158,58 @@ class ResourceRestoreMixin:
 
         return rows
 
+    def _collect_tag_predictions(
+        self, snap_session: Session, picture_ids: list[int]
+    ) -> list[dict]:
+        """Collect the snapshot's prediction rows a restore has to put back.
+
+        These are the rows a person has decided about. A picture that has no
+        score left in the live library gets all of its rows: the backfill skips
+        a picture that has any, so with only the decided ones back it would
+        never score the others again.
+
+        Args:
+            snap_session: Read session on the snapshot.
+            picture_ids: Pictures being restored.
+
+        Returns:
+            Column values per row, without the ones the database assigns.
+        """
+
+        def _scored(session: Session) -> set[int]:
+            return {
+                pid
+                for chunk in chunked(picture_ids)
+                for pid in session.exec(
+                    select(TagPrediction.picture_id)
+                    .where(
+                        TagPrediction.picture_id.in_(chunk),
+                        TagPrediction.model_version != MANUAL_MODEL_VERSION,
+                    )
+                    .distinct()
+                ).all()
+            }
+
+        scored = self._vault.db.run_immediate_read_task(_scored)
+        unscored = [pid for pid in picture_ids if pid not in scored]
+        decided = or_(
+            TagPrediction.label_source.is_not(None),
+            TagPrediction.model_version == MANUAL_MODEL_VERSION,
+        )
+        columns = [
+            column
+            for column in TagPrediction.__table__.columns
+            if column.name not in ("id", "library_id")
+        ]
+        return [
+            dict(row)
+            for ids, wanted in ((picture_ids, decided), (unscored, not_(decided)))
+            for chunk in chunked(ids)
+            for row in snap_session.execute(
+                sa_select(*columns).where(TagPrediction.picture_id.in_(chunk), wanted)
+            ).mappings()
+        ]
+
     def _upsert_rows(
         self, session: Session, snap_rows: dict, valid_picture_ids: list[int]
     ) -> int:
@@ -1081,7 +1220,8 @@ class ResourceRestoreMixin:
             snap_rows: Collected rows from the snapshot.
             valid_picture_ids: Picture IDs being restored; their picture-scoped
                 dependents (Face/Tag/PSM/PPM) are deleted and re-inserted so
-                the restored pictures mirror the snapshot exactly.
+                the restored pictures mirror the snapshot exactly, and their
+                tag labels are set to the snapshot's.
 
         Returns:
             Total number of objects upserted.
@@ -1206,6 +1346,20 @@ class ResourceRestoreMixin:
                 )
             )
             count += 1
+
+        if valid_picture_ids:
+            session.flush()
+            _restore_tag_labels(
+                session, snap_rows["tag_predictions"], valid_picture_ids
+            )
+            # A restored smart score is right for the snapshot's tag state. The
+            # state differs when the tagger has scored the picture since.
+            invalidate_changed_anomaly_scores(
+                session,
+                valid_picture_ids,
+                snap_rows["anomaly_state"],
+                context="item restore",
+            )
 
         # Derived columns (embeddings + scores) are intentionally NOT reset:
         # the merged snapshot Picture rows already carry them, so the restored
