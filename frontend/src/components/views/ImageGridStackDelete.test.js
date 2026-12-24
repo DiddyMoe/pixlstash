@@ -338,6 +338,8 @@ describe("the keyboard cursor when other pictures leave the grid", () => {
     String(wrapper.vm.allGridImages[grid.cursorIdx]?.id);
   const indexOf = (id) =>
     wrapper.vm.allGridImages.findIndex((img) => Number(img?.id) === id);
+  const cardIds = (selector) =>
+    wrapper.findAll(selector).map((card) => card.attributes("data-picture-id"));
 
   beforeEach(() => {
     pictures.push(
@@ -404,7 +406,19 @@ describe("the keyboard cursor when other pictures leave the grid", () => {
     expect(indexOf(1300)).toBe(0);
     wrapper.vm.selectedImageIds = [1300];
     grid.cursorIdx = indexOf(1100);
+    // Every read takes a moment, so the grid is drawn before it is read again.
+    const answer = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return answer(url);
+    });
     const done = grid.removeFromGroup();
+    await flushPromises();
+    // The ring and the tab stop are on the picture that Enter opens.
+    expect(indexOf(1300)).toBe(-1);
+    expect(cursorId(grid)).toBe("1100");
+    expect(cardIds(".image-card-cursor")).toEqual(["1100"]);
+    expect(cardIds('.image-card[tabindex="0"]')).toEqual(["1100"]);
     await settle(5000);
     await done;
     expect(indexOf(1300)).toBe(-1);

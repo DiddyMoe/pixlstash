@@ -7439,6 +7439,7 @@ const {
   getStackMatHue,
   getStackCardColor,
   isStackExpandedForImage,
+  setGridIndices,
   keepingCursor,
   rebuildGridImagesFromLastFetch,
   reloadStackMembers,
@@ -10101,15 +10102,16 @@ function withoutRemovedRows(rows, isRemoved, members, heldBefore) {
 
 /**
  * Take pictures out of the drawn grid. The tiles after a removed one move up,
- * so the keyboard cursor, a grid index, is moved with its picture.
+ * so they get their new index, and the keyboard cursor, a grid index, is moved
+ * with its picture.
  *
  * @param {(img: Object) => boolean} isLeaving
  */
 function takeOutOfGrid(isLeaving) {
   keepingCursor(() => {
-    allGridImages.value = rawRows(allGridImages.value).filter(
-      (img) => !isLeaving(img),
-    );
+    const kept = rawRows(allGridImages.value).filter((img) => !isLeaving(img));
+    setGridIndices(kept);
+    allGridImages.value = kept;
   }, isLeaving);
 }
 
