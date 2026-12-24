@@ -528,15 +528,17 @@ class InferenceEngine:
         unloads the resident checkpoint, so the load below picks up the new one.
         """
         self.florence_service.set_model_variant(self.florence_model_variant)
-        max_new_tokens = self._tagger_settings["plugins"]["florence2"]["params"].get(
-            "max_new_tokens"
-        )
         # The settings panel saves a cleared number box as "", and the settings
         # API stores a parameter without checking its type or range; generate()
-        # refuses a cap below one.
+        # refuses a cap below one. The entries can be missing, as they can for
+        # the variant.
+        max_new_tokens = None
         try:
+            max_new_tokens = self._tagger_settings["plugins"]["florence2"][
+                "params"
+            ].get("max_new_tokens")
             max_tokens = int(max_new_tokens or 120)
-        except (TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             max_tokens = 0
         if max_tokens < 1:
             logger.warning(

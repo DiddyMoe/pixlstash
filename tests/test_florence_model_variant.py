@@ -330,6 +330,22 @@ class TestEngineReadsTheSetting:
 
         assert service._max_tokens == 120
 
+    @pytest.mark.parametrize(
+        "settings",
+        [{}, {"plugins": {}}, {"plugins": {"florence2": {"params": None}}}],
+    )
+    def test_captioning_works_when_the_settings_have_no_entry_for_florence(
+        self, settings
+    ):
+        """As the model variant beside it does."""
+        service = _service()
+        engine = self._engine(service, {})
+        engine._tagger_settings = settings
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
+
     def test_captioning_uses_the_default_for_a_max_new_tokens_below_one(self):
         """generate() refuses a cap below one, so every caption would fail."""
         service = _service()
