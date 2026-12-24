@@ -1121,10 +1121,21 @@ def commit(submission: Submission, message: str) -> None:
         _run(["git", "commit", "-m", message, "--", relative], cwd=submission.checkout)
         return
     # Nothing new to commit is normal after a push that failed, or a commit
-    # made by hand. It is only wrong when the branch does not carry the plugin.
+    # made by hand. It is only wrong when the branch does not carry the plugin,
+    # and a clone of one branch has no main to tell that by.
+    mains = _run(
+        ["git", "for-each-ref", "--format=%(refname)", "refs/remotes/*/main"],
+        cwd=submission.checkout,
+    ).split()
+    if not mains:
+        raise PluginError(
+            f"nothing to commit in {relative}, and there is no main here to "
+            f"compare {submission.branch} with. Get it with "
+            "`git fetch origin main:refs/remotes/origin/main`, then try again."
+        )
     if not _run(
-        ["git", "rev-list", "--max-count=1", "HEAD"]
-        + ["--not", "--glob=refs/remotes/*/main", "--", relative],
+        ["git", "rev-list", "--max-count=1", "HEAD", "--not", *mains]
+        + ["--", relative],
         cwd=submission.checkout,
     ).strip():
         raise PluginError(

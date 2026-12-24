@@ -1163,6 +1163,11 @@ def test_commit_against_real_git_stages_only_the_plugin(tmp_path, monkeypatch):
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_a_submit_whose_push_failed_can_be_repeated(git_checkout, monkeypatch, capsys):
     """The first try already made the commit, so the second has only to push it."""
+    subprocess.run(
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+        cwd=git_checkout,
+        check=True,
+    )
     plugin_create.start_branch(git_checkout, "add-edge_glow")
     folder = git_checkout / "plugins" / "image" / "edge_glow"
     folder.mkdir(parents=True)
@@ -1240,6 +1245,16 @@ def test_committing_nothing_says_so_rather_than_making_an_empty_commit(
 
     submission = plugin_create.find_submission(directory)
     with pytest.raises(PluginError, match="nothing to commit"):
+        plugin_create.commit(submission, "Add edge_glow")
+
+    # A checkout that never fetched a main cannot tell an unchanged plugin from
+    # one that an earlier try committed.
+    subprocess.run(
+        ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+        cwd=directory,
+        check=True,
+    )
+    with pytest.raises(PluginError, match="there is no main here"):
         plugin_create.commit(submission, "Add edge_glow")
 
 
