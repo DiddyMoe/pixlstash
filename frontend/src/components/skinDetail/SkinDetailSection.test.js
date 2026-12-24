@@ -891,7 +891,7 @@ describe("SkinDetailSection", () => {
     await pause();
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
       3: { set_id: 1, strengths: { 7: 0.6, 8: 0.8 }, hidden: ["8"] },
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(wrapper.emitted("preview").at(-1)[0].url).toBe("blob:preview");
     expect(wrapper.get('[data-testid="skin-detail-preview-label"]').text()).toContain("not applied");
     // The set it came from keeps its strength, and no picture is made yet.
@@ -1223,7 +1223,7 @@ describe("SkinDetailSection: settings and body freckles", () => {
       wrapper.vm.onPersonPick(4);
       await pause();
       // Looking at someone the result was drawn without does not draw them.
-      expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, { 3: { ...DRAWN, hidden: ["7"] } });
+      expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, { 3: { ...DRAWN, hidden: ["7"] } }, { signal: expect.any(AbortSignal) });
       await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
       await pause();
       const [, both] = skinApi.previewSkinDetail.mock.calls.at(-1);
@@ -1328,7 +1328,7 @@ describe("SkinDetailSection: settings and body freckles", () => {
     await settle();
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC, hidden: false } },
-    });
+    }, { signal: expect.any(AbortSignal) });
   });
 
   // On a result the area's eye is the result's own: it is sent hidden, and nothing is saved to the original.
@@ -1346,7 +1346,7 @@ describe("SkinDetailSection: settings and body freckles", () => {
     expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC, hidden: true } },
-    });
+    }, { signal: expect.any(AbortSignal) });
   });
 
   // The area is the user's: a Mark made under Change, or a Mark cleared, never writes or deletes it.
