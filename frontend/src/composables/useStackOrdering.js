@@ -624,15 +624,19 @@ export function useStackOrdering(
    * another picture. Read it here, then hand it to `keepCursorOn` once the new
    * grid is in place.
    *
+   * @param {(img: Object) => boolean} isLeaving - The pictures the change takes
+   *   out. From one of them the cursor goes on to the next card that stays.
    * @returns {Object|null} The card the cursor is on, or null.
    */
-  function cursorCard() {
+  function cursorCard(isLeaving) {
     if (cursorIdx.value == null) return null;
     if (cursorWaitingMember?.idx === cursorIdx.value) {
       return cursorWaitingMember.card;
     }
-    const card = allGridImages.value?.[cursorIdx.value];
-    return card?.id == null ? null : card;
+    const grid = allGridImages.value || [];
+    let idx = cursorIdx.value;
+    while (grid[idx] && isLeaving(grid[idx])) idx += 1;
+    return grid[idx]?.id == null ? null : grid[idx];
   }
 
   /**
@@ -669,10 +673,11 @@ export function useStackOrdering(
    * picture.
    *
    * @param {Function} change - Changes `allGridImages` synchronously.
+   * @param {(img: Object) => boolean} [isLeaving] - The pictures it takes out.
    * @returns {*} What `change` returns.
    */
-  function keepingCursor(change) {
-    const card = cursorCard();
+  function keepingCursor(change, isLeaving = () => false) {
+    const card = cursorCard(isLeaving);
     const result = change();
     keepCursorOn(card);
     return result;
@@ -1909,6 +1914,7 @@ export function useStackOrdering(
     getStackRunMark,
     isStackExpandedForImage,
     // Stack expand / collapse
+    keepingCursor,
     rebuildGridImagesFromLastFetch,
     reloadStackMembers,
     rereadHeldStacks,

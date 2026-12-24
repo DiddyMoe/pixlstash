@@ -85,7 +85,8 @@ function serve(url) {
   const path = String(url);
   const params = new URLSearchParams(path.split("?")[1]);
   const person = params.get("character_id");
-  const view = leaders(person == null ? null : Number(person));
+  const everyone = person == null || person === "SCRAPHEAP";
+  const view = leaders(everyone ? null : Number(person));
   if (path.startsWith("/pictures/count")) return { count: view.length };
   if (path.startsWith("/pictures/stream")) {
     const offset = Number(params.get("offset") || 0);
@@ -328,4 +329,85 @@ describe("deleting pictures from a stack", () => {
     expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
     expect(shownIds()).toEqual(["1300", "1100"]);
   }, 30000);
+});
+
+// The cursor is a grid index, and the tiles after a removed one move up. Enter
+// and the arrow keys then acted on a neighbour of the picture with the ring.
+describe("the keyboard cursor when other pictures leave the grid", () => {
+  const cursorId = (grid) =>
+    String(wrapper.vm.allGridImages[grid.cursorIdx]?.id);
+  const indexOf = (id) =>
+    wrapper.vm.allGridImages.findIndex((img) => Number(img?.id) === id);
+
+  beforeEach(() => {
+    pictures.push(
+      { id: 1050, stack_id: null, stack_position: null, tags: [] },
+      { id: 1000, stack_id: null, stack_position: null, tags: [] },
+    );
+  });
+
+  it("stays on its picture when a deleted tile before it goes", async () => {
+    const grid = await mountGrid();
+    await deleteOne(1300);
+    grid.cursorIdx = indexOf(1100);
+    // Past the undo window: the ghost is gone from the grid.
+    await settle(20000);
+    expect(wrapper.vm.allGridImages.map((img) => String(img.id))).toEqual([
+      "1201",
+      "1100",
+      "1050",
+      "1000",
+    ]);
+    expect(cursorId(grid)).toBe("1100");
+  });
+
+  it("stays on a picture inside an open stack too", async () => {
+    const grid = await mountGrid();
+    const header = wrapper.vm.allGridImages.find((img) => img.stack_id === 22);
+    await grid.toggleStackExpand(header);
+    await flushPromises();
+    await deleteOne(1300);
+    grid.cursorIdx = indexOf(1198);
+    await settle(20000);
+    expect(indexOf(1300)).toBe(-1);
+    expect(cursorId(grid)).toBe("1198");
+  });
+
+  it("goes to the next picture when its own leaves an open stack", async () => {
+    const grid = await mountGrid();
+    const header = wrapper.vm.allGridImages.find((img) => img.stack_id === 22);
+    await grid.toggleStackExpand(header);
+    await flushPromises();
+    grid.cursorIdx = indexOf(1198);
+    // Deleted in another window: no undo, so no ghost here.
+    scrapheap([1198]);
+    grid.removeImagesById([1198], { leftLibrary: true });
+    await settle(5000);
+    expect(indexOf(1198)).toBe(-1);
+    expect(cursorId(grid)).toBe("1197");
+  });
+
+  it.each([
+    ["removed from a person", { selectedCharacter: 5 }],
+    ["removed from a set", { selectedSet: 7, selectedSetIds: [7] }],
+    ["restored from the Scrapheap", { selectedCharacter: "SCRAPHEAP" }],
+  ])("stays on its picture when another is %s", async (_, view) => {
+    Object.assign(useSelectionStore(), view);
+    for (const p of pictures) p.characters = [5];
+    const leave = async () => {
+      pictures = pictures.filter((p) => p.id !== 1300);
+      return { data: {} };
+    };
+    apiDelete.mockImplementation(leave);
+    apiPost.mockImplementation(leave);
+    const grid = await mountGrid();
+    expect(indexOf(1300)).toBe(0);
+    wrapper.vm.selectedImageIds = [1300];
+    grid.cursorIdx = indexOf(1100);
+    const done = grid.removeFromGroup();
+    await settle(5000);
+    await done;
+    expect(indexOf(1300)).toBe(-1);
+    expect(cursorId(grid)).toBe("1100");
+  });
 });
