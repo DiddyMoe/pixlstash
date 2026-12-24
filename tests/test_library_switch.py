@@ -283,7 +283,7 @@ class TestFailingToSwitch:
             (
                 OperationalError(
                     "SELECT id FROM picture WHERE file_path = ?",
-                    ("/home/owner/private/holiday.png",),
+                    ("/home/me/private/holiday.png",),
                     sqlite3.OperationalError("disk I/O error"),
                 ),
                 DATABASE_ERROR_TEXT,
