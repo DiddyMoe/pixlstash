@@ -525,6 +525,10 @@ a specific picture, picture set, character, or project without exposing your ful
 account. To safely share over the internet while keeping your login protected:
 
 1. **Expose the server** — set `"host": "0.0.0.0"` and open/forward the port.
+   If you use a reverse proxy, never forward this port. Forward only the HTTPS
+   port of the proxy. A tunnel needs no forwarded port at all. The
+   [section on reverse proxies](#if-you-run-a-reverse-proxy-nginx-caddy-cloudflare-tunnel)
+   says which `host` to use.
 2. **Enable HTTPS** — set `"require_ssl": true` (strongly recommended whenever
    the server is internet-facing; see [SSL / HTTPS](#ssl--https) below). If a
    reverse proxy handles HTTPS for you, leave it at `false` and follow the
@@ -570,7 +574,7 @@ them. Two things prevent this, and you need both:
 | nginx/Caddy on the same machine, PixlStash not in Docker | `["127.0.0.1"]` |
 | Cloudflare Tunnel (cloudflared on same machine), PixlStash not in Docker | `["127.0.0.1"]` |
 | Proxy on a different LAN machine | `["192.168.1.x"]` (the proxy's LAN IP) |
-| PixlStash in Docker, proxy on the host or in another container | `["<subnet>"]` (see [PixlStash in Docker behind a proxy](#pixlstash-in-docker-behind-a-proxy)) |
+| PixlStash in Docker | `["<gateway>"]` if the proxy runs on the host, `["<subnet>"]` if it runs in another container (see [PixlStash in Docker behind a proxy](#pixlstash-in-docker-behind-a-proxy)) |
 
 Example for a proxy on the same machine that handles HTTPS:
 ```json
@@ -591,18 +595,25 @@ PixlStash runs in Docker, or if devices on your network connect directly.
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
 
+Choose your username and password before you put the site online. If the proxy
+is set up wrongly, a stranger could otherwise create the account and own the
+library.
+
 **Check the setup** after you restart PixlStash, with `require_local_for_write`
 at `true`. Open the site from outside your network, for example on a phone with
-Wi-Fi turned off, and try to sign in. PixlStash must refuse with "Full access is
-restricted to local network connections". If it signs you in or says that the
-password is wrong, it does not see the visitor's address. Take the site offline
-and check both points above.
+Wi-Fi turned off, and try to sign in with a made-up password of at least 8
+characters. PixlStash must refuse with "Full access is restricted to local
+network connections". If you see any other answer, it does not see the visitor's
+address. Take the site offline and check both points above. If both are right,
+the proxy itself does not see the visitor's address. This can happen when the
+proxy runs in Docker Desktop or rootless Docker, or behind another proxy or
+tunnel.
 
 ##### PixlStash in Docker behind a proxy
 
 `["127.0.0.1"]` is the wrong value here, because a container does not see its
-host as `127.0.0.1`. The address it sees depends on your Docker setup. It is
-usually inside the subnet of the container's network. Look the subnet up:
+host as `127.0.0.1`. The address it sees depends on your Docker setup. Look at
+the network of the container:
 
 ```bash
 docker network ls                 # lists the names of the networks
@@ -610,8 +621,19 @@ docker network inspect bridge     # the network that `docker run` uses by defaul
 ```
 
 Docker Compose makes a network of its own, usually named `<project>_default`.
-Put the `Subnet` value from the output into `trusted_proxies`, restart the
-container, and check the setup as described above.
+
+- **The proxy runs on the Docker host:** put the `Gateway` value from the output
+  into `trusted_proxies`.
+- **The proxy runs in another container:** give both a network of their own and
+  use its `Subnet` value. Every container on that network can then pretend to be
+  any visitor, so do not use the default `bridge` network for this.
+
+Restart the container and check the setup as described above. If the check
+fails, open the site once through the proxy and look at `docker logs
+<container>`. Each line shows the address that PixlStash uses. If it is the
+address of the proxy, put that address into `trusted_proxies`. Check again
+whenever you create the network anew, because Docker may give it other
+addresses.
 
 If the proxy runs on the Docker host, publish the port to the host only:
 `-p 127.0.0.1:9537:9537`, or `"127.0.0.1:9537:9537"` in a Compose file. If the
@@ -641,7 +663,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/pixlstash.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/pixlstash.example.com/privkey.pem;
 
-    client_max_body_size 2g;    # must be larger than your largest video
+    client_max_body_size 2g;    # must be larger than 100 of your files together
     proxy_read_timeout   600s;  # some actions take minutes, see below
 
     location / {
@@ -669,8 +691,9 @@ but the page does not update by itself.
 - **nginx** allows 1 MB per request by default. An import then fails with
   status 413. Set `client_max_body_size` as above.
 - **Cloudflare** allows 100 MB per request on the Free and Pro plans. Check the
-  current limit in Cloudflare's documentation. Import larger files over your
-  local network.
+  current limit in Cloudflare's documentation. PixlStash sends up to 100 files
+  in one request, so an import of many small pictures can reach the limit too.
+  Import over your local network instead, or a few files at a time.
 - **Traefik** gives one request 60 seconds by default, upload included. Raise
   `transport.respondingTimeouts.readTimeout` of the entry point if large
   uploads stop.
