@@ -40,7 +40,10 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.operation_log_service import turn_picture_row
 from pixlstash.services.portable_identity import sanitize_vault_file
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    file_is_the_row_picture,
+    picture_file_is_gone,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import lexically_within, real_path
 from pixlstash.utils.reference_folder_validator import canonical_path
@@ -393,6 +396,10 @@ class SchemaUpgradeMixin:
         drop the picture. Only a row known to be the same picture is followed,
         and only to a file that was not deleted.
 
+        A live place that cannot be looked at now, on an unplugged drive, may be
+        out of date as well: a file moved back by hand is where the snapshot has
+        it. There its content decides, since another file may have that name.
+
         A caption file written since the snapshot is no news either. With the
         older time stamp from the snapshot, the next scan would read it as an
         edit made outside, over the restored tags or description.
@@ -439,6 +446,16 @@ class SchemaUpgradeMixin:
                             path, roots, mounts
                         ):
                             continue
+                        old_path = ImageUtils.resolve_picture_path(
+                            image_root, snap["file_path"]
+                        )
+                        if (
+                            not os.path.isfile(path)
+                            and old_path
+                            and os.path.isfile(old_path)
+                            and file_is_the_row_picture(old_path, live["pixel_sha"])
+                        ):
+                            continue
                         folder = live_folders.get(live["reference_folder_id"])
                         if folder is not None and not _bring_folder(
                             connection, folder, folders, kept_folder_ids
@@ -474,7 +491,7 @@ class SchemaUpgradeMixin:
             )
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
-        """Leave one reference folder per directory in a copy that is installed.
+        """Leave one reference folder per directory in a full restore's copy.
 
         A folder removed and added again since the snapshot has a new id, and
         :meth:`_follow_live_files` brings that row along with a picture moved
@@ -482,8 +499,9 @@ class SchemaUpgradeMixin:
         the snapshot's row for the directory, or for one inside or around it, a
         scan would import the other row's pictures again. The outer row keeps
         the pictures of both; for one directory that is the snapshot's row.
-        Only a full restore installs folder rows: any other restore writes into
-        the live library, where the new id is the right one.
+        Only a full restore installs folder rows, so only it and its preview do
+        this: any other restore writes into the live library, where the new id
+        is the right one.
 
         Each folder left also gets the mount points at or below it that any row
         of either library recorded. A scan that does not know one takes the

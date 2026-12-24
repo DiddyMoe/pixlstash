@@ -992,7 +992,7 @@ def _move_picture(server, pic_id: int, old: str, new: str) -> None:
 @pytest.mark.parametrize("mode", ["full", "picture", "batch"])
 def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
     """A moved file is not a missing one, also when the picture was edited too
-    or another file now has the old name; a deleted file still is missing.
+    or a copy now has the old name; a deleted file still is missing.
     One moved back by hand is where the snapshot says, not the live row."""
     ids = {}
     # The vault and its files are shared by the module.
@@ -1020,8 +1020,13 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
     _create_file(server, f"{old}/taken.jpg")
     _remove_file(server, f"{old}/gone.jpg")
 
+    copy_sha = ImageUtils.calculate_hash_from_file_path(
+        os.path.join(root, old, "taken.jpg")
+    )
+
     def _edit(session):
         session.get(Picture, ids["edited"]).pixel_sha = "sha-turned"
+        session.get(Picture, ids["taken"]).pixel_sha = copy_sha
         session.commit()
 
     server.vault.db.run_task(_edit)
@@ -1257,6 +1262,51 @@ def test_restore_follows_a_file_into_its_reference_folder(
     assert folder.mount_points == json.dumps(["drive"])
 
 
+@pytest.mark.parametrize("mode", ["full", "picture"])
+@pytest.mark.parametrize("at_old_place", ["itself", "another picture"])
+def test_restore_keeps_a_file_moved_back_from_a_drive_that_is_away(
+    server, tmp_path, at_old_place, mode
+):
+    """The live row names a place nobody can look at now. The snapshot's place
+    is right if this picture's file is there, and wrong if that is another's."""
+    root = server.vault.image_root
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    Path(root, "a.jpg").write_bytes(b"this picture")
+    sha = ImageUtils.calculate_hash_from_file_path(os.path.join(root, "a.jpg"))
+    pid = _add_picture(server, "a.jpg", description="before", pixel_sha=sha).id
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _move(session):
+        folder = ReferenceFolder(folder=str(drive), label="refs", status="active")
+        session.add(folder)
+        session.flush()
+        pic = session.get(Picture, pid)
+        pic.file_path = str(drive / "a.jpg")
+        pic.reference_folder_id = folder.id
+        pic.description = "after"
+        if at_old_place != "itself":
+            session.add(Picture(file_path="a.jpg", pixel_sha="sha-another"))
+        session.commit()
+
+    server.vault.db.run_task(_move)
+    if at_old_place != "itself":
+        Path(root, "a.jpg").write_bytes(b"another picture")
+
+    if mode == "full":
+        report = server.vault.restore_service.restore_full(cp.id)
+    else:
+        report = server.vault.restore_service.restore_resource(cp.id, "picture", pid)
+
+    assert report.missing_files_count == 0
+    pic = _get_picture(server, pid)
+    assert (pic.description, pic.file_path, pic.reference_folder_id is None) == (
+        ("before", "a.jpg", True)
+        if at_old_place == "itself"
+        else ("before", str(drive / "a.jpg"), False)
+    )
+
+
 @pytest.mark.parametrize(
     ("mode", "removed", "added"),
     [
@@ -1325,10 +1375,13 @@ def test_restore_keeps_one_row_for_a_folder_added_again(
 
     server.vault.db.run_task(_add_again)
 
+    service = server.vault.restore_service
     if mode == "full":
-        server.vault.restore_service.restore_full(cp.id)
+        preview = service.preview_full(cp.id)
+        service.restore_full(cp.id)
     else:
-        server.vault.restore_service.restore_resource(cp.id, "picture", loose_id)
+        preview = service.preview_resource(cp.id, "picture", loose_id)
+        service.restore_resource(cp.id, "picture", loose_id)
 
     folders, digest = server.vault.db.run_immediate_read_task(
         lambda s: (
@@ -1338,6 +1391,8 @@ def test_restore_keeps_one_row_for_a_folder_added_again(
     )
     # Only a full restore brings the snapshot's folders back.
     kept_id = old_id if mode == "full" and not removed else new_id
+    fields = {r.id: r.changed_fields for r in preview.resources}[loose_id]
+    assert ("reference_folder_id" in fields) == (kept_id != new_id)
     drives = {os.path.join(added, "drive"), removed or "."}
     assert folders == [
         (kept_id, json.dumps(sorted(drives) if mode == "full" else ["drive"]))
