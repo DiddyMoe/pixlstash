@@ -1009,6 +1009,32 @@ describe("useOperationStore - undoTo walks the stack", () => {
     expect(store.receipt).toMatchObject({ mode: "undone", steps: 3 });
   });
 
+  // An answer read before the last part was stored does not name its step.
+  it("starts at the newest rating when the history was already being read", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+    }));
+    const [early, late, rating] = [deferred(), deferred(), deferred()];
+    listOperations
+      .mockReturnValueOnce(early.promise)
+      .mockReturnValueOnce(early.promise)
+      .mockReturnValueOnce(late.promise)
+      .mockReturnValueOnce(late.promise);
+    store.holdUndoFor(rating.promise);
+    store.refresh();
+    const undoing = store.undoTo(12);
+    rating.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    early.resolve([op({ id: 13 }), op({ id: 12 })]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoOperation).not.toHaveBeenCalled();
+
+    late.resolve([op({ id: 14 }), op({ id: 13 }), op({ id: 12 })]);
+    expect(await undoing).toBe(3);
+    expect(undoOperation.mock.calls.map(([id]) => id)).toEqual([14, 13, 12]);
+  });
+
   it("sends nothing when the step left the stack while it waited", async () => {
     const store = await primed([op({ id: 13 }), op({ id: 12 })]);
     const rating = deferred();

@@ -447,6 +447,9 @@ export const useOperationStore = defineStore("operation", () => {
   let inFlight = false;
   let refetchQueued = false;
   let queuedNarrate = false;
+  // The latest read, and the latest one that was queued behind another.
+  let latestRead = null;
+  let trailingRead = null;
 
   // Every request belongs to exactly one authentication epoch. Reset aborts
   // the transport where possible and the epoch check remains the backstop for
@@ -1144,16 +1147,21 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {boolean} [options.narrate=true] - raise a receipt when the refresh
    *   reveals a new operation from THIS client. Own undo/redo actions pass
    *   `false` and raise their own receipt, so the two never race.
-   * @returns {Promise<void>}
+   * @returns {Promise<void>} ends after a read that began after this call.
    */
-  async function refresh({ narrate = true } = {}) {
-    if (isReadOnly.value) return;
+  function refresh({ narrate = true } = {}) {
+    if (isReadOnly.value) return Promise.resolve();
     if (inFlight) {
       refetchQueued = true;
       queuedNarrate = queuedNarrate || narrate;
-      return;
+      return latestRead.then(() => trailingRead);
     }
     inFlight = true;
+    latestRead = readHistory(narrate);
+    return latestRead;
+  }
+
+  async function readHistory(narrate) {
     const request = beginRequest();
     try {
       const [rows, appliedRows, state] = await Promise.all([
@@ -1195,7 +1203,7 @@ export const useOperationStore = defineStore("operation", () => {
           const narrateNext = narrate || queuedNarrate;
           refetchQueued = false;
           queuedNarrate = false;
-          refresh({ narrate: narrateNext });
+          trailingRead = refresh({ narrate: narrateNext });
         }
       }
     }
