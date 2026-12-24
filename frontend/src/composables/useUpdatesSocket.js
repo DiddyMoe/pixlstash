@@ -874,9 +874,9 @@ export function useUpdatesSocket({
   /**
    * Re-read every store the stream feeds, for a socket that has reopened.
    *
-   * The grid is re-read in place, not through fullGridReload, which a grid
-   * scrolled past half a row skips. A share session is sent no events, so it
-   * has missed none, and most of these reads are owner-only.
+   * The grid is re-read in place, not through fullGridReload, which streams a
+   * grid at the top again. A share session is sent no events, so it has missed
+   * none, and most of these reads are owner-only.
    */
   function resyncStores() {
     if (isReadOnly.value) return;

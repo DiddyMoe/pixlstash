@@ -2334,8 +2334,8 @@ it cannot know: Reset to automatic, unlocking a smart set, changing its
 projects, deleting any project (the set list may already have been read
 again without it), and saving a smart set (new or existing) in the editor.
 The grid holds a read asked for inside its 1200 ms refresh window until the
-window ends, so two quick actions both get one, and a realtime reload skipped
-because the grid was scrolled does not cancel a read held with it. A
+window ends, so two quick actions both get one, and a realtime reload that a
+scrolled grid reads in place does not cancel a read held with it. A
 background refresh has no `origin_client_id`, so every tab treats it
 as an external change.
 Backend: the *Smart sets* paragraph in §5 of the backend document.
@@ -2735,7 +2735,7 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
    - `removed` → removed **silently** in place (never leave a 404-clickable card);
    - `updated` with `pictureChangeAffectsView(fields) === true` (would reorder the grid) → the sibling **"Sort order changed externally — click to refresh"** pill, instead of reshuffling under the user;
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
-4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
+4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback. A grid scrolled past half a row takes this reload, and the one a pill click asks for, in place: the old cards stay up and the place is kept.
 
 Three field classes are decided **before** the origin dispatch, because for
 all of them the origin makes no difference to what has to happen:

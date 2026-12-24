@@ -2856,12 +2856,17 @@ watch(
     }
     const scrollTop = scrollWrapper.value?.scrollTop ?? 0;
     const threshold = rowHeight.value * 0.5;
-    if (scrollTop > threshold) {
-      skipNextWsRefresh.value = true;
-      preserveScrollOnNextFetch.value = false;
+    const scrolled = scrollTop > threshold;
+    highlightNextFetch.value = true;
+    // The version bump that follows this key streams the grid again from the
+    // top. A scrolled grid is read again in place instead, and skips the bump.
+    // Written both ways: a rating in this window can leave the flag set, and it
+    // must not swallow this reload.
+    skipNextWsRefresh.value = scrolled;
+    if (scrolled) {
+      refetchInPlace();
       return;
     }
-    highlightNextFetch.value = true;
     preserveScrollOnNextFetch.value = true;
   },
 );
@@ -6383,9 +6388,8 @@ function runDeferredGridRefreshAfterImport() {
   fetchAllPicturesCount();
 }
 
-// Re-read the view and keep the scroll position. Unlike a live update's
-// reload, this is not skipped for a scrolled grid: the caller has nothing else
-// that tells it what changed.
+// Re-read the view and keep the scroll position: after a reconnect, and for a
+// live update's reload in a scrolled grid.
 function refetchInPlace() {
   pendingGridRefreshAfterImport.value = true;
   if (pauseGridAutoUpdates.value) return;
@@ -6450,9 +6454,9 @@ function scheduleWsTagFullRefresh() {
 // has no other way to get its read.
 let gridVersionTrailingTimer = null;
 // A realtime reload sets wsUpdateKey before it bumps gridVersion, and a reload
-// that finds the grid scrolled sets skipNextWsRefresh. A bump with no new key
-// is a caller's own refresh: when the window coalesces it with a skipped
-// realtime bump, the skip must not swallow it.
+// that finds the grid scrolled reads in place and sets skipNextWsRefresh. A
+// bump with no new key is a caller's own refresh: when the window coalesces it
+// with a skipped realtime bump, the skip must not swallow it.
 let wsKeyAtLastBump = gridStore.wsUpdateKey;
 let explicitRefreshPending = false;
 watch(
