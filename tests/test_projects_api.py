@@ -202,6 +202,8 @@ def test_project_export_member_names_stay_inside_the_archive_root():
         _attach(client, project_id, "..\\..\\..\\win.txt")
         _attach(client, project_id, "CON.txt")
         _attach(client, project_id, "Report (final).pdf")
+        # NTFS holds this name, but at 274 bytes Linux cannot unpack it.
+        _attach(client, project_id, "画" * 90 + ".txt")
 
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
@@ -216,6 +218,7 @@ def test_project_export_member_names_stay_inside_the_archive_root():
             "win.txt",
             "CON_.txt",
             "Report (final).pdf",
+            "画" * 80 + ".txt",
         }
     finally:
         server.close()
