@@ -429,6 +429,7 @@ class ResourceRestoreMixin:
 
                         self._vault.db.run_task(_restore_confirmed_parents, priority=0)
 
+                    batch_stack_ids: set[int] = set()
                     for item in resources:
                         rtype = item.get("type", "")
                         rid = int(item.get("id", 0))
@@ -449,6 +450,7 @@ class ResourceRestoreMixin:
                                 rid,
                                 vault_root,
                                 restored_set_ids=batch_missing.get("picture_sets", ()),
+                                batch_stack_ids=batch_stack_ids,
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -461,6 +463,13 @@ class ResourceRestoreMixin:
                                 exc_info=True,
                             )
                             total.errors.append(f"{rtype}/{rid}: {failure_detail(exc)}")
+                    if batch_stack_ids:
+
+                        def _repair_stacks(session):
+                            delete_emptied_stacks(session, batch_stack_ids)
+                            session.commit()
+
+                        self._vault.db.run_task(_repair_stacks, priority=0)
                 finally:
                     try:
                         os.remove(upgraded_snapshot)
@@ -500,6 +509,7 @@ class ResourceRestoreMixin:
         vault_root: str,
         confirm_restore_dependencies: bool = False,
         restored_set_ids: Collection[int] = (),
+        batch_stack_ids: set[int] | None = None,
     ) -> RestoreReport:
         """Upsert resource rows from the snapshot into the live database.
 
@@ -511,6 +521,8 @@ class ResourceRestoreMixin:
             vault_root: Vault root directory for file existence checks.
             restored_set_ids: Sets a batch restored from this snapshot before
                 this item; their locks do not refuse it.
+            batch_stack_ids: Collects the stacks this item touches, for a batch
+                that repairs them after its last item. None repairs them now.
 
         Returns:
             RestoreReport with counts.
@@ -654,7 +666,10 @@ class ResourceRestoreMixin:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
                 self._restore_parent_rows(session, candidate_parents, missing)
-            return self._upsert_rows(session, snap_rows, valid_picture_ids), unshare
+            upserted = self._upsert_rows(
+                session, snap_rows, valid_picture_ids, batch_stack_ids
+            )
+            return upserted, unshare
 
         upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
         for share_type, ids in unshare.items():
@@ -1073,7 +1088,11 @@ class ResourceRestoreMixin:
         return rows
 
     def _upsert_rows(
-        self, session: Session, snap_rows: dict, valid_picture_ids: list[int]
+        self,
+        session: Session,
+        snap_rows: dict,
+        valid_picture_ids: list[int],
+        batch_stack_ids: set[int] | None = None,
     ) -> int:
         """Upsert all collected snapshot rows into the live session.
 
@@ -1083,6 +1102,7 @@ class ResourceRestoreMixin:
             valid_picture_ids: Picture IDs being restored; their picture-scoped
                 dependents (Face/Tag/PSM/PPM) are deleted and re-inserted so
                 the restored pictures mirror the snapshot exactly.
+            batch_stack_ids: See :meth:`_restore_resource_from_snapshot`.
 
         Returns:
             Total number of objects upserted.
@@ -1223,7 +1243,11 @@ class ResourceRestoreMixin:
         # resource comes back fully populated with no regeneration pass.
 
         # A place from the snapshot's time may belong to another member by now,
-        # which leaves a stack with two covers or with none.
-        delete_emptied_stacks(session, stack_ids)
+        # which leaves a stack with two covers or with none. In a batch, a later
+        # item may be that member, or go back to a stack that is empty now.
+        if batch_stack_ids is None:
+            delete_emptied_stacks(session, stack_ids)
+        else:
+            batch_stack_ids.update(stack_ids)
         session.commit()
         return count

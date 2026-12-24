@@ -1079,9 +1079,18 @@ def test_restore_resource_reverts_description_change(server):
 @pytest.mark.parametrize(
     "in_snapshot, now, restored, expected",
     [
-        pytest.param((0, 1, 2), (1, 0, 2), 1, (0, 1, 2), id="cover-changed-since"),
-        pytest.param((0, 1, 2), (1, 0, 2), 0, (0, 1, 2), id="the-old-cover"),
-        pytest.param((None,) * 3, (0, 1, 2), 0, (None, 0, 1), id="stacked-since"),
+        pytest.param((0, 1, 2), (1, 0, 2), (1,), (0, 1, 2), id="cover-changed-since"),
+        pytest.param((0, 1, 2), (1, 0, 2), (0,), (0, 1, 2), id="the-old-cover"),
+        pytest.param((None,) * 3, (0, 1, 2), (0,), (None, 0, 1), id="stacked-since"),
+        # Several at once: the places only fit together after the last one.
+        pytest.param((1, 0, 2), (0, 1, 2), (0, 1), (1, 0, 2), id="batch-swaps-two"),
+        pytest.param(
+            (None, 0, 1),
+            (0, None, None),
+            (0, 1, 2),
+            (None, 0, 1),
+            id="batch-empties-the-stack-first",
+        ),
     ],
 )
 def test_restore_resource_leaves_the_stack_one_cover(
@@ -1115,9 +1124,13 @@ def test_restore_resource_leaves_the_stack_one_cover(
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     server.vault.db.run_task(_place, now)
 
-    report = server.vault.restore_service.restore_resource(
-        cp.id, "picture", ids[restored]
-    )
+    service = server.vault.restore_service
+    if len(restored) == 1:
+        report = service.restore_resource(cp.id, "picture", ids[restored[0]])
+    else:
+        report = service.restore_batch(
+            cp.id, [{"type": "picture", "id": ids[index]} for index in restored]
+        )
 
     assert not report.errors, report.errors
     pictures = [_get_picture(server, picture_id) for picture_id in ids]
