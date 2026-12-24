@@ -432,6 +432,26 @@ describe("useStackOrdering: the keyboard cursor when a stack closes", () => {
     expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3, 4]);
     expect(cursorIdx.value).toBe(2);
   });
+
+  it("stays on the cover when the reader steps back to it during a refresh", async () => {
+    const cursorIdx = ref(2);
+    const open = [
+      member(1, 0, { stackCount: 3, stack_count: 3 }),
+      member(2, 1, { stack_count: 3 }),
+      member(3, 2, { stack_count: 3 }),
+      { id: 4 },
+    ];
+    const stack = makeStack(open, undefined, { cursorIdx });
+    const refreshed = stack.expandAllStacks();
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 4]);
+    expect(cursorIdx.value).toBe(0);
+    // Right, then left: the same place as before, but chosen by the reader.
+    cursorIdx.value = 1;
+    cursorIdx.value = 0;
+    await refreshed;
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3, 4]);
+    expect(cursorIdx.value).toBe(0);
+  });
 });
 
 describe("useStackOrdering: a selection change does not walk the grid", () => {

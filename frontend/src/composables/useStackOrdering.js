@@ -613,9 +613,17 @@ export function useStackOrdering(
 
   // A member of an OPEN stack that the cursor was on while its members were
   // out of the grid for a moment: a rebuild or a refresh takes them out and
-  // puts them back. Kept with the index of the stack's card the cursor waits
-  // on, so the cursor goes back to the member unless the reader moved it.
+  // puts them back. The cursor waits on the stack's card and then goes back to
+  // the member, unless the reader moved it. Sync, so a step away and back
+  // counts as a move too.
   let cursorWaitingMember = null;
+  watch(
+    cursorIdx,
+    () => {
+      cursorWaitingMember = null;
+    },
+    { flush: "sync" },
+  );
 
   /**
    * The picture under the keyboard cursor, read before the grid changes.
@@ -630,9 +638,7 @@ export function useStackOrdering(
    */
   function cursorCard(isLeaving) {
     if (cursorIdx.value == null) return null;
-    if (cursorWaitingMember?.idx === cursorIdx.value) {
-      return cursorWaitingMember.card;
-    }
+    if (cursorWaitingMember) return cursorWaitingMember;
     const grid = allGridImages.value || [];
     let idx = cursorIdx.value;
     while (grid[idx] && isLeaving(grid[idx])) idx += 1;
@@ -652,6 +658,7 @@ export function useStackOrdering(
     const grid = allGridImages.value || [];
     const id = getPictureId(card.id);
     let idx = grid.findIndex((img) => getPictureId(img?.id) === id);
+    let waiting = null;
     if (idx < 0) {
       const row = (lastFetchedGridImages.value || []).find(
         (img) => getPictureId(img?.id) === id,
@@ -661,11 +668,11 @@ export function useStackOrdering(
         idx = grid.findIndex((img) => getPictureStackId(img) === stackId);
       }
       // Its stack is still open, so its members are coming back.
-      if (idx >= 0 && expandedStackIds.value.has(stackId)) {
-        cursorWaitingMember = { card, idx };
-      }
+      if (idx >= 0 && expandedStackIds.value.has(stackId)) waiting = card;
     }
     if (idx >= 0) cursorIdx.value = idx;
+    // After the write above, which clears it.
+    cursorWaitingMember = waiting;
   }
 
   /**
