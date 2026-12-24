@@ -3167,7 +3167,11 @@ def test_0173_scores_text_again_only_where_it_scored_zero():
             )
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        up = run_alembic(
+            ["upgrade", "0173_rescore_text_where_it_scored_zero"],
+            db_url,
+            MIGRATIONS_DIR,
+        )
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
