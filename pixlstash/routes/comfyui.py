@@ -14,7 +14,6 @@ from copy import deepcopy
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
-from send2trash import TrashPermissionError, send2trash
 
 from typing import Literal, Optional
 
@@ -117,6 +116,7 @@ from pixlstash.services.workflow_io import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
+from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
@@ -676,7 +676,12 @@ def trash_user_workflow(
             trashed = _trash_stored_workflow(path, normalized, sweep)
             if undo is not None:
                 undo["trashed"] = trashed
-    except (TrashPermissionError, OSError, RecursionError, ValueError) as exc:
+    except TrashPermissionError as exc:
+        logger.warning("The trash refused workflow %s: %s", normalized, exc)
+        raise HTTPException(
+            status_code=409, detail=f"{TRASH_REFUSED}, so the workflow was kept."
+        ) from exc
+    except (OSError, RecursionError, ValueError) as exc:
         logger.warning("Failed to delete workflow %s: %s", normalized, exc)
         raise HTTPException(status_code=500, detail="Failed to delete workflow")
     # The placeholder migration's backup and the converted graph go with the

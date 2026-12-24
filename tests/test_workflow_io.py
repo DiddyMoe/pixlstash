@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-import send2trash as send2trash_package
 from fastapi import HTTPException
 
 import pixlstash.routes.comfyui as comfyui_module
@@ -65,6 +64,7 @@ from pixlstash.utils.comfyui_utilities import (
     loaded_model_widgets,
     rewritten_prompt_input,
 )
+from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY, stamp_workflow_id
 from tests.utils import named_pipe
 
@@ -677,7 +677,6 @@ def test_e2e_data_dir_moves_the_workflow_folders_and_the_trash(tmp_path, monkeyp
     for name, module in list(sys.modules.items()):
         if name.startswith("pixlstash") and hasattr(module, "send2trash"):
             monkeypatch.setattr(module, "send2trash", real_trash)
-    monkeypatch.setattr(send2trash_package, "send2trash", real_trash)
     data = tmp_path / "user-data"
     user_dir = data / "comfyui-workflows" / "user"
     user_dir.mkdir(parents=True)
@@ -713,7 +712,7 @@ def test_e2e_data_dir_moves_the_workflow_folders_and_the_trash(tmp_path, monkeyp
         assert comfyui_module.send2trash is workflow_inbox.send2trash
         assert comfyui_module.send2trash is not real_trash
         # And a module imported after start-up binds the fake as well.
-        from send2trash import send2trash as imported_later
+        from pixlstash.utils.trash import send2trash as imported_later
 
         assert imported_later is workflow_inbox.send2trash
         assert not shared.exists()
@@ -1859,18 +1858,37 @@ def test_deleting_an_inbox_workflow_lets_its_content_back_in(import_route):
     assert workflow_inbox.reconcile(str(call.inbox), call.store) == 1
 
 
-def test_a_workflow_the_trash_refuses_is_kept(import_route, monkeypatch):
+# What the trash raises, and the answer it becomes.
+_trash_refusals = pytest.mark.parametrize(
+    ("refusal", "status", "detail"),
+    [
+        (OSError("in use"), 500, "Failed to delete workflow"),
+        (
+            TrashPermissionError("flow.json"),
+            409,
+            f"{TRASH_REFUSED}, so the workflow was kept.",
+        ),
+    ],
+    ids=["a failure", "no trash there"],
+)
+
+
+@_trash_refusals
+def test_a_workflow_the_trash_refuses_is_kept(
+    import_route, monkeypatch, refusal, status, detail
+):
     call, _user_dir, _built_in, hub = import_route
     workflow_id = call(name="flow", workflow=_t2i_graph())["workflow_id"]
 
     def no_trash(path):
-        raise OSError("no trash on this mount")
+        raise refusal
 
     monkeypatch.setattr(workflow_inbox, "send2trash", no_trash)
     with pytest.raises(HTTPException) as refused:
         call.delete_workflow(workflow_id)
-    assert refused.value.status_code == 500
+    assert (refused.value.status_code, refused.value.detail) == (status, detail)
     assert manual_document(hub, workflow_id) == _t2i_graph()
+    assert os.listdir(call.inbox) == [], "every retry would leave another copy"
 
 
 def test_an_unreadable_stored_workflow_is_trashed_as_it_is(import_route):
@@ -1939,17 +1957,20 @@ def test_a_stored_workflow_whose_file_stays_is_still_deleted(
     assert gone.value.status_code == 404
 
 
-def test_a_stored_workflow_the_trash_refuses_is_put_back(import_route, monkeypatch):
+@_trash_refusals
+def test_a_stored_workflow_the_trash_refuses_is_put_back(
+    import_route, monkeypatch, refusal, status, detail
+):
     call, user_dir, _built_in, _hub = import_route
     _stored(user_dir)
 
     def no_trash(path):
-        raise OSError("no trash on this mount")
+        raise refusal
 
     monkeypatch.setattr(workflow_inbox, "send2trash", no_trash)
     with pytest.raises(HTTPException) as refused:
         call.delete("flow")
-    assert refused.value.status_code == 500
+    assert (refused.value.status_code, refused.value.detail) == (status, detail)
     assert os.listdir(user_dir) == ["flow.json"]
     assert _load(user_dir / "flow.json") == _t2i_graph()
 

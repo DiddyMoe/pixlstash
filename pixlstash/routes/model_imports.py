@@ -49,7 +49,6 @@ from typing import Optional
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
-from send2trash import TrashPermissionError, send2trash
 
 from pixlstash.hub.training_runs import busy_runs
 from pixlstash.pixl_logging import get_logger
@@ -66,6 +65,7 @@ from pixlstash.utils.training_run_folder import (
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.system_utils import TRASH_NAME
+from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
 
 logger = get_logger(__name__)
 
@@ -569,10 +569,7 @@ def create_router(server) -> APIRouter:
             logger.error("Could not move %s to the %s: %s", run_dir, TRASH_NAME, exc)
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"This drive has no {TRASH_NAME} PixlStash can use, so "
-                    f"{run_name!r} was left where it is."
-                ),
+                detail=(f"{TRASH_REFUSED}, so {run_name!r} was left where it is."),
             ) from exc
         except OSError as exc:
             logger.error(

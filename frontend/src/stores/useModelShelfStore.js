@@ -552,6 +552,12 @@ export function lookupReceipt(body) {
   return parts.join(" · ");
 }
 
+/** Why else a trash refuses a file: only Windows' bin has a size. */
+const orTooBig = (trash, n) =>
+  trash === "Recycle Bin"
+    ? `, or ${n === 1 ? "the file is" : "the files are"} too big for it`
+    : "";
+
 /**
  * Say what a merge removed, where it put it, and what it left alone.
  *
@@ -621,7 +627,7 @@ export function mergeReceipt(
   note(
     "trash_unavailable",
     (n) =>
-      `This server cannot reach a ${trash}, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept.`,
+      `This server cannot reach a ${trash}${orTooBig(trash, n)}, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept.`,
   );
   note(
     "partly_deleted",
@@ -713,7 +719,7 @@ export function deleteReceipt(
   note(
     "trash_unavailable",
     (n) =>
-      `There is no ${trash} this server can reach, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept. Hold Shift to delete permanently.`,
+      `There is no ${trash} this server can reach${orTooBig(trash, n)}, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept. Hold Shift to delete permanently.`,
   );
   note(
     "partly_deleted",

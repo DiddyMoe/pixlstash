@@ -22,13 +22,13 @@ import threading
 from typing import Callable
 
 from platformdirs import user_data_dir
-from send2trash import send2trash
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import workflow_bindings
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.trash import send2trash
 
 logger = get_logger(__name__)
 
@@ -166,8 +166,8 @@ def trash_workflow(
 
     Raises:
         ValueError: *name* would put the copy outside *folder*.
-        OSError, send2trash.TrashPermissionError: The file could not be written
-            or trashed. The stored workflow must then be kept.
+        OSError: The file could not be written or trashed; the trash refusing it
+            is a ``TrashPermissionError``. The stored workflow must then be kept.
     """
     digest = content_hash(workflow)
     os.makedirs(folder, exist_ok=True)
@@ -186,17 +186,35 @@ def trash_workflow(
         except FileExistsError:
             written = f"{stem} ({counter}).{digest}.json"
             counter += 1
-    if not sweep:
-        send2trash(path)
-        return [path]
     written_path, trashed = path, []
-    for entry in _entries(folder):
-        path = os.path.join(folder, entry)
-        if _file_hash(path) == digest:
+    try:
+        if not sweep:
             send2trash(path)
-            trashed.append(path)
+            return [path]
+        for entry in _entries(folder):
+            path = os.path.join(folder, entry)
+            if _file_hash(path) == digest:
+                send2trash(path)
+                trashed.append(path)
+    except OSError:
+        # The workflow stays, so its copy goes: every retry would add another.
+        if written_path not in trashed:
+            _remove_copy(written_path)
+        raise
     # The copy written here first, whatever order the folder listed in.
     return sorted(trashed, key=lambda trashed_path: trashed_path != written_path)
+
+
+def _remove_copy(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove %s, the copy of a workflow the trash refused; it "
+            "stays in the inbox: %s",
+            path,
+            exc,
+        )
 
 
 def _file_hash(path: str) -> str | None:
