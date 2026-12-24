@@ -347,9 +347,9 @@ class MissingFilePurgeTask(BaseTask):
 
         The journal and the disk were read before this write was queued, and
         the move may have been undone since. So a row is repointed only while
-        its move is still recorded and its file is still at the other end. The
-        look at the file is inside the write for that, and only for moves still
-        recorded: on a hung share it would hold up every write.
+        its move is still recorded. The disk is not read again here, where a
+        hung share would hold up every write: whoever puts a file back ends
+        its move, and that takes back a repoint written in between.
 
         **Repointing is only half of what the discovery is worth**, and which
         half depends on the direction. A file found at the journal row's
@@ -385,9 +385,7 @@ class MissingFilePurgeTask(BaseTask):
             if picture is None:
                 continue
             move = (picture_id, frozenset((picture.file_path, new_path)))
-            if move not in recorded or not os.path.isfile(
-                ImageUtils.resolve_picture_path(image_root, new_path)
-            ):
+            if move not in recorded:
                 logger.info(
                     "MissingFilePurgeTask: leaving picture %s at %s - its move "
                     "to %s ended or was undone in the meantime.",

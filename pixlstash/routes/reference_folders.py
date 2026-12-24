@@ -191,11 +191,32 @@ def _move_and_flush(source: str, destination: str) -> None:
     shutil.rmtree(source)
 
 
+def _roll_back_moves(
+    rollback_moves: list[tuple[str, str]], move_back: Callable[[str, str], None]
+) -> dict[str, bool]:
+    """Move each ``(destination, source)`` back with *move_back*, last one first.
+
+    One that fails is logged and does not stop the rest. Returns, by
+    destination, whether that move was taken back.
+    """
+    put_back = {}
+    for destination, source in reversed(rollback_moves):
+        try:
+            if os.path.lexists(source):
+                raise FileExistsError(errno.EEXIST, "The old name is taken", source)
+            move_back(destination, source)
+            put_back[destination] = True
+        except Exception as exc:
+            logger.warning("Failed to roll back move %s: %s", destination, exc)
+            put_back[destination] = False
+    return put_back
+
+
 def _rollback_relocation(
     rollback_moves: list[tuple[str, str]],
     destination_existed: bool,
     new_root: str,
-) -> None:
+) -> dict[str, bool]:
     """Undo the filesystem side of a failed reference-folder relocation.
 
     Moves every already-relocated entry back to its original path and, when the
@@ -209,17 +230,11 @@ def _rollback_relocation(
         destination_existed: Whether ``new_root`` predated this relocation. When
             False the empty root is removed as part of the rollback.
         new_root: The relocation destination root.
+
+    Returns:
+        What :func:`_roll_back_moves` returns.
     """
-    for destination, source in reversed(rollback_moves):
-        if os.path.exists(destination):
-            try:
-                _move_and_flush(destination, source)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to roll back relocation move %s: %s",
-                    destination,
-                    exc,
-                )
+    put_back = _roll_back_moves(rollback_moves, _move_and_flush)
     if not destination_existed and os.path.isdir(new_root):
         try:
             os.rmdir(new_root)
@@ -229,6 +244,7 @@ def _rollback_relocation(
                 new_root,
                 exc,
             )
+    return put_back
 
 
 class ReferenceFolderCreateRequest(BaseModel):
@@ -754,20 +770,38 @@ def create_router(server) -> APIRouter:
             for staged, copied in unpublished:
                 _discard_copy(source_path, staged, copied)
 
-    def _close_failed_moves(opened: dict[int, tuple[str, str]]) -> None:
-        """End the journalled moves whose files were put back.
+    def _close_failed_moves(
+        opened: dict[int, tuple[str, str]],
+        before: dict[str, tuple | None],
+        put_back: dict[str, bool],
+    ) -> None:
+        """End the journalled moves of a failed request, each picture at its file.
 
-        A file that could not be put back keeps its row: the next scan finds
-        the file by it and points the picture there.
+        A file is back when the roll-back moved it, and never left when the one
+        at its old path is still the one in *before*. Another file there says
+        nothing. A file that stayed at its new path has its picture pointed
+        there. Any other move stays open, for the next scan to look again.
         """
-        ended = [
-            journal_id
-            for journal_id, (old_path, new_path) in opened.items()
-            if os.path.isfile(old_path) or not os.path.isfile(new_path)
-        ]
+        # A next name is tried only when another file had the one before.
+        last = {old_path: journal_id for journal_id, (old_path, _) in opened.items()}
+        ended, stayed = [], {}
+        for journal_id, (old_path, new_path) in opened.items():
+            entries = (new_path, *map(str, pathlib.PurePath(new_path).parents))
+            back = next((put_back[path] for path in entries if path in put_back), None)
+            if back is None:
+                if (
+                    last[old_path] != journal_id
+                    or file_signature(old_path) == before[old_path]
+                ):
+                    ended.append(journal_id)
+            elif back:
+                ended.append(journal_id)
+            elif os.path.isfile(new_path):
+                stayed[journal_id] = (old_path, new_path)
 
         def close(session: Session) -> list[tuple[str, str]]:
             taken_back = close_folder_moves(session, ended, server.path_mapper)
+            close_folder_moves(session, list(stayed), server.path_mapper, stayed=True)
             session.commit()
             return taken_back
 
@@ -777,11 +811,11 @@ def create_router(server) -> APIRouter:
             logger.error(
                 "Could not end %d journalled move(s) after a failed move (%s): a "
                 "deletion of those files is not seen until the journal expires.",
-                len(ended),
+                len(ended) + len(stayed),
                 exc,
             )
         else:
-            _carry_cached_files(taken_back)
+            _carry_cached_files([*taken_back, *stayed.values()])
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
@@ -1443,6 +1477,7 @@ def create_router(server) -> APIRouter:
 
         rollback_moves: list[tuple[str, str]] = []
         opened: dict[int, tuple[str, str]] = {}
+        before: dict[str, tuple | None] = {}
         moved_entry_count = 0
         try:
             planned = []
@@ -1450,6 +1485,7 @@ def create_router(server) -> APIRouter:
                 new_path, moves = _rewrite_path_under_root(old_path, old_root, new_root)
                 if moves:
                     planned.append((pic_id, old_path, new_path))
+                    before[old_path] = file_signature(old_path)
             # Before the first file goes, so that a scan or a purge sweep running
             # meanwhile does not take a picture for deleted.
             opened = server.vault.db.run_task(
@@ -1500,12 +1536,16 @@ def create_router(server) -> APIRouter:
                 apply_relocation, priority=DBPriority.IMMEDIATE
             )
         except HTTPException:
-            _rollback_relocation(rollback_moves, destination_existed, new_root)
-            _close_failed_moves(opened)
+            put_back = _rollback_relocation(
+                rollback_moves, destination_existed, new_root
+            )
+            _close_failed_moves(opened, before, put_back)
             raise
         except Exception as exc:
-            _rollback_relocation(rollback_moves, destination_existed, new_root)
-            _close_failed_moves(opened)
+            put_back = _rollback_relocation(
+                rollback_moves, destination_existed, new_root
+            )
+            _close_failed_moves(opened, before, put_back)
             raise HTTPException(status_code=500, detail=f"Relocation failed: {exc}")
 
         # Cached files are keyed by the stored path, so they follow the rows.
@@ -1660,10 +1700,12 @@ def create_router(server) -> APIRouter:
         moved: list[dict] = []
         rollback_moves: list[tuple[str, str]] = []
         opened: dict[int, tuple[str, str]] = {}
+        before: dict[str, tuple | None] = {}
 
         def journal_move(picture_id: int, source: str, destination: str) -> None:
             # So that a scan or a purge sweep running meanwhile does not take
             # the picture for deleted.
+            before[source] = file_signature(source)
             move = (picture_id, source, destination)
             opened.update(
                 server.vault.db.run_task(
@@ -1795,30 +1837,12 @@ def create_router(server) -> APIRouter:
                 for record, move in zip(records, moved)
             )
         except HTTPException:
-            for destination, source in reversed(rollback_moves):
-                if os.path.exists(destination):
-                    try:
-                        _move_file(destination, source)
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to roll back move %s: %s",
-                            destination,
-                            exc,
-                        )
-            _close_failed_moves(opened)
+            put_back = _roll_back_moves(rollback_moves, _move_file)
+            _close_failed_moves(opened, before, put_back)
             raise
         except Exception as exc:
-            for destination, source in reversed(rollback_moves):
-                if os.path.exists(destination):
-                    try:
-                        _move_file(destination, source)
-                    except Exception as rollback_exc:
-                        logger.warning(
-                            "Failed to roll back move %s: %s",
-                            destination,
-                            rollback_exc,
-                        )
-            _close_failed_moves(opened)
+            put_back = _roll_back_moves(rollback_moves, _move_file)
+            _close_failed_moves(opened, before, put_back)
             raise HTTPException(status_code=500, detail=f"Move failed: {exc}")
 
         from pixlstash.event_types import EventType

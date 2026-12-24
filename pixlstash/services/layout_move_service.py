@@ -695,8 +695,10 @@ def repoint_moved_pictures(
     where a relocation stopped half way, leaves the folder as it is.
     """
     path_mapper = path_mapper or PathMapper()
+    # By spelling alone: this runs on the writer, and a look at a path on a
+    # hung share would hold up every other write.
     folders = [
-        (folder.id, path_mapper.resolve(folder.folder))
+        (folder.id, os.path.join(path_mapper.resolve(folder.folder), ""))
         for folder in session.exec(select(ReferenceFolder)).all()
     ]
     for picture, path in landed:
@@ -704,34 +706,42 @@ def repoint_moved_pictures(
         if picture.reference_folder_id is not None:
             picture.original_file_name = os.path.basename(path)
             for folder_id, root in folders:
-                if path_is_within(path, root):
+                if os.path.normcase(path).startswith(os.path.normcase(root)):
                     picture.reference_folder_id = folder_id
                     break
         session.add(picture)
 
 
 def close_folder_moves(
-    session: Session, journal_ids: list[int], path_mapper: PathMapper
+    session: Session,
+    journal_ids: list[int],
+    path_mapper: PathMapper,
+    *,
+    stayed: bool = False,
 ) -> list[tuple[str, str]]:
     """End the moves :func:`open_folder_moves` journalled. The caller commits.
 
     A scan that ran meanwhile may have pointed a picture at its new path. That
     is taken back, so the caller finds every picture as it was before the move.
-    Returns the ``(new_path, old_path)`` of those pictures: the scan carried
-    their thumbnails along.
+    With *stayed* the files are at their new paths for good, and the pictures
+    still at the old ones are pointed there instead. Returns ``(from, to)`` for
+    each picture changed: the scan carried their thumbnails along.
     """
-    taken_back = []
+    here, there = PictureMove.new_path, PictureMove.old_path
+    if stayed:
+        here, there = there, here
+    changed = []
     for chunk in chunked(journal_ids):
         repointed = session.exec(
-            select(Picture, PictureMove.old_path)
+            select(Picture, there)
             .join(PictureMove, PictureMove.picture_id == Picture.id)
             .where(PictureMove.id.in_(chunk))
-            .where(Picture.file_path == PictureMove.new_path)
+            .where(Picture.file_path == here)
         ).all()
-        taken_back.extend((picture.file_path, path) for picture, path in repointed)
+        changed.extend((picture.file_path, path) for picture, path in repointed)
         repoint_moved_pictures(session, repointed, path_mapper)
         session.exec(delete(PictureMove).where(PictureMove.id.in_(chunk)))
-    return taken_back
+    return changed
 
 
 def drop_unlanded_journal(session: Session, plan: list, landed: list) -> int:
