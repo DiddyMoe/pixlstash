@@ -211,10 +211,10 @@ def walk_storable(
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` without the entries whose names cannot be stored.
 
-    For every walk of a picture folder, so one odd name costs that file (or that
-    folder) and not the whole walk. Their paths are added to *left_out*: a caller
-    that removes what the walk did not find must remove nothing then, since a
-    missing picture may be one of them.
+    For every walk whose names are stored or sent, so one odd name costs that
+    file (or that folder) and not the whole walk. Their paths are added to
+    *left_out*: a caller that removes what the walk did not find must remove
+    nothing then, since a missing picture may be one of them.
     """
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         unstorable = [n for n in dirnames + filenames if not is_storable_name(n)]
