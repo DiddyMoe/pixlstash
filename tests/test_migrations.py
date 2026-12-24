@@ -3297,7 +3297,7 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-def test_0173_hands_back_only_webm_clips_stored_as_having_no_face():
+def test_0174_hands_back_only_webm_clips_stored_as_having_no_face():
     """Only the "no face" marker of a WebM clip goes, so the face finder, which
     selects pictures without a face row, takes the clip again. A face drawn on
     a clip, and the marker of any other picture, stay."""
