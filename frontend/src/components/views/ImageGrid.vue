@@ -2863,10 +2863,8 @@ watch(
     // Written both ways: a rating in this window can leave the flag set, and it
     // must not swallow this reload.
     skipNextWsRefresh.value = scrolled;
-    if (scrolled) {
-      refetchInPlace();
-      return;
-    }
+    if (scrolled) refetchInPlace();
+    // For that bump alone: `refreshForGridVersion` clears it again.
     preserveScrollOnNextFetch.value = true;
   },
 );
@@ -6384,7 +6382,6 @@ function runDeferredGridRefreshAfterImport() {
     return;
   }
   pendingGridRefreshAfterImport.value = false;
-  preserveScrollOnNextFetch.value = true;
   debouncedFetchAllGridImages({ force: true, preserveScroll: true });
   fetchAllPicturesCount();
 }
@@ -6496,12 +6493,18 @@ function refreshForGridVersion() {
   explicitRefreshPending = false;
   if (skipNextWsRefresh.value) {
     skipNextWsRefresh.value = false;
-    if (!explicit) return;
+    if (!explicit) {
+      preserveScrollOnNextFetch.value = false;
+      return;
+    }
   }
   if (lightboxOpen.value) {
     // Lightbox is open - quietly refresh in the background without clearing
     // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
-    debouncedFetchAllGridImages();
+    debouncedFetchAllGridImages({
+      preserveScroll: preserveScrollOnNextFetch.value,
+    });
+    preserveScrollOnNextFetch.value = false;
     fetchAllPicturesCount();
     return;
   }
@@ -8488,9 +8491,11 @@ watch(
     const fetchKey = buildGridFetchKey();
     const fetched = roundSelection
       ? resortRoundSelection()
-      : fetchAllGridImages({ force: true, showProgress: true }).then(
-          (result) => ({ result, swapped: false }),
-        );
+      : fetchAllGridImages({
+          force: true,
+          showProgress: true,
+          preserveScroll: false,
+        }).then((result) => ({ result, swapped: false }));
     if (sortOnly) {
       fetched.then(({ result, swapped }) => {
         // A newer view change owns the grid now, and it prunes or clears the
@@ -8555,7 +8560,11 @@ watch(
     _resetGridState();
     visibleStart.value = 0;
     visibleEnd.value = 0;
-    fetchAllGridImages({ force: true, showProgress: true }).then(() => {
+    fetchAllGridImages({
+      force: true,
+      showProgress: true,
+      preserveScroll: false,
+    }).then(() => {
       updateVisibleThumbnails();
     });
   },

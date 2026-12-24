@@ -510,8 +510,8 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
         # CHANGED_FACES serializes to the ``characters_changed`` wire type. The
-        # sidebar refreshes on it, and another window that shows a person or
-        # Unassigned offers a refresh for these pictures.
+        # sidebar refreshes on it, and another window whose view depends on
+        # faces offers a refresh for these pictures.
         server.vault.notify(
             EventType.CHANGED_FACES,
             {
@@ -599,8 +599,8 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
         # CHANGED_FACES serializes to the ``characters_changed`` wire type. The
-        # sidebar refreshes on it, and another window that shows a person or
-        # Unassigned offers a refresh for these pictures.
+        # sidebar refreshes on it, and another window whose view depends on
+        # faces offers a refresh for these pictures.
         server.vault.notify(
             EventType.CHANGED_FACES,
             {

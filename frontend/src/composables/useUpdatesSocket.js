@@ -12,6 +12,7 @@ import { useWsStore } from "../stores/useWsStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useOperationStore } from "../stores/useOperationStore";
@@ -184,6 +185,7 @@ export function useUpdatesSocket({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const selectionStore = useSelectionStore();
+  const projectStore = useProjectStore();
   const searchStore = useSearchStore();
   const operationStore = useOperationStore();
   const snapshotsStore = useSnapshotsStore();
@@ -976,14 +978,25 @@ export function useUpdatesSocket({
     wsStore.addSortChangedExternalIds(ids);
   }
 
-  /** Whether the grid shows a person or Unassigned: pictures by whose faces they hold. */
+  /** Whether faces moved between people can change what the grid shows. */
   function facesDecideTheView() {
+    // Measured against the faces the chosen person holds, in every view.
+    if (sortStore.selectedSort === "CHARACTER_LIKENESS") return true;
     const current = selectionStore.selectedCharacter;
-    return (
-      current != null &&
-      !selectionStore.selectedSet &&
-      String(current) !== ALL_PICTURES_ID &&
-      String(current) !== SCRAPHEAP_PICTURES_ID
+    if (
+      current == null ||
+      selectionStore.selectedSet ||
+      String(current) === SCRAPHEAP_PICTURES_ID
+    ) {
+      return false;
+    }
+    // One person, several, or Unassigned.
+    if (String(current) !== ALL_PICTURES_ID) return true;
+    return !!(
+      filterStore.noCharacterFilter ||
+      selectionStore.selectedFolderFilter?.inbox ||
+      // A picture given to a person joins that person's projects.
+      projectStore.projectViewMode === "project"
     );
   }
 

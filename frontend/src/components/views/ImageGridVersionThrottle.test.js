@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 
@@ -154,6 +155,46 @@ describe("grid version refresh throttle", () => {
     } else {
       expect(gridQueryCount()).toBe(afterInPlace);
     }
+    expect(wrapper.vm.preserveScrollOnNextFetch).toBe(false);
+    wrapper.unmount();
+  });
+
+  // The place a reload keeps belongs to the view it reloads. The next filter
+  // starts at the top, whoever asked for that reload.
+  it.each([
+    [
+      "a scrolled realtime reload",
+      (_vm, gridStore) => {
+        gridStore.wsUpdateKey = Date.now();
+        gridStore.refreshGridVersion();
+      },
+    ],
+    [
+      "a stack change",
+      (vm) => vm.handleLightboxChange({ imageId: 1, fields: { stack: true } }),
+    ],
+  ])("a filter change after %s keeps no place", async (_label, reload) => {
+    const wrapper = mount(ImageGrid, {
+      shallow: true,
+      global: {
+        config: {
+          compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+        },
+      },
+      props: { backendUrl: "/api/v1" },
+    });
+    await settle(3000);
+    wrapper.vm.gridEl.scrollTop = 5000;
+    reload(wrapper.vm, useGridStore());
+    await settle(3000);
+    expect(wrapper.vm.pendingScrollTop).toBe(null);
+
+    wrapper.vm.gridEl.scrollTop = 5000;
+    // The new view's load stays open: a finished one uses its place up.
+    apiGet.mockImplementation(() => new Promise(() => {}));
+    useFilterStore().favouriteOnlyFilter = true;
+    await flushPromises();
+    expect(wrapper.vm.pendingScrollTop).toBe(null);
     wrapper.unmount();
   });
 });

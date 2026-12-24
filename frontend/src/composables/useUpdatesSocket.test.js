@@ -82,7 +82,10 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
+import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
+import { useSortStore } from "../stores/useSortStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
@@ -392,12 +395,26 @@ describe("useUpdatesSocket: faces moved in another window", () => {
     origin_client_id: "another-window",
   };
 
+  // Each opens on All pictures, as those routes do.
   it.each([
-    ["a person", 42],
-    ["Unassigned", "UNASSIGNED"],
-  ])("offer a refresh to a grid that shows %s", (_label, selected) => {
+    ["a person", () => (useSelectionStore().selectedCharacter = 42)],
+    ["Unassigned", () => (useSelectionStore().selectedCharacter = "UNASSIGNED")],
+    [
+      'the "No character" filter',
+      () => (useFilterStore().noCharacterFilter = true),
+    ],
+    [
+      "the Inbox",
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+    ["a project", () => (useProjectStore().projectViewMode = "project")],
+    [
+      "the likeness to a person",
+      () => (useSortStore().selectedSort = "CHARACTER_LIKENESS"),
+    ],
+  ])("offer a refresh to a grid that shows %s", (_label, open) => {
     connect();
-    useSelectionStore().selectedCharacter = selected;
+    open();
     receive(moved);
     expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
   });
@@ -417,6 +434,13 @@ describe("useUpdatesSocket: faces moved in another window", () => {
       selection.selectedCharacter = selected;
       receive(moved);
     }
+    // A set's page leaves the filter out, and "In no set" asks for no person.
+    useFilterStore().noCharacterFilter = true;
+    receive(moved);
+    useFilterStore().noCharacterFilter = false;
+    selection.selectedCharacter = "ALL";
+    useFilterStore().noSetFilter = true;
+    receive(moved);
     selection.selectedCharacter = 42;
     receive({ ...moved, origin_client_id: useWsStore().clientId });
     // Background work names no window.
