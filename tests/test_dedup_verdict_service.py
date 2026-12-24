@@ -3076,6 +3076,52 @@ def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
     assert summary["covers_gaining_tags"] == 0
 
 
+@pytest.mark.parametrize("for_good", [False, True])
+def test_auto_stack_moves_the_cover_off_a_deleted_picture(server, for_good):
+    """The preselected cover went to the Scrapheap or was deleted for good.
+
+    The run stacks what is left under the cover the queue shows.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 3.0},
+        ],
+    )
+    _scan(server)
+
+    def remove(session):
+        picture = session.get(Picture, ids[0])
+        if for_good:
+            session.delete(picture)
+        else:
+            picture.deleted = True
+        session.commit()
+
+    _run(server, remove)
+    page, _total, _cursor = _run(server, tiers.page_queue_in_session, None, None, 0, 10)
+    assert page[0]["cover_picture_id"] == ids[2]
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    assert report["failures"] == []
+    assert report["groups"] == 1
+    assert _picture(server, ids[2]).stack_position == 0
+    assert _picture(server, ids[1]).stack_position == 1
+    # A cover the caller names is still checked: a deleted one is refused.
+    with pytest.raises(DedupVerdictError, match="not an included member"):
+        _run(
+            server,
+            verdicts.apply_stack_verdict_in_session,
+            _only_signature(server),
+            ids[0],
+            [],
+            None,
+        )
+
+
 def test_the_dry_run_moves_a_frozen_cover_where_the_run_moves_it(server):
     """The preview's fallback cover is the member the run makes the cover.
 
