@@ -7911,11 +7911,13 @@ const STACK_FACET_CHUNK = 200;
  *
  * @param {Array<number|string>} pictureIds - any members of the stacks to fix.
  * @param {Object} [options]
- * @param {boolean} [options.ratings] - also take `score` and `favourite` of the
- *   pictures read. Only for pictures this tab just changed on the server: a
- *   star given just before any other read may not be saved yet. A star or heart
- *   given during the read stays, and so does a heart still being saved when the
- *   read starts, and the result of a newer card read.
+ * @param {boolean} [options.ratings] - take `score` and `favourite` of the
+ *   pictures read, and leave the count alone: the server announces that itself,
+ *   after an undo too, and this read may answer later than that one. Only for
+ *   pictures this tab just changed on the server: a star given just before any
+ *   other read may not be saved yet. A star or heart given during the read
+ *   stays, and so does a heart still being saved when the read starts, and the
+ *   result of a newer card read.
  * @returns {Promise<void>}
  */
 async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
@@ -7963,6 +7965,7 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
           score: row?.score,
           favourite: row?.favourite,
         });
+        continue;
       }
       const stackId = getPictureStackId(row);
       if (!stackId) continue;

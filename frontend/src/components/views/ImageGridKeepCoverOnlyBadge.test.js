@@ -385,6 +385,8 @@ describe("the stack badge after a collapse and after its undo", () => {
     const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await wrapper.vm.runKeepCoverOnly();
+      // The server's announcement of the new count.
+      await wrapper.vm.refreshStackFacets([COVER_ID]);
       await vi.advanceTimersByTimeAsync(100);
       expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
       expect(operationStore.ghostPictureIds).toEqual(COPY_IDS);
@@ -665,10 +667,10 @@ describe("the stack badge after a collapse and after its undo", () => {
 
       const [row] = stackRow(1);
       answerRead({ data: [{ ...row, score: 5, favourite: true }] });
-      // The badge shows that the late answer has landed.
-      await vi.waitFor(() =>
-        expect(getStackBadgeCount(cardFor(wrapper.vm, COVER_ID))).toBe(1),
-      );
+      // A timer runs after every step of a promise that is ready, so the late
+      // answer has landed by then.
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(getStackBadgeCount(cardFor(wrapper.vm, COVER_ID))).toBe(5);
       expect(cardFor(wrapper.vm, COVER_ID).score).toBe(3);
       expect(cardFor(wrapper.vm, COVER_ID).favourite).toBeFalsy();
       wrapper.unmount();
