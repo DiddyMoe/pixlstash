@@ -18,11 +18,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pixlstash import cli, plugin_create, plugin_install
 from pixlstash.plugin_install import CAPTIONING, IMAGE, PluginError
+from pixlstash.utils import path_utils
 
 EXAMPLE_STAMP = '''\
 """Hello-world image plugin for PixlStash: stamps "Hello World" on the image."""
@@ -1348,28 +1350,36 @@ def test_the_setup_hint_prints_paths_this_platform_can_type(tmp_path, monkeypatc
     assert hint.count(str(other / "pip")) == 2
 
 
-def test_a_checkout_with_a_space_in_its_path_is_quoted_in_every_cd(tmp_path, capsys):
+@pytest.mark.parametrize("system, quote", [("posix", "'"), ("nt", '"')])
+def test_every_printed_command_is_quoted_for_the_shell_it_is_pasted_in(
+    tmp_path, capsys, monkeypatch, system, quote
+):
+    """cmd.exe takes a single quote as part of the word, not as quoting."""
     checkout = tmp_path / "my plugins"
     folder = checkout / "plugins" / "image" / "edge_glow"
-    hint = plugin_create.dev_setup_hint(_submission(checkout), ["ruff"])
-    cli._report_created(
-        plugin_create.CreateResult(
-            checkout=checkout,
-            folder=folder,
-            module=folder / "edge_glow.py",
-            readme=folder / "README.md",
-            brief=folder / "BRIEF.md",
-            branch="add-edge_glow",
-            kind=IMAGE,
-            name="edge_glow",
-            example="example",
-            forked=True,
-            reused=False,
-        )
+    result = plugin_create.CreateResult(
+        checkout=checkout,
+        folder=folder,
+        module=folder / "edge_glow.py",
+        readme=folder / "README.md",
+        brief=folder / "BRIEF.md",
+        branch="add-edge_glow",
+        kind=IMAGE,
+        name="edge_glow",
+        example="example",
+        forked=True,
+        reused=False,
     )
-    for text in (hint, capsys.readouterr().out):
-        (line,) = [line for line in text.splitlines() if " cd " in line]
-        assert shlex.split(line)[-2:] == ["cd", str(checkout)]
+    submission = _submission(checkout)
+    monkeypatch.setattr(path_utils, "os", SimpleNamespace(name=system))
+    hint = plugin_create.dev_setup_hint(submission, ["ruff"])
+    cli._report_created(result)
+    command = plugin_create.agent_command("claude", result)
+
+    for text in (hint, capsys.readouterr().out, command):
+        assert f"cd {quote}{checkout}{quote}" in text
+    prompt = plugin_create.agent_prompt(result)
+    assert command.endswith(f" && claude {quote}{prompt}{quote}")
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")

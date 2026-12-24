@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -40,6 +39,7 @@ from pixlstash.hub.registry import (
 from pixlstash.hub.schema import HubSchemaTooNewError
 from pixlstash import plugin_create, plugin_install
 from pixlstash.plugin_install import PluginError
+from pixlstash.utils.path_utils import quote_for_shell
 from pixlstash.utils.std_streams import force_utf8_streams
 
 # Exit codes. 0 success, 1 a refusal the user can act on (not a vault, already
@@ -1134,19 +1134,6 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _quote_path(path: str) -> str:
-    """Make *path* safe to paste into a shell prompt.
-
-    Double quotes rather than ``shlex.quote``: these commands are printed on
-    Windows too, where the single quotes shlex emits are literal characters to
-    cmd.exe. Double quotes work in both, and a library folder named "Holiday
-    photos" is the ordinary case, not the exotic one.
-    """
-    if path and not any(char.isspace() or char in "\"'\\$`" for char in path):
-        return path
-    return '"' + path.replace('"', '\\"') + '"'
-
-
 def _print_restore_report(result) -> None:
     """Say what landed where, and how to launch either installation."""
     from pixlstash.services import library_restore_service as restore
@@ -1164,13 +1151,15 @@ def _print_restore_report(result) -> None:
     restored_config = os.path.join(plan.config_dir, restore.SERVER_CONFIG_FILENAME)
     print()
     print("Launch the RESTORED library (this is what starts by default now):")
-    print(f"  pixlstash-server --server-config {_quote_path(restored_config)}")
+    print(f"  pixlstash-server --server-config {quote_for_shell(restored_config)}")
     if not result.had_previous_config:
         print("\nThere was no previous configuration to preserve.")
         return
     print()
     print("Launch your PREVIOUS library, exactly as it was before this restore:")
-    print(f"  pixlstash-server --server-config {_quote_path(plan.preserved_config)}")
+    print(
+        f"  pixlstash-server --server-config {quote_for_shell(plan.preserved_config)}"
+    )
     print()
     print(
         f"The previous {restore.SERVER_CONFIG_FILENAME} and hub.db are in {plan.preserved_dir}."
@@ -1480,7 +1469,7 @@ def _report_created(result: plugin_create.CreateResult) -> None:
     # checks, commits, pushes and opens the pull request. A list of the six
     # commands it runs would be a list of things to get wrong by hand.
     print("Next:")
-    print(f"  1. cd {shlex.quote(str(result.checkout))}")
+    print(f"  1. cd {quote_for_shell(str(result.checkout))}")
     print(f"     Write the plugin:  {result.module.relative_to(result.checkout)}")
     print(f"     Expand the README: {result.readme.relative_to(result.checkout)}")
     if result.kind == plugin_install.CAPTIONING:

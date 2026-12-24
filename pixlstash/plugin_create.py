@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -49,6 +48,7 @@ from pixlstash.plugin_install import (
     builtin_names,
     read_source,
 )
+from pixlstash.utils.path_utils import quote_for_shell
 
 logger = logging.getLogger(__name__)
 
@@ -865,8 +865,8 @@ def agent_command(agent: str, result: CreateResult) -> str:
             f"Choose one of: {', '.join(sorted(AGENTS))}."
         )
     return (
-        f"cd {shlex.quote(str(result.checkout))} && "
-        f"{AGENTS[agent]} {shlex.quote(agent_prompt(result))}"
+        f"cd {quote_for_shell(str(result.checkout))} && "
+        f"{AGENTS[agent]} {quote_for_shell(agent_prompt(result))}"
     )
 
 
@@ -1088,7 +1088,7 @@ def dev_setup_hint(submission: Submission, missing: list[str]) -> str:
     return (
         f"{submission.python} cannot import {', '.join(missing)}, so the "
         "checks cannot run. Give the checkout its own tools:\n"
-        f"  cd {shlex.quote(str(submission.checkout))}\n"
+        f"  cd {quote_for_shell(str(submission.checkout))}\n"
         f"  python -m venv .venv && {pip} install -r requirements-dev.txt\n"
         f"  {pip} install --no-deps pixlstash"
     )
