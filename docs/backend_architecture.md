@@ -7799,6 +7799,8 @@ whole restore and the operation stays `applied`.
   `op_type` in that restore (`(session, operations, direction)`), so a 2 700-row
   batch undo is one call, not 2 700.
 - `direction` is `RESTORE_UNDO` / `RESTORE_REDO`.
+- A hook may return picture ids. `_emit` announces them with the restored ones,
+  because a decision can cover pictures the recorded state does not name.
 - **The op-log core imports no feature module.** Registration lives in the
   feature that owns the `op_type` — `dedup_verdict_service` registers at import
   time and is imported by `routes/dedup.py`, which `Server` mounts at startup.
@@ -8742,7 +8744,8 @@ Every verdict — stack **and** keep-separate — records **exactly one**
   span two units again, after which the clear needs no picture mutation and
   succeeds (records nothing, `batch_id: null`). A keep-separate clear is
   likewise picture-neutral and unrecorded. Every clear path emits the standard
-  `pictures_changed` announcement over the affected members. Because the
+  `pictures_changed` announcement over the affected members, with the copies the
+  decision left out: they can be all that is left of the group. Because the
   verdict's row may leave out members it only renumbered, the clear captures
   every current member of the stacks the recorded state names, and the
   announcement includes the siblings the restore renumbered back.

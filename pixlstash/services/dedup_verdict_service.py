@@ -1406,7 +1406,7 @@ def reopen_verdict_in_session(
         )
 
     member_ids = [int(pid) for pid in json.loads(row.picture_ids or "[]")]
-    event_ids: set[int] = set(member_ids)
+    event_ids = _judged_picture_ids(row)
     unstacked: list[int] = []
     clear_batch: Optional[str] = None
     target_ids: list[int] = []
@@ -1503,6 +1503,15 @@ def reopen_verdict_in_session(
     }
 
 
+def _judged_picture_ids(row: DedupVerdict) -> set[int]:
+    """The pictures of the group *row* decides: those it names and those left out."""
+    return {
+        int(picture_id)
+        for listed in (row.picture_ids, row.excluded_picture_ids)
+        for picture_id in json.loads(listed or "[]")
+    }
+
+
 def _with_verdict(state_json: Optional[str], row: DedupVerdict) -> str:
     """Return a clear operation's state with the decision on *row* added to it.
 
@@ -1562,7 +1571,7 @@ def restore_verdicts_in_session(
     operations: list[Operation],
     direction: str,
     verdict_kind: str = VERDICT_STACKED,
-) -> None:
+) -> set[int]:
     """Reopen (on undo) or re-decide (on redo) the verdicts *operations* recorded.
 
     Registered with the operation log as the post-restore hook for both
@@ -1596,6 +1605,9 @@ def restore_verdicts_in_session(
             spans both verdict kinds: the stack hook must not touch a
             keep-separate row and vice versa - each is reversed only through its
             OWN operation, so nothing is ever undone silently.
+
+    Returns:
+        The pictures of every group reopened or decided again.
     """
     batch_ids = sorted({op.batch_id for op in operations if op.batch_id})
     unbatched = sorted(int(op.id) for op in operations if not op.batch_id and op.id)
@@ -1612,12 +1624,13 @@ def restore_verdicts_in_session(
             unbatched,
         )
     if not batch_ids:
-        return
+        return set()
 
     is_redo = direction == operation_log_service.RESTORE_REDO
     now = datetime.now(timezone.utc)
     reopened_at = None if is_redo else now
     signatures: list[str] = []
+    judged: set[int] = set()
     for start in range(0, len(batch_ids), ID_CHUNK):
         chunk = batch_ids[start : start + ID_CHUNK]
         for row in session.exec(
@@ -1641,8 +1654,9 @@ def restore_verdicts_in_session(
                 row.decided_at = now
             session.add(row)
             signatures.append(str(row.signature))
+            judged |= _judged_picture_ids(row)
     if not signatures:
-        return
+        return set()
     for start in range(0, len(signatures), ID_CHUNK):
         chunk = signatures[start : start + ID_CHUNK]
         for group in session.exec(
@@ -1657,13 +1671,14 @@ def restore_verdicts_in_session(
         "decided" if is_redo else "the queue",
         batch_ids,
     )
+    return judged
 
 
 def restore_reopens_in_session(
     session: Session,
     operations: list[Operation],
     direction: str,
-) -> None:
+) -> set[int]:
     """Re-decide (on undo) or re-clear (on redo) what a clear operation reopened.
 
     Registered as the post-restore hook for :data:`OP_TYPE_REOPEN`. The
@@ -1686,6 +1701,9 @@ def restore_reopens_in_session(
     of the verdict hook (§22.10): the stamp means "when this decision last
     became live", and the Decided page sorts by it descending, so the
     just-restored decision surfaces where the user looks for it.
+
+    Returns:
+        The pictures of every group reopened or decided again.
     """
     batch_ids = sorted({op.batch_id for op in operations if op.batch_id})
     unbatched = sorted(int(op.id) for op in operations if not op.batch_id and op.id)
@@ -1700,7 +1718,7 @@ def restore_reopens_in_session(
             unbatched,
         )
     if not batch_ids:
-        return
+        return set()
 
     is_undo = direction == operation_log_service.RESTORE_UNDO
     now = datetime.now(timezone.utc)
@@ -1708,6 +1726,7 @@ def restore_reopens_in_session(
         for operation in operations:
             _swap_verdict_of_clear(session, operation, is_undo)
     signatures: list[str] = []
+    judged: set[int] = set()
     for start in range(0, len(batch_ids), ID_CHUNK):
         chunk = batch_ids[start : start + ID_CHUNK]
         for row in session.exec(
@@ -1720,6 +1739,7 @@ def restore_reopens_in_session(
                 row.reopened_at = now
             session.add(row)
             signatures.append(str(row.signature))
+            judged |= _judged_picture_ids(row)
     if not signatures:
         logger.warning(
             "[dedup-verdict] %s: no verdict carries reopen_batch_id in %s; "
@@ -1727,7 +1747,7 @@ def restore_reopens_in_session(
             direction,
             batch_ids,
         )
-        return
+        return set()
     for start in range(0, len(signatures), ID_CHUNK):
         chunk = signatures[start : start + ID_CHUNK]
         for group in session.exec(
@@ -1746,6 +1766,7 @@ def restore_reopens_in_session(
         "decided" if is_undo else "the queue",
         batch_ids,
     )
+    return judged
 
 
 def _still_poses_a_decision(session: Session, group_id: int) -> bool:

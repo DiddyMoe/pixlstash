@@ -1795,6 +1795,74 @@ def test_a_clear_of_a_carried_decision_takes_no_stack_apart():
         _teardown(temp_dir, server)
 
 
+def test_a_reopened_group_is_announced_by_the_copies_left_out_of_the_stack():
+    """Both stacked pictures are gone for good, and two left-out copies remain.
+
+    Other windows count the queue again when they hear of a changed picture, and
+    the copies are the only pictures of the group that are left to name.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+    real_notify = server.vault.notify
+    announced: set[int] = set()
+
+    def capture(event_type, data=None):
+        if isinstance(data, dict) and not data.get("fields"):
+            announced.update(data.get("picture_ids") or [])
+        return real_notify(event_type, data)
+
+    def lose_the_stacked(session):
+        session.execute(delete(DedupGroup))
+        session.execute(delete(Picture).where(Picture.id.in_(members[:2])))
+        session.commit()
+
+    try:
+        (members,) = _add_exact_groups(server, count=1, members=4)
+        _rescan(server)
+        (whole,) = (
+            group["signature"]
+            for group in client.get(GROUPS_URL).json()["groups"]
+            if len(group["candidates"]) == 4
+        )
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": whole,
+                "cover_picture_id": members[0],
+                "excluded_picture_ids": members[2:],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        _run(server, lose_the_stacked)
+        _rescan(server)
+        left = _run(
+            server,
+            lambda session: session.exec(
+                select(DedupVerdict.signature).where(DedupVerdict.signature != whole)
+            ).one(),
+        )
+
+        server.vault.notify = capture
+        named = {}
+        for step, url, body in (
+            ("undo", f"{API}/operations/undo", {}),
+            ("redo", f"{API}/operations/redo", {}),
+            ("clear", REOPEN_URL, {"signature": left}),
+        ):
+            announced.clear()
+            response = client.post(url, json=body)
+            assert response.status_code == 200, response.text
+            reopened = _verdict_row(server, left).reopened_at is not None
+            named[step] = (reopened, set(members[2:]) <= announced)
+
+        assert named == {
+            "undo": (True, True),
+            "redo": (False, True),
+            "clear": (True, True),
+        }
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_a_clear_leaves_another_decision_made_at_the_same_time():
     """A redo of one gesture stamps all its decisions with one time.
 
