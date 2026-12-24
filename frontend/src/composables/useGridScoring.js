@@ -9,6 +9,7 @@ import {
 } from "../api/pictures";
 import { setStackMemberPosition } from "../api/stacks";
 import { getPictureId } from "../utils/media.js";
+import { getPictureStackId, rawRows } from "../utils/stack.js";
 import { toggleScore } from "../utils/utils.js";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
@@ -27,27 +28,90 @@ const MAX_INSERT_IDS = 1000;
 const BULK_WRITE_CHUNK = 1000;
 
 /**
- * Send a selection in requests of at most BULK_WRITE_CHUNK, which share one
- * batch id and so are one undo. Stops at the first request that fails.
+ * Cut a selection into parts of at most BULK_WRITE_CHUNK. The members of one
+ * stack stay in one part, also when that makes it longer: the server picks the
+ * new cover of a stack from the pictures of one request.
  *
- * @param {Array} items
- * @param {(chunk: Array, batchId: string) => Promise} send
- * @returns {Promise<{stored: Array, error: *}>} the items of the requests that
- *   were answered, and what stopped the rest (null when nothing did).
+ * @param {string[]} keys - picture ids.
+ * @param {Array<Object>} images - the cards, which know their stack.
+ * @returns {string[][]}
  */
-async function sendInChunks(items, send) {
-  const batchId = newOperationBatchId();
-  const stored = [];
-  for (let i = 0; i < items.length; i += BULK_WRITE_CHUNK) {
-    const chunk = items.slice(i, i + BULK_WRITE_CHUNK);
-    try {
-      await send(chunk, batchId);
-    } catch (error) {
-      return { stored, error };
-    }
-    stored.push(...chunk);
+function cutIntoParts(keys, images) {
+  if (keys.length <= BULK_WRITE_CHUNK) return [keys];
+  const stackOf = new Map(
+    rawRows(images).map((img) => [
+      getPictureId(img?.id),
+      getPictureStackId(img),
+    ]),
+  );
+  const groups = new Map();
+  for (const key of keys) {
+    const stackId = stackOf.get(key);
+    const name = stackId == null ? key : `stack ${stackId}`;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(key);
   }
-  return { stored, error: null };
+  const parts = [];
+  let part = [];
+  for (const group of groups.values()) {
+    if (part.length && part.length + group.length > BULK_WRITE_CHUNK) {
+      parts.push(part);
+      part = [];
+    }
+    part.push(...group);
+  }
+  parts.push(part);
+  return parts;
+}
+
+/**
+ * Make the function that sends one field (stars or hearts) of a selection in
+ * parts, which share one batch id and so are one undo. It stops at the first
+ * request that fails.
+ *
+ * A picture belongs to the newest gesture that named it: a part leaves out the
+ * pictures the user changed again while it waited. The server would not notice
+ * otherwise. It sees no change in the newer request and then stores the older.
+ * A newer change that is refused gives its pictures back.
+ *
+ * @param {import("vue").Ref<Array<Object>>} images - the cards.
+ * @returns {(keys: string[], send: Function) => Promise<{stored: string[],
+ *   left: string[], error: *}>} `send(part, batchId, isNewest)` makes one
+ *   request. `left` are the pictures that were not stored and that no newer
+ *   gesture took; `error` is what stopped the rest, or null.
+ */
+function createPartSender(images) {
+  const newest = new Map();
+  return async function sendInParts(keys, send) {
+    const gesture = Symbol("gesture");
+    const isNewest = (key) => newest.get(key) === gesture;
+    const older = new Map(keys.map((key) => [key, newest.get(key)]));
+    for (const key of keys) newest.set(key, gesture);
+
+    const batchId = newOperationBatchId();
+    const stored = new Set();
+    let error = null;
+    try {
+      for (const whole of cutIntoParts(keys, images.value)) {
+        const part = whole.filter(isNewest);
+        if (!part.length) continue;
+        await send(part, batchId, isNewest);
+        for (const key of part) stored.add(key);
+      }
+    } catch (e) {
+      error = e;
+    }
+    const mine = keys.filter(isNewest);
+    for (const key of mine) {
+      if (stored.has(key) || !older.get(key)) newest.delete(key);
+      else newest.set(key, older.get(key));
+    }
+    return {
+      stored: [...stored],
+      left: mine.filter((key) => !stored.has(key)),
+      error,
+    };
+  };
 }
 
 /** "1,000 of 2,500 pictures", for a selection that was stored in part. */
@@ -100,6 +164,8 @@ export function useGridScoring({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const noticeStore = useNoticeStore();
+  const sendScores = createPartSender(allGridImages);
+  const sendHearts = createPartSender(allGridImages);
 
   // SCORING
   // ============================================================
@@ -109,7 +175,7 @@ export function useGridScoring({
       return;
     }
     const newScore = toggleScore(img.score, n);
-    applyScore(img, newScore);
+    await applyScore(img, newScore);
   }
 
   // ---- Guest scoring helpers ----
@@ -648,12 +714,17 @@ export function useGridScoring({
     // current multi-selection in some paths. Skip that next WS refresh.
     skipNextWsRefresh.value = true;
 
-    const scoresPayload = {};
-    for (const [id, score] of entries) {
-      scoresPayload[String(id)] = Number(score);
-    }
-
-    dropSkipIfUnchanged(await applyScores(scoresPayload));
+    const scores = new Map(
+      entries.map(([id, score]) => [String(id), Number(score)]),
+    );
+    const { error } = await sendScores([...scores.keys()], async (part) => {
+      dropSkipIfUnchanged(
+        await applyScores(
+          Object.fromEntries(part.map((key) => [key, scores.get(key)])),
+        ),
+      );
+    });
+    if (error) throw error;
     drawScores(entries, options);
   }
 
@@ -819,30 +890,30 @@ export function useGridScoring({
         .map((img) => [String(img.id), img]),
     );
 
-    const entries = [];
+    const scores = new Map();
     for (const id of ids) {
       const key = String(id);
       const img = gridById.get(key);
       if (!img) continue;
       const current = Number(img.score || 0);
-      const nextScore = toggleScore(current, targetScore);
-      entries.push([key, nextScore]);
+      scores.set(key, toggleScore(current, targetScore));
     }
 
-    if (!entries.length) return;
+    if (!scores.size) return;
 
-    const { stored, error } = await sendInChunks(
-      entries,
-      async (chunk, batchId) => {
+    const { stored, error } = await sendScores(
+      [...scores.keys()],
+      async (part, batchId) => {
+        const entries = part.map((key) => [key, scores.get(key)]);
         // As in applyScoresByEntries: the scores are drawn here, not by a
         // refetch. Every request has its own echo to skip.
         skipNextWsRefresh.value = true;
         dropSkipIfUnchanged(
-          await applyScores(Object.fromEntries(chunk), { batchId }),
+          await applyScores(Object.fromEntries(entries), { batchId }),
         );
         // Now, not after the last request: a picture rated again while the
         // later ones run keeps that newer rating.
-        drawScores(chunk, { updateSort: false, emitRefreshSidebar: false });
+        drawScores(entries, { updateSort: false, emitRefreshSidebar: false });
       },
     );
     // The scores are on the cards. This moves the cards and refreshes the
@@ -850,14 +921,14 @@ export function useGridScoring({
     if (stored.length) drawScores([]);
     if (error) {
       console.error(
-        `Failed to rate the selection: ${stored.length} of ${entries.length} stored`,
+        `Failed to rate the selection: ${stored.length} of ${scores.size} stored`,
         error,
       );
       skipNextWsRefresh.value = false;
       noticeStore.error(
         `${
           stored.length
-            ? `Rated only ${shareOf(stored.length, entries.length)}.`
+            ? `Rated only ${shareOf(stored.length, scores.size)}.`
             : "Couldn't set that score."
         } ${errorDetail(error)}`,
         { key: "score-set" },
@@ -895,33 +966,30 @@ export function useGridScoring({
       allGridImages.value = apply(allGridImages.value);
     };
     mark(() => on);
-    // By stack: two requests can each move the cover of a stack they share, and
-    // the way back is to the cover before the first of them.
-    const covers = new Map();
-    const { stored, error } = await sendInChunks(
+    const covers = [];
+    const { stored, left, error } = await sendHearts(
       [...keys],
-      async (chunk, batchId) => {
+      async (part, batchId, isNewest) => {
         skipNextWsRefresh.value = true;
-        const body = await setPicturesFavourite(chunk.map(Number), on, {
+        const body = await setPicturesFavourite(part.map(Number), on, {
           batchId,
         });
         dropSkipIfUnchanged(body);
-        for (const c of body?.covers_changed ?? []) {
-          const first = covers.get(c.stack_id) ?? c;
-          covers.set(c.stack_id, {
-            ...c,
-            previous_cover_id: first.previous_cover_id,
-          });
-        }
+        covers.push(...(body?.covers_changed ?? []));
         // "Favourites only" is the one view an unfavourite throws a picture
         // out of. Now, not after the last request: a picture hearted again
         // while the later ones run stays.
         if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
-          removeImagesById(chunk);
+          removeImagesById(part.filter(isNewest));
         }
       },
     );
-    reportCoverChanges([...covers.values()]);
+    reportCoverChanges(covers);
+    if (left.length) {
+      // Not stored, and no newer change took them over: as they were.
+      const back = new Set(left);
+      mark((key, now) => (back.has(key) ? (before.get(key) ?? !on) : now));
+    }
     if (error) {
       console.error(
         `Failed to set favourite: ${stored.length} of ${keys.size} stored`,
@@ -929,12 +997,6 @@ export function useGridScoring({
         error,
       );
       skipNextWsRefresh.value = false;
-      // Put back only what was not stored and still shows this change: a heart
-      // the user set while the requests ran is newer.
-      const kept = new Set(stored);
-      mark((key, now) =>
-        kept.has(key) || now !== on ? now : (before.get(key) ?? !on),
-      );
       noticeStore.error(
         `${
           stored.length

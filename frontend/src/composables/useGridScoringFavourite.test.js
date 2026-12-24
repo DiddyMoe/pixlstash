@@ -196,30 +196,104 @@ describe("hearting a large selection", () => {
     expect(h.skipNextWsRefresh.value).toBe(false);
   });
 
-  it("offers the first cover back when two requests move one stack's", async () => {
+  // The server picks a stack's new cover from the pictures of one request, so
+  // a stack cut in two ended with another cover than one request gives.
+  it("keeps the members of one stack in one request", async () => {
     const h = makeHarness();
+    h.allGridImages.value = ids.map((id) => ({
+      id,
+      favourite: false,
+      stack_id: id === 1 || id === 1001 ? 7 : null,
+    }));
+    await h.scoring.setFavourite(ids, true);
+    const parts = setPicturesFavourite.mock.calls.map(([part]) => part);
+    expect(parts.map((part) => part.length)).toEqual([1000, 1000, 500]);
+    expect(parts[0]).toEqual(expect.arrayContaining([1, 1001]));
+    expect(parts.flat().sort((x, y) => x - y)).toEqual(ids);
+  });
+
+  it("sends a stack of more than 1,000 pictures whole", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = ids.map((id) => ({
+      id,
+      favourite: false,
+      stack_id: id > 500 && id <= 1700 ? 7 : null,
+    }));
+    await h.scoring.setFavourite(ids, true);
+    expect(
+      setPicturesFavourite.mock.calls.map(([part]) => part.length),
+    ).toEqual([500, 1200, 800]);
+  });
+
+  // The server sees no change in the newer request, as the older one has not
+  // reached that picture yet. So the older one has to leave it out.
+  it.each([true, false])(
+    "leaves out a picture the user changed again (hearting: %s)",
+    async (on) => {
+      const h = makeHarness();
+      h.allGridImages.value = ids.map((id) => ({ id, favourite: !on }));
+      setPicturesFavourite.mockImplementationOnce(async () => {
+        await h.scoring.setFavourite([2400], !on);
+        return { updated_ids: [1] };
+      });
+      await h.scoring.setFavourite(ids, on);
+      const { calls } = setPicturesFavourite.mock;
+      expect(calls.map(([part]) => part.length)).toEqual([1000, 1, 1000, 499]);
+      expect(calls[3][0]).not.toContain(2400);
+      expect(h.allGridImages.value.filter((c) => c.favourite !== on)).toEqual([
+        { id: 2400, favourite: !on },
+      ]);
+    },
+  );
+
+  it("still sends a picture when the newer change to it is refused", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [{ id: 2400, favourite: false }];
     setPicturesFavourite
-      .mockResolvedValueOnce({
-        updated_ids: [1],
-        covers_changed: [{ stack_id: 7, picture_id: 1, previous_cover_id: 5 }],
+      .mockImplementationOnce(async () => {
+        await h.scoring.setFavourite([2400], false);
+        return { updated_ids: [1] };
       })
-      .mockResolvedValueOnce({
-        updated_ids: [1001],
-        covers_changed: [
-          { stack_id: 7, picture_id: 1001, previous_cover_id: 1 },
-        ],
+      .mockRejectedValueOnce(new Error("refused"));
+    await h.scoring.setFavourite(ids, true);
+    expect(setPicturesFavourite.mock.calls[3][0]).toContain(2400);
+    expect(h.hearts()).toEqual([true]);
+  });
+
+  it("puts a heart back when it was left out and the newer change is refused", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [{ id: 1500, favourite: false }];
+    let newer;
+    let refuse;
+    setPicturesFavourite
+      .mockImplementationOnce(async () => {
+        newer = h.scoring.setFavourite([1500], false);
+        return { updated_ids: [1] };
+      })
+      .mockImplementationOnce(
+        () => new Promise((_, reject) => (refuse = reject)),
+      )
+      .mockResolvedValueOnce({ updated_ids: [1001] })
+      .mockImplementationOnce(async () => {
+        refuse(new Error("refused"));
+        await newer;
+        return { updated_ids: [2001] };
       });
     await h.scoring.setFavourite(ids, true);
-    await useNoticeStore()
-      .notices.find((n) => n.key === "favourite-cover")
-      .action.handler();
-    expect(setStackMemberPosition).toHaveBeenCalledTimes(1);
-    expect(setStackMemberPosition).toHaveBeenCalledWith(
-      7,
-      5,
-      0,
-      expect.anything(),
-    );
+    expect(setPicturesFavourite.mock.calls[2][0]).not.toContain(1500);
+    expect(h.hearts()).toEqual([false]);
+  });
+
+  it("keeps a picture in Favourites only that was hearted again at once", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [1, 2].map((id) => ({ id, favourite: true }));
+    useFilterStore().favouriteOnlyFilter = true;
+    setPicturesFavourite.mockImplementationOnce(async () => {
+      await h.scoring.setFavourite([2], true);
+      return { updated_ids: [1, 2] };
+    });
+    await h.scoring.setFavourite([1, 2], false);
+    expect(h.allGridImages.value).toEqual([{ id: 2, favourite: true }]);
   });
 });
 

@@ -196,6 +196,28 @@ describe("rating a large selection", () => {
     ]);
   });
 
+  // The server sees no change in "no stars" on a picture it holds unrated, as
+  // the older gesture has not reached it yet. So the older one leaves it out.
+  it.each([
+    ["one picture", (h) => h.scoring.applyScore({ id: 2400 }, 0)],
+    ["a selection", (h) => h.scoring.applyScoresForSelection([2400], 0)],
+  ])("leaves out a picture rated again as %s", async (_, rateAgain) => {
+    const h = harness();
+    applyScores.mockImplementationOnce(async () => {
+      await rateAgain(h);
+      return { updated_ids: [1] };
+    });
+    await h.scoring.applyScoresForSelection(ids, 4);
+    const sent = applyScores.mock.calls.map(([scores]) => scores);
+    expect(sent.map((scores) => Object.keys(scores).length)).toEqual([
+      1000, 1, 1000, 499,
+    ]);
+    expect(sent[3]).not.toHaveProperty("2400");
+    expect(
+      h.allGridImages.value.filter((c) => c.score !== 4).map((c) => c.id),
+    ).toEqual([2400]);
+  });
+
   it("moves the rated cards when the grid is sorted by score", async () => {
     const h = harness();
     Object.assign(useSortStore(), {
