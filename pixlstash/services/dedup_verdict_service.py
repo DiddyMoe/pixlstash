@@ -160,9 +160,10 @@ logger = get_logger(__name__)
 # pictures: clearing a still-standing *stacked* verdict dissolves the verdict's
 # stack (restoring the recorded pre-verdict stack state) and that mutation must
 # be undoable like every other stack mutation. A clear that touches no picture
-# (keep-separate, or a stack the user already dissolved by hand) still records
-# nothing - see :func:`reopen_verdict_in_session` for why that line is where
-# the old "no second confusing way to re-decide" concern now lives.
+# (keep-separate, a stack the user already dissolved by hand, or a decision a
+# scan carried over to what is left of its group) still records nothing - see
+# :func:`reopen_verdict_in_session` for why that line is where the old "no
+# second confusing way to re-decide" concern now lives.
 OP_TYPE_STACK = "dedup.stack"
 OP_TYPE_KEEP_SEPARATE = "dedup.keep_separate"
 OP_TYPE_REOPEN = "dedup.reopen"
@@ -1188,12 +1189,8 @@ def _verdict_stack_still_standing(session: Session, row: DedupVerdict) -> bool:
     re-offer - mutating either arrangement would fight the user.
     """
     if row.stack_id is None:
-        logger.warning(
-            "[dedup-verdict] stacked verdict for signature=%s carries no "
-            "stack_id; treating its stack as already dissolved and clearing "
-            "the memory only",
-            row.signature,
-        )
+        # A row that a scan carried over names no stack: the stack belongs to
+        # the decision it was copied from.
         return False
     member_ids = [int(pid) for pid in json.loads(row.picture_ids or "[]")]
     if not member_ids:

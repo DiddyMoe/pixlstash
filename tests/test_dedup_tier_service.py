@@ -2632,12 +2632,27 @@ def _stored_memberships(server):
     return _run(server, read)
 
 
-def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(server):
+def _run_requested_scan_in_one_session(server, policy):
+    progress = _run(server, tiers.request_scan_in_session, policy, None)
+    return _run(server, DedupScanTask.run_scan_in_session, progress["scan_id"])
+
+
+@pytest.mark.parametrize("folder_size, status", [(3, "complete"), (4, "partial")])
+@pytest.mark.parametrize(
+    "run_scan", [_run_requested_scan, _run_requested_scan_in_one_session]
+)
+def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(
+    server, monkeypatch, run_scan, folder_size, status
+):
     """A part of a group, stored while the buckets still chain, gets no decision.
 
     A row for the part would outlive a clear of the finished group and answer
-    for the same pictures later, when the group has shrunk to that part.
+    for the same pictures later, when the group has shrunk to that part. A
+    folder too large for one bucket makes the scan partial, and a partial scan
+    keeps the stored parts.
     """
+    monkeypatch.setattr(tiers, "MAX_BUCKET_MEMBERS", 3)
+    unlike = ("f" * 16, "0" * 8 + "f" * 8, "0f" * 8, "3c" * 8)[:folder_size]
     ids = _seed(
         server,
         [
@@ -2647,27 +2662,36 @@ def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(server):
                 (PHASH_ONE_BIT, 100, "/b/two.png"),
                 (PHASH_FOUR_BITS, 200, "/b/three.png"),
                 (PHASH_FOUR_BITS, 200, "/b/four.png"),
+                *(
+                    (phash, 300 + index, f"/large/{index}.png")
+                    for index, phash in enumerate(unlike)
+                ),
             )
         ],
     )
     near = TierPolicy(near_enabled=True)
 
-    def scan():
-        """Scan, then return the one stored group: signature, resolved."""
-        assert _run_requested_scan(server, near)["status"] == "complete"
-        ((signature, resolved),) = _run(
-            server,
-            lambda session: session.exec(
-                select(DedupGroup.signature, DedupGroup.resolved)
-            ).all(),
-        )
-        return signature, resolved
+    def scan(*picture_ids):
+        """Scan, then return the group of these pictures: signature, resolved."""
+        assert run_scan(server, near)["status"] == status
 
-    whole, _resolved = scan()
+        def read(session):
+            for group in session.exec(select(DedupGroup)).all():
+                members = session.exec(
+                    select(tiers.DedupGroupMember.picture_id).where(
+                        tiers.DedupGroupMember.group_id == group.id
+                    )
+                ).all()
+                if set(members) == set(picture_ids):
+                    return group.signature, group.resolved
+            raise AssertionError(f"no group of {picture_ids}")
+
+        return _run(server, read)
+
+    whole, _resolved = scan(*ids[:4])
     _run(server, verdicts.apply_keep_separate_in_session, whole, None)
     _soft_delete(server, ids[3])
-    left, resolved = scan()
-    assert _stored_memberships(server) == [ids[:3]]
+    left, resolved = scan(*ids[:3])
     assert resolved
     decided = _run(
         server, lambda session: session.exec(select(DedupVerdict.signature)).all()
@@ -2675,9 +2699,8 @@ def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(server):
     assert sorted(decided) == sorted([whole, left])
 
     _run(server, verdicts.reopen_verdict_in_session, left)
-    _soft_delete(server, ids[2])
-    _signature, resolved = scan()
-    assert _stored_memberships(server) == [ids[:2]]
+    _soft_delete(server, ids[0])
+    _signature, resolved = scan(*ids[1:3])
     assert not resolved
 
 

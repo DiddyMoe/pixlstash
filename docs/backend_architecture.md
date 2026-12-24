@@ -8286,18 +8286,21 @@ would make the deck an N+1 on the one query the queue page is measured by
   decision history survives.
 
   **What is left of a decided group keeps the decision.** A group that loses a
-  picture has a new signature, so a scan gives it a verdict row of its own once
-  all its groups are stored (`carry_verdicts_in_session`). The row copies the
+  picture has a new signature, so a scan gives it a verdict row of its own as its
+  last step (`carry_verdicts_in_session`). The row copies the
   decision of the smallest larger group that held all of its pictures (by picture
   id). When that one was cleared, nothing is copied and the group is asked. A
   `stacked` verdict is copied only while a picture that was left out is in the
   group and the stacked ones still share a stack. Every row stands for itself: a
   clear changes only the row it names, and a group that has a row, live or
   cleared, keeps it. The copy has the same `batch_id`, so an undo of the decision
-  reopens every row it made. It runs at the end of a scan, because a near scan
-  stores parts of a group while its buckets still chain, and a row for such a
-  part would outlive a clear of the group. Pinned by
-  `test_a_decision_holds_for_what_is_left_of_a_group` and
+  reopens every row it made. It has no `stack_id`: a clear of a copy only asks
+  about its group again. The stack stays, and the clear records no operation.
+  Only the groups the scan ended with get a copy. A near scan also stores parts
+  of a group while its buckets still chain, a partial scan keeps those parts, and
+  a row for such a part would outlive a clear of the group. Pinned by
+  `test_a_decision_holds_for_what_is_left_of_a_group`,
+  `test_a_clear_of_a_carried_decision_takes_no_stack_apart` and
   `test_a_scan_gives_an_older_decision_to_its_finished_groups_only`.
 
   **The size co-key is not optional.** Identity has to match detection: tier 1

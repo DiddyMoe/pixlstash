@@ -1627,8 +1627,8 @@ def test_a_clear_of_one_part_of_a_split_group_reaches_no_other_decision():
     """Two parts of one stacked group each hold the decision for themselves.
 
     Deleting the picture that joined them splits the group in two. A clear of
-    one part leaves the whole decision and the other part decided, and an undo
-    of the clear gives back that one part and the stack.
+    one part leaves the whole decision and the other part decided, and moves no
+    picture out of the stack they share.
     """
     temp_dir, client, server, _ids, _token, _set_id = _env()
 
@@ -1721,11 +1721,76 @@ def test_a_clear_of_one_part_of_a_split_group_reaches_no_other_decision():
         reopened = client.post(REOPEN_URL, json={"signature": before[part][0]})
         assert reopened.status_code == 200, reopened.text
         assert decisions() == {**before, part: (before[part][0], False)}
-
-        undone = client.post(f"{API}/operations/undo", json={})
-        assert undone.status_code == 200, undone.text
-        assert decisions() == before
         assert stacked_pictures() == in_a_stack
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_of_a_carried_decision_takes_no_stack_apart():
+    """The pair was stacked first and the third copy added, as one gesture.
+
+    What is left after a deletion names the pair only, and so does the first
+    stacking. A clear asks about what is left again, and undoes neither.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    def group_of(*picture_ids, decided):
+        for group in client.get(GROUPS_URL, params={"decided": decided}).json()[
+            "groups"
+        ]:
+            if {c["picture_id"] for c in group["candidates"]} == set(picture_ids):
+                return group["signature"]
+        raise AssertionError(f"no group of {picture_ids}, decided={decided}")
+
+    def stack(signature, **body):
+        response = client.post(
+            STACK_URL,
+            json={"signature": signature, "batch_id": "cli-one-gesture", **body},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["stack_id"]
+
+    def make_copies(session):
+        original = session.get(Picture, pair[0])
+        for picture_id in later:
+            picture = session.get(Picture, picture_id)
+            picture.pixel_sha = original.pixel_sha
+            picture.size_bytes = original.size_bytes
+            session.add(picture)
+        session.commit()
+
+    try:
+        (pair,) = _add_exact_groups(server, count=1)
+        (later,) = _add_exact_groups(server, count=1, sha_prefix="later")
+        rescan()
+        stack(group_of(*pair, decided=False))
+        _run(server, make_copies)
+        rescan()
+        whole = group_of(*pair, *later, decided=False)
+        stack_id = stack(whole, excluded_picture_ids=[later[1]])
+        deleted = client.delete(f"{API}/pictures/{later[0]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+        left = group_of(*pair, later[1], decided=True)
+
+        reopened = client.post(REOPEN_URL, json={"signature": left})
+
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["batch_id"] is None
+        assert _run(
+            server, lambda session: [session.get(Picture, i).stack_id for i in pair]
+        ) == [stack_id, stack_id]
+        assert group_of(*pair, later[1], decided=False) == left
+        assert _verdict_row(server, whole).reopened_at is None
     finally:
         _teardown(temp_dir, server)
 
@@ -1838,9 +1903,9 @@ def test_every_undo_past_a_clear_changes_its_own_decision_only(first_cleared):
         assert state() == (both, True)
 
         second_cleared = "whole" if first_cleared == "left" else "left"
-        # The first clear takes the stack apart. The second finds none.
         post(REOPEN_URL, signature=signatures[first_cleared])
-        assert state() == ({second_cleared: "stacked"}, False)
+        # Only the clear of the decision that made the stack takes it apart.
+        assert state() == ({second_cleared: "stacked"}, first_cleared == "left")
         post(REOPEN_URL, signature=signatures[second_cleared])
         assert state() == ({}, False)
 
@@ -1857,12 +1922,12 @@ def test_every_undo_past_a_clear_changes_its_own_decision_only(first_cleared):
         while client.get(f"{API}/operations/undo-state").json()["can_undo"]:
             post(f"{API}/operations/undo")
             undone.append(state())
-        given_back = ({first_cleared: "stacked"}, True)
+        given_back = ({"whole": "stacked"}, True)
         assert undone == [
             ({"left": "keep_separate"}, False),  # the second stack
             ({"left": "keep_separate"}, False),  # the restore
             ({}, False),  # the keep separate
-            given_back,  # the first clear
+            given_back,  # the clear of the whole group
             given_back,  # the delete
             ({}, False),  # the first stack
         ]

@@ -1941,7 +1941,9 @@ def verdict_signatures_in_session(
     return found
 
 
-def carry_verdicts_in_session(session: Session, scan_id: Optional[int]) -> int:
+def carry_verdicts_in_session(
+    session: Session, scan_id: Optional[int], signatures: set[str]
+) -> int:
     """Give what is left of a decided group the decision it already has.
 
     A signature names one exact set of files, so a decided group that loses a
@@ -1950,15 +1952,21 @@ def carry_verdicts_in_session(session: Session, scan_id: Optional[int]) -> int:
     group that held all of its pictures, as a new row. When that smallest group
     was cleared, nothing is carried and the group is asked. From then on the row
     stands for itself: a clear changes only the row it names. The ``batch_id``
-    is copied, so an undo of the decision still reaches every row it made.
+    is copied, so an undo of the decision still reaches every row it made. The
+    ``stack_id`` is not: the stack belongs to the decision itself, so a clear of
+    a carried row takes no stack apart.
 
     A ``stacked`` verdict only says something about the pictures left out of the
     stack. It is carried while one of those is in the group and the stacked ones
     still share a stack.
 
-    Call it once the scan has stored all its groups. A near scan stores parts of
-    a group while its buckets still chain, and a row for such a part would keep
-    answering for it after the whole group is cleared.
+    Args:
+        session: The session of the scan's last step.
+        scan_id: The scan whose groups are looked at.
+        signatures: The groups the scan ended with. A near scan also stores parts
+            of a group while its buckets still chain, and a partial scan keeps
+            those. A row for such a part would keep answering for it after the
+            whole group is cleared.
 
     Returns:
         The number of verdicts added. The caller commits.
@@ -1974,6 +1982,8 @@ def carry_verdicts_in_session(session: Session, scan_id: Optional[int]) -> int:
             DedupGroup.signature.not_in(select(DedupVerdict.signature)),
         )
     ).all():
+        if signature not in signatures:
+            continue
         group_ids[signature] = group_id
         stack_of.setdefault(signature, {})[picture_id] = stack_id
     if not group_ids:
@@ -2041,7 +2051,6 @@ def carry_verdicts_in_session(session: Session, scan_id: Optional[int]) -> int:
                     if verdict.cover_picture_id in member_ids
                     else None
                 ),
-                stack_id=verdict.stack_id,
                 batch_id=verdict.batch_id,
                 decided_at=verdict.decided_at,
             )
@@ -3228,6 +3237,7 @@ def run_scan_now_in_session(
     scope = scope or DedupScope()
     prune_stale_groups_in_session(session)
     found = 0
+    signatures: set[str] = set()
     for tier in iter_tiers(policy):
         if tier is DedupTier.EXACT:
             groups = find_exact_groups_in_session(session, scope)
@@ -3236,7 +3246,8 @@ def run_scan_now_in_session(
         else:
             groups = find_embedding_groups_in_session(session, policy, scope)
         found += persist_groups_in_session(session, groups)
-    found -= carry_verdicts_in_session(session, None)
+        signatures.update(group.signature for group in groups)
+    found -= carry_verdicts_in_session(session, None, signatures)
     session.commit()
     return {
         "scope": scope.as_dict(),

@@ -148,7 +148,8 @@ class DedupVerdict(LibraryScoped, table=True):
         excluded_picture_ids: JSON list of members the user left out of the
             stack (the design's X key). Empty for keep-separate.
         cover_picture_id: The cover the user confirmed or chose.
-        stack_id: The stack the members landed in, for a ``stacked`` verdict.
+        stack_id: The stack the members landed in, for a ``stacked`` verdict. NULL
+            on a row a scan carried over to what is left of a decided group.
         batch_id: The operation-log batch this verdict was recorded under; bulk
             auto-stack shares one batch id across every group so N stacks
             reverse with a single undo.
