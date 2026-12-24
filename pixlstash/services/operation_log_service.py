@@ -139,6 +139,11 @@ FACET_PROJECTS = "projects"
 FACET_PROJECT_ID = "project_id"
 FACET_CHARACTERS = "characters"
 FACET_PENDING_CHARACTER_ID = "pending_character_id"
+# The stack value of one picture in a clear of a duplicate decision also holds
+# ``dedup_verdict``: a copy of that decision, which ``dedup_verdict_service``
+# puts in ``before_state``, and in ``after_state`` when the clear is undone. A
+# restore of the pictures ignores it, so a reader here takes only the keys it
+# knows.
 FACET_STACK = "stack"
 # Key of a stored stack value: the stacks whose renumbered members the row left
 # out, which the restore rebuilds (:func:`_resequence_stacks`). A stack value
