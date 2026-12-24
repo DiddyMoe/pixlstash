@@ -8277,6 +8277,16 @@ would make the deck an N+1 on the one query the queue page is measured by
   `reopened_at` marks a verdict as no longer live; the row is kept so the
   decision history survives.
 
+  **What is left of a decided group keeps the decision.** A group that loses a
+  picture has a new signature, so `persist_groups_in_session` gives it a verdict
+  row of its own. It copies the newest decision made on a larger group that held
+  all of its pictures (by picture id), with the same `batch_id` and `decided_at`,
+  so an undo covers both rows, and so does a clear (`_carried_rows`). A cleared
+  decision is not carried, and a group with a row of its own, live or cleared,
+  keeps that. A `stacked` verdict is carried only while a picture that was left
+  out is in the group and the stacked ones still share a stack. Pinned by
+  `test_a_decision_holds_for_what_is_left_of_a_group`.
+
   **The size co-key is not optional.** Identity has to match detection: tier 1
   groups on `(pixel_sha, size_bytes)` precisely because the digest is sampled
   above 128 KiB. A signature over the digest alone was not injective over groups

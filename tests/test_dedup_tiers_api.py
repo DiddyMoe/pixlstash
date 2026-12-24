@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import select
+from sqlmodel import delete, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, PictureStack
@@ -1537,6 +1537,82 @@ def test_undo_returns_a_kept_separate_group_to_the_queue():
         assert _run(
             server, lambda session: [session.get(Picture, pid).stack_id for pid in ids]
         ) == [None, None, None]
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_decision_holds_for_what_is_left_of_a_group():
+    """Deleting one picture of a decided group does not ask about the rest again.
+
+    What is left has a signature of its own, so the scan carries the decision
+    over: for pictures kept apart, and for a copy left out of a stack. A clear
+    takes back the whole decision, so the first group is open as well once its
+    third picture returns.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    try:
+        pair = _signature(client)
+        apart, stacked = _add_exact_groups(server, count=2, members=3)
+        _rescan(server)
+        signature_of = {
+            group["candidates"][0]["picture_id"]: group["signature"]
+            for group in client.get(GROUPS_URL).json()["groups"]
+        }
+        kept = client.post(
+            KEEP_SEPARATE_URL, json={"signature": signature_of[apart[0]]}
+        )
+        assert kept.status_code == 200, kept.text
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": signature_of[stacked[0]],
+                "cover_picture_id": stacked[0],
+                "excluded_picture_ids": [stacked[2]],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        assert _signatures(client) == {pair}
+
+        for picture_id in (apart[2], stacked[1]):
+            deleted = client.delete(f"{API}/pictures/{picture_id}")
+            assert deleted.status_code == 200, deleted.text
+        rescan()
+
+        assert _signatures(client) == {pair}
+        decided = client.get(GROUPS_URL, params={"decided": True}).json()
+        left = {
+            tuple(sorted(c["picture_id"] for c in group["candidates"])): group
+            for group in decided["groups"]
+        }
+        stacked_left = (stacked[0], stacked[2])
+        assert {ids: group["verdict"] for ids, group in left.items()} == {
+            tuple(apart[:2]): "keep_separate",
+            stacked_left: "stacked",
+        }
+
+        for group in left.values():
+            reopened = client.post(REOPEN_URL, json={"signature": group["signature"]})
+            assert reopened.status_code == 200, reopened.text
+        restored = client.post(
+            f"{API}/pictures/scrapheap/restore", json={"picture_ids": [apart[2]]}
+        )
+        assert restored.status_code == 200, restored.text
+        rescan()
+        assert _signatures(client) == {
+            pair,
+            signature_of[apart[0]],
+            left[stacked_left]["signature"],
+        }
     finally:
         _teardown(temp_dir, server)
 

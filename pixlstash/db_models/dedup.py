@@ -137,6 +137,8 @@ class DedupVerdict(LibraryScoped, table=True):
     same signature and resolves the group immediately instead of asking again.
     A "keep separate" verdict is permanent until :attr:`reopened_at` is stamped
     from the Stacks view.
+    What is left of a decided group after a picture is deleted has a signature
+    of its own, and the scan gives it a row with the same decision.
 
     Attributes:
         signature: The group signature this verdict covers. Unique.

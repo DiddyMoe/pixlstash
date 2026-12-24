@@ -1941,6 +1941,99 @@ def verdict_signatures_in_session(
     return found
 
 
+def _carry_verdicts_in_session(session: Session, groups: list[DetectedGroup]) -> int:
+    """Give what is left of a decided group the decision it already has.
+
+    A signature names one exact set of files, so a decided group that loses a
+    picture comes back under a signature no verdict knows. A group without a row
+    of its own takes the newest decision made on a larger group that held all of
+    its pictures, as a row of its own under the same batch. The Decided page, a
+    clear and an undo then treat it like the original. A decision that was
+    cleared is not carried, and a group with a row of its own, live or cleared,
+    keeps that.
+
+    A ``stacked`` verdict only says something about the pictures left out of the
+    stack. It is carried while one of those is in the group and the stacked ones
+    still share a stack.
+
+    Returns:
+        The number of verdicts added. The caller commits.
+    """
+    by_signature = {group.signature: group for group in groups}
+    signatures = sorted(by_signature)
+    for start in range(0, len(signatures), ID_CHUNK):
+        for signature in session.exec(
+            select(DedupVerdict.signature).where(
+                DedupVerdict.signature.in_(signatures[start : start + ID_CHUNK])
+            )
+        ).all():
+            del by_signature[signature]
+    if not by_signature:
+        return 0
+
+    larger = session.exec(
+        select(DedupVerdict)
+        .where(
+            func.json_array_length(DedupVerdict.picture_ids)
+            + func.json_array_length(DedupVerdict.excluded_picture_ids)
+            > 2
+        )
+        .order_by(DedupVerdict.decided_at.desc(), DedupVerdict.id.desc())
+    ).all()
+    decided: dict[int, list[tuple[DedupVerdict, set[int], set[int]]]] = {}
+    for verdict in larger:
+        included = set(json.loads(verdict.picture_ids))
+        excluded = set(json.loads(verdict.excluded_picture_ids))
+        for picture_id in included | excluded:
+            decided.setdefault(picture_id, []).append((verdict, included, excluded))
+
+    carried = 0
+    for signature, group in by_signature.items():
+        member_ids = set(group.picture_ids)
+        verdict, included, excluded = next(
+            (
+                entry
+                for entry in decided.get(group.members[0].id, [])
+                if member_ids < entry[1] | entry[2]
+            ),
+            (None, set(), set()),
+        )
+        if verdict is None or verdict.reopened_at is not None:
+            continue
+        if verdict.verdict == VERDICT_STACKED:
+            stack_units = {
+                member.stack_id or -member.id
+                for member in group.members
+                if member.id in included
+            }
+            if member_ids <= included or len(stack_units) > 1:
+                continue
+        session.add(
+            DedupVerdict(
+                signature=signature,
+                verdict=verdict.verdict,
+                picture_ids=json.dumps(sorted(member_ids & included)),
+                excluded_picture_ids=json.dumps(sorted(member_ids & excluded)),
+                cover_picture_id=(
+                    verdict.cover_picture_id
+                    if verdict.cover_picture_id in member_ids
+                    else None
+                ),
+                stack_id=verdict.stack_id,
+                batch_id=verdict.batch_id,
+                decided_at=verdict.decided_at,
+            )
+        )
+        carried += 1
+    if carried:
+        session.flush()
+        logger.info(
+            "[dedup] %d group(s) keep the decision made before they lost a picture",
+            carried,
+        )
+    return carried
+
+
 def persist_groups_in_session(
     session: Session,
     groups: list[DetectedGroup],
@@ -1951,7 +2044,9 @@ def persist_groups_in_session(
     Upserting rather than inserting is what makes a rescan idempotent: the same
     files produce the same signature, so the row is refreshed in place and the
     queue does not grow duplicates of its own. A group whose signature already
-    carries a live verdict is stored ``resolved=True`` and never re-asked.
+    carries a live verdict, or that is what is left of a decided group
+    (:func:`_carry_verdicts_in_session`), is stored ``resolved=True`` and never
+    re-asked.
 
     The writes are set-based: one lookup per chunk of signatures, one insert for
     the new groups, one update for the stored ones, and one delete and one
@@ -1961,6 +2056,7 @@ def persist_groups_in_session(
     """
     if not groups:
         return 0
+    _carry_verdicts_in_session(session, groups)
     resolved_signatures = verdict_signatures_in_session(
         session, (group.signature for group in groups)
     )

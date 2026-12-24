@@ -1325,6 +1325,33 @@ def _members_of_stacks(session: Session, stack_state: dict[str, dict]) -> list[i
     ]
 
 
+def _carried_rows(session: Session, row: DedupVerdict) -> list[DedupVerdict]:
+    """The other live rows that hold the decision on *row*.
+
+    A scan gives what is left of a decided group a row of its own, with the same
+    batch and time (``dedup_tier_service._carry_verdicts_in_session``). The groups
+    of one bulk gesture can share both, but not a picture.
+    """
+
+    def pictures(verdict: DedupVerdict) -> set[int]:
+        return set(json.loads(verdict.picture_ids)) | set(
+            json.loads(verdict.excluded_picture_ids)
+        )
+
+    return [
+        other
+        for other in session.exec(
+            select(DedupVerdict).where(
+                DedupVerdict.batch_id == row.batch_id,
+                DedupVerdict.decided_at == row.decided_at,
+                DedupVerdict.signature != row.signature,
+                DedupVerdict.reopened_at.is_(None),
+            )
+        ).all()
+        if pictures(row) & pictures(other)
+    ]
+
+
 def reopen_verdict_in_session(
     session: Session,
     signature: str,
@@ -1337,6 +1364,8 @@ def reopen_verdict_in_session(
 
     Stamps ``reopened_at`` rather than deleting the row: the decision history
     is worth keeping, and a reopened verdict is simply no longer live.
+    A decision a scan carried over to what is left of a group has several rows,
+    and all of them are cleared together (:func:`_carried_rows`).
 
     **Clearing a still-standing stacked verdict also dissolves its stack.**
     The open queue only offers groups whose live members span two or more
@@ -1443,14 +1472,19 @@ def reopen_verdict_in_session(
         event_ids.update(target_ids)
         event_ids.update(touched)
 
-    row.reopened_at = datetime.now(timezone.utc)
-    if clear_batch:
-        row.reopen_batch_id = clear_batch
-    session.add(row)
-    group = session.exec(
-        select(DedupGroup).where(DedupGroup.signature == signature)
-    ).first()
-    if group is not None:
+    cleared = [row, *_carried_rows(session, row)]
+    reopened_at = datetime.now(timezone.utc)
+    for verdict in cleared:
+        verdict.reopened_at = reopened_at
+        if clear_batch:
+            verdict.reopen_batch_id = clear_batch
+        session.add(verdict)
+    groups = session.exec(
+        select(DedupGroup).where(
+            DedupGroup.signature.in_([verdict.signature for verdict in cleared])
+        )
+    ).all()
+    for group in groups:
         group.resolved = False
         session.add(group)
 
@@ -1479,8 +1513,9 @@ def reopen_verdict_in_session(
                 signature,
                 clear_batch,
             )
-            row.reopen_batch_id = None
-            session.add(row)
+            for verdict in cleared:
+                verdict.reopen_batch_id = None
+                session.add(verdict)
             clear_batch = None
             unstacked = []
         else:
@@ -1499,7 +1534,9 @@ def reopen_verdict_in_session(
         "signature": signature,
         "previous_verdict": row.verdict,
         "reopened_at": row.reopened_at,
-        "group_returned_to_queue": group is not None,
+        "group_returned_to_queue": any(
+            group.signature == signature for group in groups
+        ),
         "batch_id": clear_batch,
         "unstacked_picture_ids": unstacked,
         "event_picture_ids": sorted(event_ids),
