@@ -7816,6 +7816,8 @@ async function refreshGridImage(imageId, options = {}) {
   // The card as the read found it, to tell a local edit made during the read
   // (a star or a heart) from a value the read is meant to replace.
   const before = { ...allGridImages.value[startIdx] };
+  // A heart is drawn before it is saved, so this read can still miss it.
+  const heartUnsaved = isFavouriteBeingSaved(dId);
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
@@ -7841,6 +7843,7 @@ async function refreshGridImage(imageId, options = {}) {
         }
       }
     }
+    if (heartUnsaved) merged.favourite = current.favourite;
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
       ...merged,

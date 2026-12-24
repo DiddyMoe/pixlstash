@@ -21,6 +21,7 @@ import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useOperationStore } from "../../stores/useOperationStore.js";
+import { useWsStore } from "../../stores/useWsStore.js";
 import { getStackBadgeCount, shouldShowStackBadge } from "../../utils/stack.js";
 
 const apiGet = vi.fn();
@@ -483,6 +484,41 @@ describe("the stack badge after a collapse and after its undo", () => {
       }),
     );
     await wrapper.vm.runKeepCoverOnly();
+
+    // The stars show that the read was used. The heart is the person's.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(5),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    answerHeart({ data: { updated_ids: [COVER_ID] } });
+    expect(await saved).toBe(true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("keeps a heart that is still being saved when a new description re-reads the card", async () => {
+    const wrapper = await mountGrid();
+    let answerHeart;
+    apiPost.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerHeart = resolve;
+        }),
+    );
+    const saved = wrapper.vm.setFavourite([COVER_ID], true);
+    expect(answerHeart).toBeTypeOf("function");
+
+    // The card is read before the heart is stored, so the read has none.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes(`/pictures/${COVER_ID}/metadata`)
+          ? { id: COVER_ID, score: 5, favourite: false }
+          : [],
+      }),
+    );
+    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [COVER_ID] };
 
     // The stars show that the read was used. The heart is the person's.
     await vi.waitFor(() =>
