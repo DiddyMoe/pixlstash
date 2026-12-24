@@ -27,6 +27,7 @@ import tempfile
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -37,6 +38,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureStack,
     Project,
 )
 from pixlstash.server import Server
@@ -48,6 +50,7 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
 )
+from tests.utils import API_PREFIX, quiesce_background_work
 
 
 @pytest.fixture
@@ -531,3 +534,68 @@ def test_unknown_project_id_is_rejected(server, kind):
     status, entity_projects, p1_id = _run(server, scenario)
     assert status == 404
     assert entity_projects == [p1_id]
+
+
+def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(server):
+    """They wait for a face, as new files dropped on the person do, and those
+    join at once. So does a stack's member without a face: a stack moves as a
+    unit. A lone picture without a face was not assigned, and stays out."""
+    quiesce_background_work(server)
+
+    def seed(session):
+        project = Project(name="waiting")
+        person = Character(name="waiting")
+        stack = PictureStack(name="waiting")
+        names = ("read", "waiting", "stacked", "stacked_no_face", "no_face")
+        pictures = {name: Picture(file_path=f"{name}.jpg") for name in names}
+        session.add_all([project, person, stack, *pictures.values()])
+        session.flush()
+        set_character_projects(session, person, [project.id])
+        for position, name in enumerate(("stacked", "stacked_no_face")):
+            pictures[name].stack_id = stack.id
+            pictures[name].stack_position = position
+        session.add(
+            Face(
+                picture_id=pictures["read"].id,
+                frame_index=0,
+                face_index=0,
+                bbox=[0, 0, 10, 10],
+            )
+        )
+        for name in ("stacked_no_face", "no_face"):
+            session.add(
+                Face(picture_id=pictures[name].id, frame_index=0, face_index=-1)
+            )
+        session.commit()
+        return project.id, person.id, {name: pictures[name].id for name in names}
+
+    project_id, person_id, ids = _run(server, seed)
+
+    def joined():
+        return {
+            name
+            for name, pic_id in ids.items()
+            if project_id in _run(server, _memberships, pic_id)
+        }
+
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+
+    assigned = client.post(
+        f"{API_PREFIX}/characters/{person_id}/faces",
+        json={
+            "picture_ids": [
+                ids[name] for name in ("read", "waiting", "stacked", "no_face")
+            ]
+        },
+    )
+
+    assert assigned.status_code == 200, assigned.text
+    assert joined() == {"read", "waiting", "stacked", "stacked_no_face"}
+
+    undone = client.post(f"{API_PREFIX}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert joined() == set()

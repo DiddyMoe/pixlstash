@@ -257,6 +257,7 @@ def create_router(server) -> APIRouter:
                     # could choose a different person under another reducer.
                     faces_to_assign.append(face)
             selection_picture_ids = []
+            waiting_picture_ids = []
             if picture_ids:
                 selection_picture_ids = expand_picture_ids_to_stacks(
                     session, picture_ids
@@ -370,6 +371,7 @@ def create_router(server) -> APIRouter:
                             # Extraction not yet run; defer assignment until it does.
                             pic = session.get(Picture, pic_id)
                             if pic is not None:
+                                waiting_picture_ids.append(int(pic_id))
                                 pic.pending_character_id = character_id
                                 session.add(pic)
                         continue
@@ -436,9 +438,17 @@ def create_router(server) -> APIRouter:
                 # Issue #125: a character may belong to several projects, so the
                 # newly assigned pictures join *all* of them. Reading the primary
                 # FK here would leave them out of every secondary project.
-                assigned_picture_ids = [
-                    int(face.picture_id) for face in unique_faces if face.picture_id
-                ]
+                # Pictures that still wait for their faces join now, as an import
+                # onto the person does: nothing joins them once a face is found.
+                joined = {int(face.picture_id) for face in unique_faces}
+                joined.update(waiting_picture_ids)
+                # A stack moves as a unit, its members without a face too.
+                joined.update(
+                    set(expand_picture_ids_to_stacks(session, joined)).intersection(
+                        selection_picture_ids
+                    )
+                )
+                assigned_picture_ids = sorted(joined)
                 project_ids = character_project_ids(session, character_id)
                 if assigned_picture_ids and project_ids:
                     reconcile_entity_projects_change(
