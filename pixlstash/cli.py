@@ -644,11 +644,11 @@ def _add_plugin_parsers(groups: argparse._SubParsersAction) -> None:
     submit_parser.add_argument(
         "--dir",
         dest="directory",
-        default=plugin_create.DEFAULT_CHECKOUT,
+        default=None,
         metavar="PATH",
         help=(
             "The checkout holding the plugin (default: ./"
-            f"{plugin_create.DEFAULT_CHECKOUT})."
+            f"{plugin_create.DEFAULT_CHECKOUT}, or the checkout you are in)."
         ),
     )
     submit_parser.add_argument(
@@ -1516,7 +1516,11 @@ def _report_agent_command(agent: str, result: plugin_create.CreateResult) -> Non
 
 def _cmd_plugins_submit(args: argparse.Namespace) -> int:
     """Run the checks, commit the plugin, push it and open the pull request."""
-    submission = plugin_create.find_submission(Path(args.directory), args.name)
+    directory = Path(args.directory or plugin_create.DEFAULT_CHECKOUT)
+    if args.directory is None and not directory.exists() and Path(".git").exists():
+        # The steps `plugins create` prints run this from inside the checkout.
+        directory = Path.cwd()
+    submission = plugin_create.find_submission(directory, args.name)
     print(f"Plugin:  {submission.folder}")
     print(f"Branch:  {submission.branch}")
 

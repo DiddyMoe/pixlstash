@@ -249,10 +249,7 @@ def obtain_checkout(directory: Path, *, fork: bool) -> tuple[bool, bool]:
         try:
             # Everything after `--` reaches `git clone`, so this is one command
             # for fork, clone, `origin` = the fork and `upstream` = here.
-            _run(
-                ["gh", "repo", "fork", PLUGINS_REPO, "--clone", "--", str(directory)],
-                cwd=directory.parent,
-            )
+            _run(["gh", "repo", "fork", PLUGINS_REPO, "--clone", "--", str(directory)])
             return True, False
         except PluginError as exc:
             # A fork that cannot be made is not a reason to stop: the clone
@@ -890,7 +887,8 @@ def create(
     saying to fork and a separate guess about what that meant.
     """
     check_name(name, kind)
-    directory = directory.expanduser()
+    # Absolute, because the result is printed as a `cd` to paste anywhere.
+    directory = directory.expanduser().absolute()
     example = example or DEFAULT_EXAMPLES[kind]
     branch = branch or f"add-{name}"
     if readiness is None:
@@ -995,7 +993,9 @@ def find_submission(directory: Path, name: str | None = None) -> Submission:
     two-command flow becomes one you have to remember arguments for.  An
     explicit *name* wins, for a checkout branched by hand.
     """
-    directory = directory.expanduser()
+    # Absolute, because the checks run in the checkout with an interpreter named
+    # by its path, and a relative path would be looked up from there.
+    directory = directory.expanduser().absolute()
     if not (directory / ".git").exists():
         raise PluginError(
             f"{directory} is not a checkout of {PLUGINS_REPO}. Pass --dir, or "
@@ -1106,23 +1106,31 @@ def run_checks(submission: Submission) -> list[str]:
 
 
 def commit(submission: Submission, message: str) -> None:
-    """Stage the plugin folder and nothing else, then commit it.
+    """Commit the plugin folder and nothing else, unless that is already done.
 
-    Staged by path rather than with ``git add -A``: the checkout is the
-    contributor's, may hold work of their own, and the repository takes one
+    By path rather than with ``git add -A``: the checkout is the contributor's,
+    may hold work of their own, staged or not, and the repository takes one
     plugin per pull request.
     """
     relative = submission.folder.relative_to(submission.checkout).as_posix()
     _run(["git", "add", "--", relative], cwd=submission.checkout)
-    staged = _run(
-        ["git", "diff", "--cached", "--name-only"], cwd=submission.checkout
-    ).split()
-    if not staged:
+    if _run(
+        ["git", "diff", "--cached", "--name-only", "--", relative],
+        cwd=submission.checkout,
+    ).strip():
+        _run(["git", "commit", "-m", message, "--", relative], cwd=submission.checkout)
+        return
+    # Nothing new to commit is normal after a push that failed, or a commit
+    # made by hand. It is only wrong when the branch does not carry the plugin.
+    if not _run(
+        ["git", "rev-list", "--max-count=1", "HEAD"]
+        + ["--not", "--glob=refs/remotes/*/main", "--", relative],
+        cwd=submission.checkout,
+    ).strip():
         raise PluginError(
-            f"nothing to commit in {relative}: it is already committed, or "
-            "unchanged since the last commit."
+            f"nothing to commit in {relative}: {submission.branch} has no "
+            "change to it that is not on main already."
         )
-    _run(["git", "commit", "-m", message], cwd=submission.checkout)
 
 
 def push(submission: Submission) -> None:
