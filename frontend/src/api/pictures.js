@@ -555,13 +555,17 @@ export async function movePicturesToLibrary(pictureIds, libraryUuid, batchId) {
  *
  * @param {Array<number|string>} pictureIds
  * @param {string} direction - `"cw"`, `"ccw"` or `"180"`.
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body.
  */
-export async function rotatePictures(pictureIds, direction) {
-  return unwrap(apiClient.post(`/pictures/rotate`, {
-    picture_ids: pictureIds,
-    direction,
-  }));
+export async function rotatePictures(pictureIds, direction, batchId) {
+  return unwrap(
+    apiClient.post(
+      `/pictures/rotate`,
+      { picture_ids: pictureIds, direction },
+      operationBatchHeaders(batchId),
+    ),
+  );
 }
 
 /**
@@ -994,12 +998,27 @@ export async function getExportStatus(taskId) {
 }
 
 /**
+ * Stop a running export (Abort), or drop one that has already ended.
+ * @param {string} taskId
+ * @returns {Promise<Object>} the response body: the task's `status` when the
+ *   cancel arrived.
+ */
+export async function cancelExport(taskId) {
+  return unwrap(apiClient.post(
+    `/pictures/export/cancel/${encodeURIComponent(taskId)}`,
+  ));
+}
+
+/**
  * Download a finished export.
  *
  * This is the one read whose response METADATA matters: the server names the
  * ZIP in `Content-Disposition`, and a body-only return would silently rename
  * every download to the fallback. The header is parsed here so the envelope
  * still does not escape this layer.
+ *
+ * No timeout: a request timeout counts the whole body, and a large archive
+ * takes longer than the client's default to arrive.
  *
  * @param {string} downloadUrl - the path from {@link getExportStatus}.
  * @returns {Promise<{blob: Blob, filename: string}>} the archive and the name
@@ -1008,6 +1027,7 @@ export async function getExportStatus(taskId) {
 export async function downloadExport(downloadUrl) {
   const res = await apiClient.get(`${downloadUrl}`, {
     responseType: "blob",
+    timeout: 0,
   });
   let filename = "pixlstash_export.zip";
   const disposition = res.headers["content-disposition"];
@@ -1025,6 +1045,9 @@ export async function downloadExport(downloadUrl) {
 /**
  * Download one picture's original media bytes.
  *
+ * No timeout, as for {@link downloadExport}: a long video takes longer than
+ * the client's default to arrive.
+ *
  * @param {number|string} id
  * @param {string} format - file extension without a leading dot.
  * @param {Object} [options]
@@ -1038,13 +1061,15 @@ export async function downloadPicture(
 ) {
   const ext = String(format || "").replace(/^\./, "").toLowerCase();
   if (!id || !ext) throw new Error("Picture id and format are required");
-  const query =
-    version === undefined || version === null
-      ? ""
-      : `?v=${encodeURIComponent(version)}`;
+  // `original=1` asks for the stored bytes. Without it the server sends a
+  // format no browser draws (HEIC, TIFF) as the JPEG or PNG it displays.
+  const params = new URLSearchParams({ original: "1" });
+  if (version !== undefined && version !== null) {
+    params.set("v", String(version));
+  }
   return unwrap(apiClient.get(
-    `/pictures/${id}.${encodeURIComponent(ext)}${query}`,
-    { responseType: "blob" },
+    `/pictures/${id}.${encodeURIComponent(ext)}?${params}`,
+    { responseType: "blob", timeout: 0 },
   ));
 }
 

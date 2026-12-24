@@ -26,7 +26,10 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_character_id,
     is_truthy_flag,
 )
-from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
+from pixlstash.utils.service.export_utils import (
+    EXPORT_CANCEL_LOCK,
+    EXPORT_OPTION_PARAMS,
+)
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -72,6 +75,12 @@ class ExportStatusResponse(BaseModel):
     # only caller that can ever have a folder task is the one that named the
     # folder in the first place and has nothing to learn from it coming back.
     opened: Optional[bool] = None
+
+
+class ExportCancelResponse(BaseModel):
+    # The task's status when the cancel arrived. Same rule as the status
+    # route: no host path, picture id or filename.
+    status: str
 
 
 class ExportSelection(BaseModel):
@@ -250,8 +259,8 @@ def register_routes(router, server):
         export reads the PredicateFilter, set_mode, sort, descending and
         face_cluster through the search; the rest are checked as for the
         listing, all but reference_character_id. The keys that may reach
-        ``Picture.find`` are the listing's, and the task lists only when the
-        export names no ``query`` either.
+        ``Picture.find`` are the listing's, since a search ranks only what the
+        listing returns for the view.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -283,8 +292,6 @@ def register_routes(router, server):
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
-        if params.get("query"):
-            return
         # The listing's own key check, on the request as the task lists it.
         select_pictures_for_listing(
             server=server,
@@ -334,8 +341,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -424,8 +432,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -759,5 +768,39 @@ def register_routes(router, server):
         return FileResponse(
             task["file_path"],
             filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(discard_export, task_id, task),
         )
+
+    @router.post(
+        "/pictures/export/cancel/{task_id}",
+        summary="Cancel export job",
+        description=(
+            "Stops a running export before its next picture. A ZIP export "
+            "removes the part it built; a folder export keeps the files it "
+            "already wrote and does not open the folder. An export that has "
+            "already ended is dropped with its ZIP. A folder export that has "
+            "written every picture is too late to stop and answers completed. "
+            "Only the credential that "
+            "started the export may cancel it; any other gets the 404 an "
+            "unknown task id gets."
+        ),
+        response_model=ExportCancelResponse,
+    )
+    def cancel_export(request: Request, task_id: str):
+        task = owned_export(request, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        with EXPORT_CANCEL_LOCK:
+            status = task["status"]
+            # A folder export past its last cancel check is opening the
+            # folder. It runs on, and the status poll or the sweep collects it.
+            too_late = status == "in_progress" and task.get("finishing")
+            if too_late:
+                status = "completed"
+            else:
+                task["cancel_requested"] = True
+        if status != "in_progress" and not too_late:
+            discard_export(task_id, task)
+        logger.info("Export %s... cancel requested while %s", task_id[:8], status)
+        return {"status": status}
