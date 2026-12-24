@@ -59,11 +59,11 @@ def _setup():
     return temp_dir, client, server
 
 
-def _upload_picture(client, filename="Bad1.png"):
+def _upload_picture(client, filename="Bad1.png", name=None):
     img_path = os.path.join(PICTURES_DIR, filename)
     with open(img_path, "rb") as f:
         result = upload_pictures_and_wait(
-            client, [("file", (filename, f, "image/png"))]
+            client, [("file", (name or filename, f, "image/png"))]
         )
     assert result["status"] == "completed"
     return result["results"][0]["picture_id"]
@@ -1740,11 +1740,15 @@ def test_a_selection_named_in_the_body_exports_to_a_folder():
     try:
         chosen = _upload_picture(client, "Bad1.png")
         _upload_picture(client, "Bad2.png")
+        # 94 characters, so NTFS holds it, but 274 bytes: too long for a Linux
+        # folder. The picture and its sidecar take the same cut name.
+        long_named = _upload_picture(client, "Changed1.png", name="画" * 90 + ".png")
         destination = os.path.join(temp_dir.name, "destination")
         os.makedirs(destination)
         params = {
             "destination": destination,
             "caption_mode": "none",
+            "bbox_mode": "coco-json",
             "use_original_file_names": "true",
         }
 
@@ -1755,12 +1759,18 @@ def test_a_selection_named_in_the_body_exports_to_a_folder():
             resp = client.post(
                 "/pictures/export/folder/selection",
                 params=params,
-                json={"picture_ids": [chosen]},
+                json={"picture_ids": [chosen, long_named]},
             )
             assert resp.status_code == 200, resp.text
             _wait_for_export(client, resp.json()["task_id"])
 
-        assert [os.path.splitext(n)[0] for n in os.listdir(destination)] == ["Bad1"]
+        cut = "画" * 79
+        assert sorted(os.listdir(destination)) == [
+            "Bad1.json",
+            "Bad1.png",
+            f"{cut}.json",
+            f"{cut}.png",
+        ]
         # The folder export's checks on the destination still apply.
         resp = client.post(
             "/pictures/export/folder/selection",
