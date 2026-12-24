@@ -38,6 +38,7 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -84,11 +85,14 @@ from pixlstash.server import Server
 from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads, model_mover
-from pixlstash.services import model_shelf_service, model_workflow_sets, stack_detector
+from pixlstash.services import model_shelf_service, model_workflow_sets
+from pixlstash.services import model_folder_scanner, stack_detector
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import JUNCTION_TAG
 from pixlstash.services.model_mover import SHELF_IO_LOCK
+from pixlstash.services.run_importer import RunImporter
 from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -122,6 +126,7 @@ _SHELF_ROUTES = (
     ("PUT", "/api/v1/favourites"),
     ("GET", "/api/v1/workflow-operations"),
     ("PUT", "/api/v1/workflow-operations/{operation}"),
+    ("POST", "/api/v1/workflow-operations/{operation}/steps"),
     ("GET", "/api/v1/models/workflow-sets"),
     ("POST", "/api/v1/models/workflow-sets"),
     ("PATCH", "/api/v1/models/workflow-sets/{set_id}"),
@@ -1890,6 +1895,71 @@ def test_a_share_token_cannot_choose_an_operation_menu(shelf_env):
     assert menu["character_sheet"]["listed"] == []
     r = owner.put(f"{API}/workflow-operations/character_sheet", json=body)
     assert r.json()["operations"]["character_sheet"]["listed"] == ["manual:mine"]
+
+
+_STEPS_GRAPH = {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+    "2": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0]}},
+    "3": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+}
+
+
+def test_the_steps_say_what_a_graph_lacks_and_where_the_guide_is(
+    shelf_env, monkeypatch
+):
+    """Wrong if the guide's address is given on the desktop window's own port,
+    which changes with the install, or withheld on the configured one."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [(s["id"], s["done"]) for s in body["steps"]] == [
+        ("picture", True),
+        ("mask-node", False),
+        ("mask-wire", False),
+        ("save", False),
+    ]
+    assert body["steps"][1]["node_id"] == "2"
+    path = "/guide/build-workflows?view=docs&task=inpaint"
+    assert body["guide_path"] == path
+
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    config = shelf_env.server._server_config
+    # A TestClient arrives on port 80.
+    for port, expected in ((9537, None), (80, path)):
+        monkeypatch.setitem(config, "port", port)
+        r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+        assert r.json()["guide_path"] == expected, port
+
+
+def test_the_steps_refuse_what_they_cannot_read(shelf_env):
+    url = f"{API}/workflow-operations/inpaint/steps"
+    owner = shelf_env.owner
+    many = {str(n): {"class_type": "Note", "inputs": {}} for n in range(2001)}
+    assert owner.post(url, json={"graph": many}).status_code == 413
+    for body in (
+        {"graph": {"1": {"class_type": 3}}},
+        {"graph": []},
+        {"graph": _STEPS_GRAPH, "extra": 1},
+    ):
+        assert owner.post(url, json=body).status_code == 422, body
+    # A shelf id is digits, and Python refuses to read more than 4300 of them.
+    loader = {"class_type": "UNETLoader", "inputs": {"unet_name": "9" * 5000}}
+    sheet = f"{API}/workflow-operations/object_sheet/steps"
+    assert owner.post(sheet, json={"graph": {"1": loader}}).status_code == 422
+    unknown = f"{API}/workflow-operations/upscale/steps"
+    assert owner.post(unknown, json={"graph": _STEPS_GRAPH}).status_code == 422
+
+
+def test_a_share_token_cannot_ask_for_the_steps(shelf_env):
+    """The negative direction, with the owner's own call as the control."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    token = mint_read_token(shelf_env.owner, "steps global token")
+    client = bearer_client(shelf_env.server, token)
+    assert client.get(f"{API}/pictures").status_code == 200
+    body = {"graph": _STEPS_GRAPH}
+    assert client.post(url, json=body).status_code == 403
+    assert shelf_env.owner.post(url, json=body).status_code == 200
 
 
 def test_a_model_hide_with_no_library_writes_nothing(shelf_env):
@@ -4777,6 +4847,30 @@ def test_a_crashed_scan_reports_failed_rather_than_looking_slow(
     assert row["last_checked"] is None, row
 
 
+def test_a_scan_counts_the_links_it_skipped(shelf_env, tmp_path, monkeypatch):
+    """``system`` stands in for ``/etc``. A link skipped on a folder's first
+    scan gets no row, so the folder's answer is the one place to count it."""
+    system = tmp_path / "system"
+    system.mkdir()
+    write_adapter(system / "inside.safetensors")
+    monkeypatch.setattr(
+        model_folder_scanner, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+    )
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    try:
+        (folder / "inside.safetensors").symlink_to(system / "inside.safetensors")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(folder)})
+    assert r.status_code == 200, r.text
+
+    row = _await_scan(shelf_env, r.json()["id"])
+    assert row["scan_status"] == "completed", row
+    assert row["skipped_links"] == 1, row
+
+
 def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp_path):
     """SQLite reuses rowids, so a remembered scan outliving its folder would let
     a folder registered later inherit a previous one's outcome."""
@@ -4785,7 +4879,7 @@ def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp
 
     r = shelf_env.owner.delete(f"{API}/model-folders/{folder_id}")
     assert r.status_code == 200, r.text
-    assert model_folder_scan_task.scan_state(folder_id) == (None, None)
+    assert model_folder_scan_task.scan_state(folder_id) == (None, None, None)
 
 
 # ===========================================================================
@@ -5705,6 +5799,7 @@ def test_a_sample_inside_the_registered_root_is_served(shelf_env, import_folders
     r = _sample(shelf_env, import_folders, "Clementine", "sample_000000500_0.png")
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
     assert r.content.startswith(b"\x89PNG")
 
 
@@ -5964,6 +6059,7 @@ def test_an_import_leaves_the_samples_and_an_earlier_copy_is_still_served(
     )
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/jpeg"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == b"\xff\xd8\xff500-1"
 
 
@@ -6830,6 +6926,65 @@ def test_a_relocation_with_a_failed_file_does_not_promote_the_new_folder(
     assert (relocatable_store.store / "one.safetensors").exists()
 
 
+def test_relocating_the_store_onto_a_folder_the_shelf_knows_finishes(
+    shelf_env, relocatable_store
+):
+    """The owner copied part of the store over by hand first, and registered it.
+    The store's own row for that file is a tombstone of the copy that is there."""
+    target = relocatable_store.target
+    target.mkdir(parents=True)
+    write_adapter(target / "ghost.safetensors")
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(target)})
+    assert r.status_code in (200, 201), r.text
+    target_id = r.json()["id"]
+    ModelFolderScanner(shelf_env.server.hub).scan_folder(target_id, str(target), "user")
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    assert [row["id"] for row in _managed_rows(shelf_env)] == [target_id]
+    rows = shelf_env.server.hub.fetchall(
+        "SELECT relpath, state FROM model_file WHERE model_folder_id = ?",
+        (target_id,),
+    )
+    assert {row["relpath"]: row["state"] for row in rows} == {
+        "ghost.safetensors": "present",
+        "one.safetensors": "present",
+        "two.safetensors": "present",
+    }
+
+
+def test_relocating_the_store_keeps_downloads_going_to_it(
+    shelf_env, relocatable_store, tmp_path
+):
+    default_id = shelf_env.owner.post(
+        f"{API}/model-folders",
+        json={"path": _new_folder_path(str(tmp_path), "default")},
+    ).json()["id"]
+    for folder_id, mark in (
+        (default_id, "is_default"),
+        (relocatable_store.managed_id, "is_download_target"),
+    ):
+        r = shelf_env.owner.patch(f"{API}/model-folders/{folder_id}", json={mark: True})
+        assert r.status_code == 200, r.text
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(relocatable_store.target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    folders = shelf_env.owner.get(f"{API}/model-folders").json()["folders"]
+    assert [f["path"] for f in folders if f["is_download_target"]] == [
+        str(relocatable_store.target)
+    ]
+
+
 # ===========================================================================
 # Relocating PixlStash's own download folder (#905, closing #112)
 # ===========================================================================
@@ -6889,6 +7044,22 @@ def test_relocating_the_download_folder_takes_the_companions_with_it(
         "pixlstash-anomaly-tagger_meta.json",
     ]
     assert not relocatable_downloads.downloads.exists()
+
+
+def test_the_download_folder_can_move_into_a_folder_inside_itself(
+    shelf_env, relocatable_downloads
+):
+    target = relocatable_downloads.downloads / "engines"
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_downloads.folder_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    assert [i["status"] for i in _await_move(shelf_env)["results"]] == ["moved"]
+    assert sorted(p.name for p in target.iterdir()) == [
+        "pixlstash-anomaly-tagger.safetensors",
+        "pixlstash-anomaly-tagger_meta.json",
+    ]
 
 
 def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alone(
@@ -9063,6 +9234,67 @@ def test_a_shelf_cover_pick_leaves_a_deleted_sets_row_where_it_was(shelf_env):
     assert attached[old["id"]] == {("set", deleted)}
 
 
+def test_a_refused_cover_pick_does_not_undo_a_later_one(shelf_env, monkeypatch):
+    """Two cover picks overlap and the first one is refused: the run's set ends
+    on the second pick's LoRA alone, not also back on the one it left."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    bob = shelf_env.model_ids["bob.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('overlap-run', ?, 'Overlap run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET stack_id = ?, stack_position = 2 WHERE id = ?",
+            (STACK_ID, bob),
+        )
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+    first_moved, second_done = threading.Event(), threading.Event()
+    real_set_cover = vault_module.set_cover
+
+    def first_refused(hub, stack_id, model_id):
+        if model_id != dana:
+            return real_set_cover(hub, stack_id, model_id)
+        first_moved.set()
+        # Refused once the second pick is done, or after a second when the
+        # second pick waits for this one to finish.
+        second_done.wait(timeout=1.0)
+        raise stack_detector.StackRefused("left the stack", reason="not_a_member")
+
+    def pick_first():
+        with pytest.raises(stack_detector.StackRefused):
+            server.vault.choose_stack_cover(STACK_ID, dana)
+
+    monkeypatch.setattr(vault_module, "set_cover", first_refused)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(pick_first)
+            assert first_moved.wait(timeout=10.0)
+            server.vault.choose_stack_cover(STACK_ID, bob)
+            second_done.set()
+            first.result(timeout=10.0)
+
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        attached = {row["id"]: row["attachments"] for row in rows}
+        assert (attached[alice], attached[dana], attached[bob]) == ([], [], the_set)
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
     """A member of somebody else's run is a wrong address, and writes nothing."""
     bob = shelf_env.model_ids["bob.safetensors"]
@@ -9139,6 +9371,92 @@ def test_taking_a_member_out_of_a_bigger_run_keeps_the_rest(shelf_env):
         0,
         1,
     ]
+
+
+def test_removing_a_file_from_the_stack_an_import_is_filling_waits(
+    shelf_env, import_folders, monkeypatch
+):
+    """#3990: the first file of a run was taken out of its stack while the rest
+    were still being imported. That deleted the stack and the rest failed."""
+    import_one = RunImporter._import_one
+    during = []
+
+    def remove_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not during:
+            url = f"{API}/model-stacks/{kwargs['stack_id']}"
+            member = f"{url}/members/{outcome.model_id}"
+            during.extend(shelf_env.owner.delete(u) for u in (member, url))
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", remove_the_first)
+    ids, files = _import_clementine(shelf_env, import_folders)
+
+    assert [r.status_code for r in during] == [409, 409]
+    assert "already running" in during[0].json()["detail"]
+    assert [f["status"] for f in files] == ["imported", "imported"]
+    stacks = {
+        row["id"]: row["stack_id"]
+        for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        if row["id"] in ids.values()
+    }
+    assert len(stacks) == 2
+    (stack_id,) = set(stacks.values())
+    assert stack_id is not None
+
+    # Once the import is over, the same request goes through.
+    member = ids["Clementine.safetensors"]
+    r = shelf_env.owner.delete(f"{API}/model-stacks/{stack_id}/members/{member}")
+    assert r.json() == {"released": 2, "dissolved": True}
+
+
+def test_forgetting_a_model_in_the_stack_an_import_is_filling_waits(
+    shelf_env, import_folders, monkeypatch
+):
+    """A stack an import is filling can hold a model whose file is gone.
+    Forgetting that model deleted the stack and the rest of the run failed."""
+    import_one = RunImporter._import_one
+    during = []
+
+    def forget_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not during:
+            _set_states(shelf_env, outcome.model_id, "missing")
+            body = {"ids": [outcome.model_id]}
+            during.append(shelf_env.owner.post(f"{API}/models/forget", json=body))
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", forget_the_first)
+    ids, files = _import_clementine(shelf_env, import_folders)
+
+    assert [f["status"] for f in files] == ["imported", "imported"], files
+    assert [r.status_code for r in during] == [409]
+    assert "already running" in during[0].json()["detail"]
+
+    # Once the import is over, the same request goes through.
+    gone = ids["Clementine.safetensors"]
+    r = shelf_env.owner.post(f"{API}/models/forget", json={"ids": [gone]})
+    assert r.json() == {"forgotten": [gone], "refused": []}
+
+
+def test_fusing_is_refused_while_the_shelf_is_busy_but_stacking_is_not(shelf_env):
+    """A fuse deletes the stacks it absorbs; stacking loose files deletes none."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    bob = shelf_env.model_ids["bob.safetensors"]
+    noname = shelf_env.model_ids["sd_xl_noname.safetensors"]
+    url = f"{API}/model-stacks"
+
+    with SHELF_IO_LOCK:
+        fused = shelf_env.owner.post(
+            url, json={"model_ids": [alice, bob], "fuse": True}
+        )
+        stacked = shelf_env.owner.post(url, json={"model_ids": [bob, noname]})
+
+    assert fused.status_code == 409, fused.text
+    assert "already running" in fused.json()["detail"]
+    assert stacked.status_code == 200, stacked.text
+    undone = shelf_env.owner.delete(f"{url}/{stacked.json()['stack_id']}")
+    assert undone.status_code == 200, undone.text
 
 
 def test_the_two_curating_routes_are_owner_only_in_both_directions(shelf_env):
@@ -9286,6 +9604,7 @@ def test_setting_an_icon_surfaces_it_on_the_list(shelf_env):
     served = shelf_env.owner.get(f"{API}/model-icons/{digest}")
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/png"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == _PNG
 
     shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": [alice]})
@@ -10000,9 +10319,9 @@ def test_the_download_serves_the_bytes_the_named_hash_stands_for(shelf_env, tmp_
 def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     shelf_env, tmp_path
 ):
-    """Nothing in this app sets X-Content-Type-Options, so a served file is
-    sniffable. `attachment` is what keeps these bytes from being rendered as a
-    document on our own origin."""
+    """`attachment` is what keeps these bytes from being rendered as a document
+    on our own origin, and nosniff keeps a browser from guessing another type
+    for them."""
     folder = tmp_path / "disp"
     folder.mkdir()
     write_adapter(folder / "alice.safetensors")
@@ -10012,6 +10331,7 @@ def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/octet-stream"
     assert r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["x-content-type-options"] == "nosniff"
 
 
 def test_a_hash_the_shelf_has_never_seen_is_404(shelf_env):
@@ -11178,6 +11498,73 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
 
         run.side_effect = FileNotFoundError(opener)
         assert host_open.open_in_file_manager(str(tmp_path)) is False
+
+
+def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
+    """Each desktop is asked for the file, by a call that says whether it worked."""
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a, b's.png"
+    picture.write_bytes(b"x")
+    assert host_open.show_in_file_manager(str(tmp_path / "gone.png")) is False
+
+    # The Windows shell gets a plain path: it refuses a namespace prefix.
+    api = mock.MagicMock()
+    with (
+        mock.patch.object(host_open, "win32", return_value=api),
+        mock.patch.object(host_open.os.path, "isfile", return_value=True),
+        mock.patch.object(host_open.sys, "platform", "win32"),
+    ):
+        assert host_open.show_in_file_manager("\\\\?\\C:\\pics\\a, b.png") is True
+    assert api.SHParseDisplayName.call_args.args[0] == "C:\\pics\\a, b.png"
+    api.SHOpenFolderAndSelectItems.assert_called_once()
+    api.CoUninitialize.assert_called_once_with()
+
+    with mock.patch.object(host_open.subprocess, "run") as run:
+        run.return_value = SimpleNamespace(returncode=1)
+        with mock.patch.object(host_open.sys, "platform", "darwin"):
+            assert host_open.show_in_file_manager(str(picture)) is False
+            run.return_value = SimpleNamespace(returncode=0)
+            assert host_open.show_in_file_manager(str(picture)) is True
+        run.assert_called_with(["open", "-R", str(picture)], check=False)
+
+        run.reset_mock()
+        with mock.patch.object(host_open.sys, "platform", "linux"):
+            assert host_open.show_in_file_manager(str(picture)) is True
+    argv = run.call_args.args[0]
+    assert argv[0] == "gdbus"
+    # Percent-encoded, so neither the quote nor the comma can end the list early.
+    assert argv[-2:] == [f"['{tmp_path.as_uri()}/a%2C%20b%27s.png']", ""]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        FileNotFoundError("gdbus"),
+        subprocess.CalledProcessError(1, "gdbus", stderr="ServiceUnknown"),
+        subprocess.TimeoutExpired("gdbus", 15),
+    ],
+    ids=["no gdbus", "no file manager on the bus", "no answer"],
+)
+def test_a_desktop_that_cannot_select_the_file_opens_its_folder(tmp_path, refusal):
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a.png"
+    picture.write_bytes(b"x")
+    with (
+        mock.patch.object(host_open.sys, "platform", "linux"),
+        mock.patch.object(host_open.subprocess, "run") as run,
+    ):
+        run.side_effect = [refusal, SimpleNamespace(returncode=0)]
+        assert host_open.show_in_file_manager(str(picture)) is True
+        assert run.call_args.args[0] == ["xdg-open", str(tmp_path)]
+        # Neither works on a host with no desktop, and that is still a refusal.
+        run.side_effect = [refusal, SimpleNamespace(returncode=3)]
+        assert host_open.show_in_file_manager(str(picture)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -13092,7 +13479,7 @@ def test_a_junction_is_listed_as_a_link_and_never_walked(tmp_path, monkeypatch):
                 st_mode=stat.S_IFDIR,
                 st_size=0,
                 st_mtime_ns=0,
-                st_reparse_tag=model_files_routes._JUNCTION_TAG,
+                st_reparse_tag=JUNCTION_TAG,
             )
         return real_lstat(path, *args, **kwargs)
 
