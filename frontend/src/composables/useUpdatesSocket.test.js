@@ -384,6 +384,41 @@ describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
   });
 });
 
+// A person's page and "Unassigned" list pictures by whose faces they hold.
+describe("useUpdatesSocket: faces moved in another window", () => {
+  const moved = {
+    type: "characters_changed",
+    picture_ids: [7, 8],
+    origin_client_id: "another-window",
+  };
+
+  it.each([
+    ["a person", 42],
+    ["Unassigned", "UNASSIGNED"],
+  ])("offer a refresh to a grid that shows %s", (_label, selected) => {
+    connect();
+    useSelectionStore().selectedCharacter = selected;
+    receive(moved);
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
+  it("offer none where faces do not decide the view, or nobody moved one", () => {
+    connect();
+    const selection = useSelectionStore();
+    for (const selected of ["ALL", "SCRAPHEAP", null]) {
+      selection.selectedCharacter = selected;
+      receive(moved);
+    }
+    selection.selectedCharacter = 42;
+    receive({ ...moved, origin_client_id: useWsStore().clientId });
+    // Background work names no window.
+    receive({ ...moved, origin_client_id: null });
+    // A rename moves no picture.
+    receive({ ...moved, picture_ids: [] });
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+  });
+});
+
 describe("useUpdatesSocket: connection lifecycle", () => {
   it("opens the socket on the configured backend origin", () => {
     connect();

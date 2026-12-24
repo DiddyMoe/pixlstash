@@ -1,2 +1,3 @@
 - The "View changed externally" button now refreshes the pictures when the grid is scrolled down, and keeps your place.
 - A change to many pictures at once in another window now also reaches a grid that is scrolled down.
+- A person's page and Unassigned now show the "View changed externally" button when faces are moved in another window.

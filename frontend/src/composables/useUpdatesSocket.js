@@ -29,6 +29,7 @@ import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { ALL_PICTURES_ID, SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -588,6 +589,13 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        if (
+          payload.origin_client_id &&
+          payload.origin_client_id !== wsStore.clientId &&
+          facesDecideTheView()
+        ) {
+          onFlagSortChanged(payload.picture_ids);
+        }
         // A sheet's panels join their person only once face extraction has
         // read them, after the Studio's own re-read: its cast card follows.
         onCharactersChanged?.();
@@ -958,6 +966,17 @@ export function useUpdatesSocket({
     const ids = Array.from(heldSortChangedIds);
     heldSortChangedIds.clear();
     wsStore.addSortChangedExternalIds(ids);
+  }
+
+  /** Whether the grid shows a person or Unassigned: pictures by whose faces they hold. */
+  function facesDecideTheView() {
+    const current = selectionStore.selectedCharacter;
+    return (
+      current != null &&
+      !selectionStore.selectedSet &&
+      String(current) !== ALL_PICTURES_ID &&
+      String(current) !== SCRAPHEAP_PICTURES_ID
+    );
   }
 
   function onFlagSortChanged(ids) {
