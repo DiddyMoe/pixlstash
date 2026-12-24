@@ -1,3 +1,3 @@
-- Fixed: a tag review made from the Unassigned view covers the pictures of that
-  view. Before, it left out pictures without a face and included pictures that
-  are in a set.
+- Fixed: a tag review of unassigned pictures includes pictures without a face,
+  and leaves out pictures that are in a set. The tag list in Tags to review
+  follows the same rule.
