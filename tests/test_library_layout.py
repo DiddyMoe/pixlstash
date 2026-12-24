@@ -3409,6 +3409,45 @@ def _log_change(session, picture_id, score, **operation_context):
     )
 
 
+@pytest.mark.parametrize("how", ["preview", "run"])
+def test_a_migration_lists_a_folder_once_for_all_its_xmp_files(
+    library, monkeypatch, how
+):
+    """Once while it plans, also when the preview takes several windows, and the
+    new folder once when every picture of the pass is in it."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    for number in range(1, 4):
+        _plant(library, f"000{number}.png")
+        with open(os.path.join(root, f"000{number}.xmp"), "w"):
+            pass
+    new = os.path.join(root, "2024 Shoots", "Mira")
+    pictures = ["0001.png", "0002.png", "0003.png", "0412.png"]
+    real_listdir = os.listdir
+    listed = []
+
+    def listdir(path="."):
+        if str(path).startswith(root):
+            names = real_listdir(path)
+            listed.append((path, sorted(n for n in names if n.endswith(".png"))))
+            return names
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    if how == "preview":
+        monkeypatch.setattr(migration, "MIGRATION_BATCH", 2)
+        assert migration.preview_in_session(session, root)["picture_count"] == 3
+        assert listed == [(root, pictures[:3])]
+        return
+    migration.run_migration_pass(_StubVault(session, root))
+    assert listed == [(root, pictures[:3]), (new, pictures)]
+    assert sorted(n for n in real_listdir(new) if n.endswith(".xmp")) == [
+        "0001.xmp",
+        "0002.xmp",
+        "0003.xmp",
+    ]
+
+
 def test_a_pass_refused_for_its_batch_renames_nothing(library, monkeypatch):
     """A later pass of a migration another change has landed on is refused
     before its renames, not after them with every file put back."""

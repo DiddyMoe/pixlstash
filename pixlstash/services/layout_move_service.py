@@ -427,6 +427,7 @@ def plan_moves(
     plan: list = []
     skipped: list = []
     claimed: set = set()
+    listed: dict = {}
     for picture in pictures:
         if picture.id is None or picture.deleted:
             continue
@@ -443,7 +444,9 @@ def plan_moves(
         )
         if destination is None:
             continue
-        move, reason = _prepare_move(picture, root, source, destination, claimed)
+        move, reason = _prepare_move(
+            picture, root, source, destination, claimed, listed
+        )
         if move is None:
             skipped.append((picture.id, reason))
             continue
@@ -651,13 +654,14 @@ def move_planned_files(
         landed.append((move, carried))
         xmp_files.append((move, others))
     # Last, when every picture has its new name.
+    listed: dict = {}
     for move, others in xmp_files:
         _carry_sidecars(
             move,
             [
                 sidecar
                 for sidecar in others
-                if not xmp_is_ambiguous(sidecar[2], move.destination_path)
+                if not xmp_is_ambiguous(sidecar[2], move.destination_path, listed)
             ],
         )
     return landed
@@ -1029,6 +1033,7 @@ def plan_match_moves(
     plan: list = []
     skipped: list = []
     claimed: set = set()
+    listed: dict = {}
     for picture in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
         if picture.id is None or picture.deleted:
             continue
@@ -1049,7 +1054,9 @@ def plan_match_moves(
         if destination is None:
             skipped.append((picture.id, "already_matches"))
             continue
-        move, reason = _prepare_move(picture, root, source, destination, claimed)
+        move, reason = _prepare_move(
+            picture, root, source, destination, claimed, listed
+        )
         if move is None:
             skipped.append((picture.id, reason))
             continue
@@ -1088,6 +1095,7 @@ def _prepare_move(
     source: str,
     destination: str,
     claimed: set,
+    listed: dict,
     *,
     uniquify: bool = False,
 ) -> tuple:
@@ -1098,6 +1106,7 @@ def _prepare_move(
     not less.
 
     Args:
+        listed: What :func:`xmp_sidecars` found in each folder during this pass.
         uniquify: Apply :func:`_free_name` to a taken destination instead of
             declining the picture. Phase 4c's whole-library migration only - see
             that function for why the two callers differ.
@@ -1143,7 +1152,7 @@ def _prepare_move(
             stored_path=stored_form(destination_path, root),
             old_stored_path=picture.file_path,
             sidecars=_sidecar_plan(
-                picture, source, destination_path, root, xmp_sidecars(source)
+                picture, source, destination_path, root, xmp_sidecars(source, listed)
             ),
         ),
         None,

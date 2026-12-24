@@ -104,6 +104,7 @@ def plan_migration(
     after_id: int = 0,
     limit: Optional[int] = None,
     sweep_unfiled: bool = False,
+    listed: Optional[dict] = None,
 ) -> tuple[list, list, int, Optional[int]]:
     """Plan the migration of the library's own root onto its layout.
 
@@ -115,6 +116,8 @@ def plan_migration(
             (what the preview does).
         sweep_unfiled: Also move the pictures the layout cannot place into its
             unfiled folder. See :func:`migrate_destination`.
+        listed: See :func:`_prepare_move`. The preview passes one dict for all its
+            windows, because it moves nothing between them.
 
     Returns:
         ``(plan, skipped, examined, last_id)``. *skipped* carries Phase 4b's own
@@ -143,6 +146,7 @@ def plan_migration(
     plan: list = []
     skipped: list = []
     claimed: set = set()
+    listed = {} if listed is None else listed
     devices: dict = {}
     last_id: Optional[int] = None
     for picture in pictures:
@@ -165,7 +169,7 @@ def plan_migration(
             # refusal.
             continue
         move, reason = _prepare_move(
-            picture, root, source, destination, claimed, uniquify=True
+            picture, root, source, destination, claimed, listed, uniquify=True
         )
         if move is None:
             skipped.append((last_id, reason))
@@ -293,6 +297,7 @@ def preview_in_session(
     # same walk's answer per folder instead.
     arriving: Counter = Counter()
     leaving: Counter = Counter()
+    listed: dict = {}
     cursor = 0
     while True:
         plan, skipped, examined, last_id = plan_migration(
@@ -301,6 +306,7 @@ def preview_in_session(
             after_id=cursor,
             limit=MIGRATION_BATCH,
             sweep_unfiled=sweep_unfiled,
+            listed=listed,
         )
         for move in plan:
             picture_count += 1

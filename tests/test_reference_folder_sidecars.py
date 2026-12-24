@@ -2928,6 +2928,44 @@ def test_move_finds_the_raw_file_on_a_disk_that_ignores_case(
     assert sorted(os.listdir(dest_dir)) == ["cat.png", "cat.png.xmp"]
 
 
+@pytest.mark.parametrize("unseen", ["a link", "the old folder", "the new folder"])
+def test_move_goes_on_when_it_cannot_look_beside_the_picture(
+    server, tmp_path, monkeypatch, caplog, unseen
+):
+    """``cat.xmp`` may then be about another file, so it stays and the log says
+    why. ``cat.PNG`` is a link to a file that is gone."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, _ = _cat_to_move(server, tmp_path)
+    for name in ("cat.xmp", "cat.png.xmp"):
+        _write(os.path.join(source_dir, name), name)
+    stays = ["cat.xmp"]
+    unseen_path = dest_dir if unseen == "the new folder" else source_dir
+    if unseen == "a link":
+        unseen_path = os.path.join(source_dir, "cat.PNG")
+        if os.path.lexists(unseen_path):
+            pytest.skip("this disk ignores case: cat.PNG is the picture itself")
+        os.symlink(tmp_path / "gone.png", unseen_path)
+        stays = ["cat.PNG", "cat.xmp"]
+    real_listdir = os.listdir
+
+    def listdir(path="."):
+        if path == unseen_path:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_listdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", listdir)
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(source_dir)) == stays
+    assert sorted(os.listdir(dest_dir)) == ["cat.png", "cat.png.xmp"]
+    assert any(m.startswith("Could not") and unseen_path in m for m in caplog.messages)
+
+
 def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
     server, tmp_path, monkeypatch
 ):

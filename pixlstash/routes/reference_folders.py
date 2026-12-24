@@ -1632,8 +1632,9 @@ def create_router(server) -> APIRouter:
         rollback_moves: list[tuple[str, str]] = []
         xmp_moves: list[tuple[str, str, str]] = []
         # Before the first picture leaves: its namesake may move with it.
+        listed: dict = {}
         for record in records:
-            record["xmp_files"] = xmp_sidecars(record["source_path"])
+            record["xmp_files"] = xmp_sidecars(record["source_path"], listed)
         try:
             for record in records:
                 source_path = record["source_path"]
@@ -1687,8 +1688,9 @@ def create_router(server) -> APIRouter:
                 )
 
             # Last, when every picture has its new name.
+            listed = {}
             for picture_path, sidecar, destination_sidecar in xmp_moves:
-                if xmp_is_ambiguous(destination_sidecar, picture_path):
+                if xmp_is_ambiguous(destination_sidecar, picture_path, listed):
                     continue
                 try:
                     _move_file(sidecar, destination_sidecar)
