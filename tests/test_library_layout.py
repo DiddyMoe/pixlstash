@@ -919,20 +919,28 @@ def _write_xmp_files(folder):
             handle.write(name)
 
 
-def _move_the_picture(library, how="match"):
-    """Move the fixture's picture to where its new project puts it. Returns the
-    id of the recorded operation."""
+def _move_the_picture(library, how="match", also=()):
+    """Move the fixture's picture to where its new project puts it, and with the
+    task the *also* pictures too. Returns the id of the recorded operation."""
     from pixlstash.tasks.layout_move_task import LayoutMoveTask
 
     session = library["session"]
-    _swap_project(library)
     vault = _StubVault(session, library["root"])
+    picture = session.get(Picture, library["picture_id"])
     if how == "match":
-        return engine.move_to_match(vault, [library["picture_id"]])[2]
+        # Only a picture that is still in its old project too gets the offer.
+        session.add(
+            PictureProjectMember(
+                picture_id=picture.id, project_id=library["other_project_id"]
+            )
+        )
+        picture.project_id = library["other_project_id"]
+        session.commit()
+        return engine.move_to_match(vault, [picture.id])[2]
+    _swap_project(library)
     if how == "migration":
         return migration.run_migration_pass(vault)["operation_id"]
-    picture = session.get(Picture, library["picture_id"])
-    return LayoutMoveTask(vault, [picture])._run_task()["operation"]
+    return LayoutMoveTask(vault, [picture, *also])._run_task()["operation"]
 
 
 @pytest.mark.parametrize(
@@ -1046,9 +1054,7 @@ def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(li
     )
     session.add(Face(picture_id=picture.id, character_id=library["person_id"]))
     session.commit()
-    _swap_project(library)
-    ids = [library["picture_id"], picture.id]
-    operation_id = engine.move_to_match(_StubVault(session, root), ids)[2]
+    operation_id = _move_the_picture(library, "task", also=[picture])
 
     new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
     assert sorted(os.listdir(new)) == [
