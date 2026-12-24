@@ -80,10 +80,13 @@ from pixlstash.inference.cpu_query_encoders import (
     CpuQueryEncodersNotReadyError,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.server import BuildAssets, Server
+from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.utils import (
     bearer_client,
     random_png,
@@ -1858,7 +1861,28 @@ def test_the_likeness_sort_narrows_a_person_to_the_id_scope(server, client):
         assert revoked.status_code == 200, revoked.text
 
 
-def test_import_sidecar_txt_tags_for_matching_image(client):
+@pytest.fixture
+def caption_tags_on(server):
+    """The library's caption tags switch, on for one test. A ``.txt`` beside
+    an imported picture is read only while it is on. Set through the service,
+    so no root rescan is queued.
+
+    The suffix is named and cleared again. The planner's own root scan stores
+    ``_tags.txt`` over an unset one while the switch is on, and every later
+    test on this server would then have its ``.txt`` ignored."""
+    set_caption_sync(server.vault.db, sync_tags=True, tags_suffix=".txt")
+    try:
+        yield
+    finally:
+        set_caption_sync(
+            server.vault.db,
+            sync_tags=False,
+            tags_suffix=None,
+            description_suffix=None,
+        )
+
+
+def test_import_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
     """Import should apply matching sidecar .txt tags and ignore orphan .txt files."""
     image_name = "sidecar_sample.png"
     files = [
@@ -1898,7 +1922,7 @@ def test_import_sidecar_txt_tags_for_matching_image(client):
     assert "smiling" in tags
 
 
-def test_import_zip_sidecar_txt_tags_for_matching_image(client):
+def test_import_zip_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
     """Zip import should apply matching sidecar .txt tags and ignore orphan .txt files."""
     zip_buffer = BytesIO()
     with zipfile.ZipFile(zip_buffer, "w") as zip_file:
@@ -1940,7 +1964,9 @@ def test_import_zip_sidecar_txt_tags_for_matching_image(client):
     assert "smiling" in tags
 
 
-def test_duplicate_import_with_sidecar_replaces_existing_tags(server, client):
+def test_duplicate_import_with_sidecar_replaces_existing_tags(
+    server, client, caption_tags_on
+):
     """Duplicate import with sidecar captions should replace existing tags atomically."""
     # First import creates a picture.
     first_files = [("file", ("replace_tags.png", random_images[2], "image/png"))]
@@ -3219,6 +3245,36 @@ def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
         assert capped == uncapped
 
 
+def test_set_and_person_menus_over_a_selection_beyond_the_sqlite_variable_limit(
+    server, client
+):
+    """The set and person menus answer for more pictures than SQLite will bind.
+
+    Each menu first asks which of the selected pictures are already in a set or
+    on a person. Removing the person from all of them then passes the same ids.
+    """
+    with _background_work_stopped(server):
+        set_id, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        ids = sorted(ranked)
+        with _sqlite_variables_capped(server):
+            in_sets = client.post("/picture_sets/membership", json={"picture_ids": ids})
+            on_people = client.post("/characters/membership", json={"picture_ids": ids})
+            removed = client.request(
+                "DELETE",
+                f"/api/v1/characters/{character_id}/faces",
+                json={"picture_ids": ids},
+            )
+            left = client.post("/characters/membership", json={"picture_ids": ids})
+    assert in_sets.status_code == 200, in_sets.text
+    assert sorted(in_sets.json()[str(set_id)]) == ids
+    assert on_people.status_code == 200, on_people.text
+    assert sorted(on_people.json()["character_assignments"][str(character_id)]) == ids
+    assert removed.status_code == 200, removed.text
+    assert left.json()["character_assignments"] == {}
+
+
 def test_person_listing_over_a_scope_beyond_the_sqlite_variable_limit(server, client):
     """Opening a person on more pictures than SQLite will bind succeeds.
 
@@ -3455,3 +3511,142 @@ def test_training_preview_of_a_person_beyond_the_sqlite_variable_limit(server, c
             capped = client.get("/training/dataset", params=params)
         assert capped.status_code == 200, capped.text
         assert capped.json() == uncapped.json()
+
+
+def test_training_suggestion_for_a_person_beyond_the_sqlite_variable_limit(
+    server, client
+):
+    """The training-set picker ranks a person in more stacks than SQLite binds.
+
+    Every picture is the cover of a stack of its own, and the first stack has a
+    second member that is never trained on. The picker runs once on the normal
+    connection limit and once with every new connection capped below the number
+    of stacks; both must suggest the same.
+    """
+    with _background_work_stopped(server):
+        _, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        now = datetime.now(timezone.utc)
+
+        def stack_each(session):
+            session.execute(
+                sa_insert(PictureStack),
+                [{"id": pid, "created_at": now, "updated_at": now} for pid in ranked],
+            )
+            stack_of = {pid: (pid, 0) for pid in ranked}
+            stack_of[2] = (1, 1)
+            session.execute(
+                update(Picture),
+                [
+                    {"id": pid, "stack_id": stack, "stack_position": position}
+                    for pid, (stack, position) in stack_of.items()
+                ],
+            )
+            session.commit()
+
+        server.vault.db.run_task(stack_each)
+        params = {"character_id": character_id}
+
+        uncapped = client.get("/training/character_set_suggestion", params=params)
+        assert uncapped.status_code == 200, uncapped.text
+        assert uncapped.json()["stills"]["candidates"] == len(ranked) - 1
+
+        with _sqlite_variables_capped(server):
+            capped = client.get("/training/character_set_suggestion", params=params)
+        assert capped.status_code == 200, capped.text
+        assert capped.json() == uncapped.json()
+
+
+@pytest.mark.parametrize("variant", ["set", "people", "cluster", "set-link"])
+def test_stats_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, monkeypatch, variant
+):
+    """The stats of a view of more pictures than SQLite will bind are counted.
+
+    Each variant narrows the stats by a different list of the pictures: a
+    set's, several people's, a face cluster's, and the ones a link may read.
+    "Unrated" makes the rating matrix build that scope a second time. The
+    stats run once on the normal connection limit and once with every new
+    connection capped below the scope size; both must count the same.
+    """
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
+        set_id, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        reader = client
+        params = {"unscored": "true"}
+        if variant == "set":
+            params["set_id"] = set_id
+        elif variant == "people":
+            params.update(character_ids=character_id, character_mode="union")
+        elif variant == "cluster":
+            monkeypatch.setattr(
+                pictures_misc, "_face_cluster_ids", lambda *_args: set(ranked)
+            )
+        else:
+            reader = cleanup.enter_context(_set_link_client(server, client, set_id))
+
+        def stats():
+            clear_stats_cache()
+            resp = reader.get("/pictures/stats", params=params)
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        uncapped = stats()
+        assert uncapped["total"] == len(ranked)
+
+        with _sqlite_variables_capped(server):
+            capped = stats()
+        assert capped == uncapped
+
+
+@pytest.mark.parametrize("kind", ["likeness", "face"])
+def test_similarity_search_in_a_set_beyond_the_sqlite_variable_limit(
+    server, client, kind
+):
+    """Find-similar and face search work inside a set SQLite cannot bind.
+
+    The likeness search also starts from the set itself and counts its usual
+    tags, so it reads the whole set three times. It is run once on the normal
+    connection limit and once with every new connection capped below the set
+    size; both must find the same number of pictures, all from the set.
+    """
+    with _background_work_stopped(server):
+        set_id, _, ranked, _ = _seed_large_scope(server, client, with_hidden_tags=False)
+        blob = np.ones(512, dtype=np.float32).tobytes()
+
+        def embed_all(session):
+            session.execute(
+                text("UPDATE picture SET image_embedding = :blob"), {"blob": blob}
+            )
+            session.execute(text("UPDATE face SET features = :blob"), {"blob": blob})
+            session.execute(
+                sa_insert(Tag),
+                [{"picture_id": pid, "tag": "test-usual"} for pid in ranked],
+            )
+            session.commit()
+
+        server.vault.db.run_task(embed_all)
+        params = {"set_id": set_id, "top_n": 500, "threshold": 0.5}
+        if kind == "likeness":
+            params.update(source_set_id=set_id, include_tag_counts="true")
+        else:
+            params["source_picture_id"] = ranked[0]
+
+        def search():
+            resp = client.post(f"/pictures/{kind}-search", params=params)
+            assert resp.status_code == 200, resp.text
+            rows = resp.json()
+            assert {row["picture_id"] for row in rows} <= set(ranked)
+            if kind == "likeness":
+                assert {row["tags_total"] for row in rows} == {1}
+            return len(rows)
+
+        uncapped = search()
+        assert uncapped == params["top_n"]
+
+        with _sqlite_variables_capped(server):
+            capped = search()
+        assert capped == uncapped
