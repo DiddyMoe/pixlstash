@@ -2002,7 +2002,11 @@ def test_a_face_model_that_cannot_load_pauses_its_finder(
             session.commit()
     db = _FakeDB(engine, str(tmp_path))
     db.unprocessable_images = UnprocessableImageRegistry()
-    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+    finder = finder_cls(
+        database=db,
+        engine_getter=lambda: _make_engine("auraface"),
+        resolve_source=joined_picture_path(db.image_root),
+    )
 
     def _cannot_load(cls, *_args, **_kwargs):
         raise RuntimeError("test-insightface model pack could not be loaded")
