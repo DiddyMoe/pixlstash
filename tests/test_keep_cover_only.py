@@ -349,7 +349,8 @@ def test_the_heart_and_a_missing_description_move_to_the_cover():
             ],
         )
         waiting, waiting_pics = _make_stack(
-            server, [{"description": pending}, {"description": "Kept"}]
+            server,
+            [{"description": pending, "tags": ["a"]}, {"description": "Kept"}],
         )
         written, written_pics = _make_stack(
             server, [{"description": "Mine"}, {"description": "Other"}]
@@ -381,6 +382,9 @@ def test_the_heart_and_a_missing_description_move_to_the_cover():
             if event == EventType.CHANGED_DESCRIPTIONS
         ]
         assert described == [covers[:2]]
+        # No cover gained a tag. A tag event makes a grid with a tag filter
+        # reload, which takes the removed copies off the screen too early.
+        assert EventType.CHANGED_TAGS not in [event for event, _data in emitted]
 
         undo = client.post(f"{API}/operations/batches/{body['batch_id']}/undo")
         assert undo.status_code == 200, undo.text
@@ -837,6 +841,8 @@ def test_a_union_that_did_something_keeps_its_own_unnarrowed_announcement():
         assert len(cover_events) == 2, cover_events
         assert [ev.get("fields") for ev in cover_events].count(None) == 1
         assert [ev.get("fields") for ev in cover_events].count(["stack_count"]) == 1
+        # A tag did change here, so the tag event goes out as well.
+        assert [event for event, _data in emitted].count(EventType.CHANGED_TAGS) == 1
     finally:
         _teardown(temp_dir, server)
 

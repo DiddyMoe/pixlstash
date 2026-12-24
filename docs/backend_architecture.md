@@ -9113,8 +9113,10 @@ soft-deleted to the Scrapheap.
     about the cover, so every view went on drawing a stack of five around a
     picture that was alone (the owner's report);
   * one for the metadata, with **no** `fields`, emitted only when the union or
-    the heart and description carry-over did something (plus `CHANGED_TAGS`, and
-    `CHANGED_DESCRIPTIONS` for the covers that took over a text). Kept separate
+    the heart and description carry-over did something. `CHANGED_TAGS` goes out
+    beside it only when a cover gained a tag, because a grid with a tag filter
+    reloads on it and drops the ghosted copies before their undo window ends;
+    `CHANGED_DESCRIPTIONS` names the covers that took over a text. Kept separate
     because narrowing it to `stack_count` would tell a client sorting by score
     that the change cannot affect its order, which is false.
 

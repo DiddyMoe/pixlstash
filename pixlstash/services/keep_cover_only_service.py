@@ -1078,8 +1078,8 @@ def keep_cover_only_in_session(
 
     Returns:
         The response body documented on ``POST /api/v1/stacks/keep-cover-only``,
-        plus ``event_picture_ids`` and ``described_cover_ids`` for the vault
-        wrapper's announcements.
+        plus ``event_picture_ids``, ``covers_gaining_tags`` and
+        ``described_cover_ids`` for the vault wrapper's announcements.
     """
     plan = plan_in_session(session, stack_ids, picture_ids, recipes)
     eligible = plan.eligible
@@ -1128,6 +1128,7 @@ def keep_cover_only_in_session(
         ),
         "batch_id": None,
         "event_picture_ids": [],
+        "covers_gaining_tags": 0,
         "described_cover_ids": [],
     }
     if not eligible:
@@ -1282,6 +1283,7 @@ def keep_cover_only_in_session(
             "reference_folder_pictures_moved": reference_moved,
             "batch_id": batch_id,
             "event_picture_ids": sorted(undo_targets),
+            "covers_gaining_tags": sum(row.gains_tags for row in eligible),
             "described_cover_ids": described_cover_ids,
         }
     )
@@ -1394,6 +1396,10 @@ def keep_cover_only(
                 "source": source,
             },
         )
+    if result.pop("covers_gaining_tags"):
+        # Only for a tag on a cover: a grid with a tag filter reloads on this
+        # event, which ends the undo window of the removed copies early.
+        # ``tags_added`` also counts the tags the copies got.
         vault.notify(EventType.CHANGED_TAGS, {"origin_client_id": origin_client_id})
     described = result["described_cover_ids"]
     if described:

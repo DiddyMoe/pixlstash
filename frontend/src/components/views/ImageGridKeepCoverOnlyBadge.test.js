@@ -340,6 +340,42 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  it("keeps a rating given while the covers are being read again", async () => {
+    const wrapper = await mountGrid();
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+
+    let answerRead;
+    apiGet.mockImplementation((url) =>
+      String(url ?? "").includes("/pictures?")
+        ? new Promise((resolve) => {
+            answerRead = resolve;
+          })
+        : Promise.resolve({ data: [] }),
+    );
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: [200],
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+    expect(answerRead).toBeTypeOf("function");
+
+    await wrapper.vm.applyScore(cardFor(wrapper.vm, COVER_ID), 4);
+    const [row] = stackRow(1);
+    answerRead({ data: [{ ...row, score: 5, favourite: true }] });
+
+    // The heart is the server's. The stars are the person's, given later.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).score).toBe(4);
+
+    wrapper.unmount();
+  });
+
   it("does not touch the grid at all when the count has not moved", async () => {
     const wrapper = await mountGrid();
     apiGet.mockClear();

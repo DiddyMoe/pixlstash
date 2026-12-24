@@ -7839,7 +7839,8 @@ const STACK_FACET_CHUNK = 200;
  * @param {Object} [options]
  * @param {boolean} [options.ratings] - also take `score` and `favourite` of the
  *   pictures read. Only for pictures this tab just changed on the server: a
- *   star given just before any other read may not be saved yet.
+ *   star given just before any other read may not be saved yet. A star or heart
+ *   given during the read stays.
  * @returns {Promise<void>}
  */
 async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
@@ -7854,6 +7855,14 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
 
   const countByStackId = new Map();
   const ratingByPictureId = new Map();
+  // The rows as the read found them, to tell a rating given during the read
+  // from one the read is meant to replace (as in refreshGridImage).
+  const rowsBefore = new Map(
+    (ratings ? lastFetchedGridImages.value : []).map((img) => [
+      getPictureId(img?.id),
+      img,
+    ]),
+  );
   for (let i = 0; i < wanted.length; i += STACK_FACET_CHUNK) {
     const chunk = wanted.slice(i, i + STACK_FACET_CHUNK);
     let rows;
@@ -7899,12 +7908,12 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
       patch.stack_count = count;
       patch.stackCount = count;
     }
-    const rating = ratingByPictureId.get(getPictureId(img?.id));
-    if (
-      rating &&
-      (rating.score !== img.score || rating.favourite !== img.favourite)
-    ) {
-      Object.assign(patch, rating);
+    const id = getPictureId(img?.id);
+    const rating = ratingByPictureId.get(id) ?? {};
+    for (const key of Object.keys(rating)) {
+      if (rating[key] !== img[key] && img[key] === rowsBefore.get(id)?.[key]) {
+        patch[key] = rating[key];
+      }
     }
     if (!Object.keys(patch).length) return img;
     changed = true;
