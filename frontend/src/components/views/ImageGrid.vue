@@ -4796,6 +4796,8 @@ async function runKeepCoverOnly() {
     // ignores its own metadata event, so the heart and the stars are read here.
     if (result?.covers_gaining_metadata) {
       void refreshStackFacets(result.cover_picture_ids, { ratings: true });
+      coversToBringIn.push(...result.cover_picture_ids);
+      if (operationStore.ghostState !== GHOST_PENDING) bringInCovers();
     }
     keepCoverOnlyOpen.value = false;
     keepCoverOnlyPreview.value = null;
@@ -10111,16 +10113,17 @@ watch(ghostedIdSet, (set) => {
 // Any full refetch rebuilds the grid without the scrapheaped pictures, so there
 // is nothing left to grey out. Forget the set SILENTLY - no collapse, and the
 // receipt is untouched, because undo is still on offer, it just has no tiles to
-// put back in this view any more.
+// put back in this view any more. One tile that is still here keeps the set: a
+// closed stack's copies are ghosted too and never had a tile.
 watch(allGridImages, () => {
   if (operationStore.ghostState !== GHOST_PENDING) return;
   const present = new Set(
     rawRows(allGridImages.value).map((img) => String(getPictureId(img?.id))),
   );
-  const anyGone = operationStore.ghostPictureIds.some(
-    (id) => !present.has(String(getPictureId(id))),
+  const anyLeft = operationStore.ghostPictureIds.some((id) =>
+    present.has(String(getPictureId(id))),
   );
-  if (anyGone) operationStore.dropGhosts();
+  if (!anyLeft) operationStore.dropGhosts();
 });
 
 // The store hands back the ids whose window has closed. Behind an open
@@ -10153,6 +10156,25 @@ watch(
   },
 );
 onUnmounted(() => clearTimeout(ghostCollapseTimer));
+
+// A filtered view can show a stack by one of its copies. After "Keep cover
+// only" the cover may have what the filter asks for, so it is read in through
+// the view's own listing. It waits for the copy's ghosted tile to go: with both
+// in the grid, the stack folds into one card that counts both.
+let coversToBringIn = [];
+
+function bringInCovers() {
+  const ids = coversToBringIn;
+  coversToBringIn = [];
+  void insertGridImagesById(ids, { highlight: false });
+}
+
+watch(
+  () => operationStore.ghostState,
+  (state) => {
+    if (state !== GHOST_PENDING) bringInCovers();
+  },
+);
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {

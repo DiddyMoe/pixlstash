@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { ref, computed } from "vue";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useOperationStore } from "../../stores/useOperationStore.js";
@@ -48,6 +49,7 @@ vi.mock("../../utils/apiClient", () => {
     isReadOnly: computed(() => false),
     login: vi.fn(),
     logout: vi.fn(),
+    newOperationBatchId: () => "cli-test",
     sessionContext,
     setRequestClientId: vi.fn(),
     API_BASE_URL: "/api/v1",
@@ -123,7 +125,7 @@ function cardFor(vm, id) {
  * mounted cards carry exactly the shape the server sends, `stack_count`
  * included.
  */
-async function mountGrid() {
+async function mountGrid(ids = [COVER_ID, 200]) {
   const selectionStore = useSelectionStore();
   const sortStore = useSortStore();
   selectionStore.selectedCharacter = ALL_PICTURES_ID;
@@ -142,7 +144,7 @@ async function mountGrid() {
     props: { backendUrl: "/api/v1" },
   });
   for (let i = 0; i < 4; i += 1) await wrapper.vm.$nextTick();
-  await wrapper.vm.insertGridImagesById([COVER_ID, 200]);
+  await wrapper.vm.insertGridImagesById(ids);
   for (let i = 0; i < 4; i += 1) await wrapper.vm.$nextTick();
   return wrapper;
 }
@@ -340,6 +342,66 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  it("shows a cover that only now belongs in Favourites, once the ghosts end", async () => {
+    const [cover, loose] = seededPictures();
+    // Favourites lists the stack by its first favourite, here a copy.
+    const copy = {
+      ...cover,
+      id: COPY_IDS[0],
+      stack_position: 1,
+      favourite: true,
+    };
+    let library = [copy, { ...loose, favourite: true }];
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (!u.includes("/pictures?")) return Promise.resolve({ data: [] });
+      return Promise.resolve({
+        data: library.filter((row) => u.includes(`id=${row.id}`)),
+      });
+    });
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = await mountGrid([copy.id, 200]);
+    const operationStore = useOperationStore();
+    expect(cardFor(wrapper.vm, COVER_ID)).toBeUndefined();
+    wrapper.vm.selectedImageIds = [copy.id];
+    await wrapper.vm.openKeepCoverOnly();
+
+    library = [{ ...cover, stack_count: 1, score: 5, favourite: true }];
+    apiGet.mockClear();
+    apiPost.mockResolvedValue({
+      data: {
+        // Only the first of them has a tile in this view.
+        picture_ids_moved: COPY_IDS,
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    vi.useFakeTimers();
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await wrapper.vm.runKeepCoverOnly();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
+      expect(operationStore.ghostPictureIds).toEqual(COPY_IDS);
+
+      // No receipt takes the ghosts in this test, so their window ends here.
+      await vi.advanceTimersByTimeAsync(5000);
+    } finally {
+      vi.useRealTimers();
+      warnings.mockRestore();
+    }
+
+    expect(cardFor(wrapper.vm, copy.id)).toBeUndefined();
+    expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+      score: 5,
+      favourite: true,
+    });
+    expect(shouldShowStackBadge(cardFor(wrapper.vm, COVER_ID))).toBe(false);
+    expect(gridQueryCount()).toBe(0);
+
+    wrapper.unmount();
+  });
+
   it("keeps a rating given while the covers are being read again", async () => {
     const wrapper = await mountGrid();
     wrapper.vm.selectedImageIds = [COVER_ID];
@@ -454,7 +516,10 @@ describe("the stack badge after a collapse and after its undo", () => {
   it.each([
     ["the card", [COVER_ID]],
     // Above 50 changed pictures the undo reads the whole grid again.
-    ["the whole grid", [COVER_ID, ...Array.from({ length: 50 }, (_, i) => 1000 + i)]],
+    [
+      "the whole grid",
+      [COVER_ID, ...Array.from({ length: 50 }, (_, i) => 1000 + i)],
+    ],
   ])(
     "ignores a read of the covers that answers after the undo read %s",
     async (_what, changedIds) => {
