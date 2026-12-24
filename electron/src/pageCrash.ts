@@ -51,8 +51,9 @@ export class PageCrashes {
     }
     // The main window and the Lightbox window share a process, so both crash at
     // once: one question covers them.
+    const asking = this.waiting.size > 0;
     this.waiting.add(page);
-    if (this.waiting.size === 1) void this.ask();
+    if (!asking) void this.ask();
   }
 
   private async ask(): Promise<void> {

@@ -131,6 +131,21 @@ describe('PageCrashes', () => {
       [CRASH_LIMIT, CRASH_LIMIT - 1, CRASH_LIMIT - 1],
     );
   });
+
+  it('does not ask again when the page crashes once more while its question is open', async () => {
+    const { host, crash, reply } = setup();
+    const page = fakePage();
+    for (let at = 0; at < CRASH_LIMIT; at += 1) crash(page, at);
+    // The person reloaded the page from the menu, behind the question.
+    page.reload();
+    crash(page, CRASH_LIMIT);
+    assert.equal(host.questions, 1);
+
+    const before = page.reloads;
+    await reply(true);
+    assert.equal(page.reloads, before + 1);
+    assert.equal(host.quits, 0);
+  });
 });
 
 // main.ts can't be imported here (it touches `electron` at module load), so the
