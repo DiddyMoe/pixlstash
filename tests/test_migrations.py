@@ -3264,7 +3264,7 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-def test_0173_brings_back_a_stack_without_a_cover_and_leaves_the_others():
+def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
     """The grid shows a stack by its live member at position 0. A stack without
     one gets it from the member next in line; every other stack keeps its
     positions, gaps included."""
@@ -3301,7 +3301,7 @@ def test_0173_brings_back_a_stack_without_a_cover_and_leaves_the_others():
                 )
             conn.execute(
                 "UPDATE alembic_version "
-                "SET version_num = '0172_update_saved_freckle_rules'"
+                "SET version_num = '0173_rescore_text_where_it_scored_zero'"
             )
             conn.commit()
 
