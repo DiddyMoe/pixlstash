@@ -476,7 +476,7 @@ describe("Which GPU PixlStash uses", () => {
       url === "/workers/progress" ? poll : Promise.resolve({ data: {} }),
     );
     try {
-      const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+      const wrapper = mount(ComputeSection, { props: { open: true, view: "compute" } });
       await flushPromises();
       expect(wrapper.find(".vram-value").text()).toBe("—");
       expect(wrapper.find(".vram-meta").text()).toBe("Loading…");
