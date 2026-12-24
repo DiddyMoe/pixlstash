@@ -9,7 +9,7 @@ import {
 } from "../api/pictures";
 import { setStackMemberPosition } from "../api/stacks";
 import { getPictureId } from "../utils/media.js";
-import { getPictureStackId, rawRows } from "../utils/stack.js";
+import { getPictureStackId, indexCardsById, rawRows } from "../utils/stack.js";
 import { toggleScore } from "../utils/utils.js";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
@@ -33,20 +33,14 @@ const BULK_WRITE_CHUNK = 1000;
  * new cover of a stack from the pictures of one request.
  *
  * @param {string[]} keys - picture ids.
- * @param {Array<Object>} images - the cards, which know their stack.
+ * @param {Map<string, Object>} cards - the cards, which know their stack.
  * @returns {string[][]}
  */
-function cutIntoParts(keys, images) {
+function cutIntoParts(keys, cards) {
   if (keys.length <= BULK_WRITE_CHUNK) return [keys];
-  const stackOf = new Map(
-    rawRows(images).map((img) => [
-      getPictureId(img?.id),
-      getPictureStackId(img),
-    ]),
-  );
   const groups = new Map();
   for (const key of keys) {
-    const stackId = stackOf.get(key);
+    const stackId = getPictureStackId(cards.get(key));
     const name = stackId == null ? key : `stack ${stackId}`;
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(key);
@@ -69,48 +63,76 @@ function cutIntoParts(keys, images) {
  * parts, which share one batch id and so are one undo. It stops at the first
  * request that fails.
  *
- * A picture belongs to the newest gesture that named it: a part leaves out the
- * pictures the user changed again while it waited. The server would not notice
- * otherwise. It sees no change in the newer request and then stores the older.
- * A newer change that is refused gives its pictures back.
+ * Requests can end in any order, and a card has to end on what the server
+ * holds. So every picture with a change under way has an entry here: the value
+ * the server holds, and the gestures not yet stored or refused for it, oldest
+ * first. A gesture is its own `wanted` map.
  *
- * @param {import("vue").Ref<Array<Object>>} images - the cards.
- * @returns {(keys: string[], send: Function) => Promise<{stored: string[],
- *   left: string[], error: *}>} `send(part, batchId, isNewest)` makes one
- *   request. `left` are the pictures that were not stored and that no newer
- *   gesture took; `error` is what stopped the rest, or null.
+ * A part leaves out the pictures a newer gesture wants. The server would not
+ * notice otherwise. It sees no change in the newer request and then stores the
+ * older. If the newer one is refused, the older one sends the picture after all.
+ *
+ * @param {() => Array<Object>} rows - the cards. A later row of a picture wins.
+ * @returns {(wanted: Map<string, *>, options: Object) => Promise<{stored:
+ *   number, refused: Map<string, *>, error: *}>} `wanted` is picture id to
+ *   value. `refused` holds the pictures that were not stored and that no newer
+ *   gesture wants, with the value to show instead: an older gesture's while one
+ *   is open, else the stored one. `error` is what stopped the rest, or null.
+ *   Options: `heldBy(card)` is what the server holds before this, where `card`
+ *   is undefined for a picture without one. `send(part, batchId)` makes one
+ *   request. `onStored(part, isOpen)` gets the pictures of it that no newer
+ *   gesture has stored since. `isOpen(key)` says whether one is still trying to.
  */
-function createPartSender(images) {
-  const newest = new Map();
-  return async function sendInParts(keys, send) {
-    const gesture = Symbol("gesture");
-    const isNewest = (key) => newest.get(key) === gesture;
-    const older = new Map(keys.map((key) => [key, newest.get(key)]));
-    for (const key of keys) newest.set(key, gesture);
+function createPartSender(rows) {
+  const pictures = new Map();
+
+  return async function sendInParts(wanted, { heldBy, send, onStored }) {
+    const cards = indexCardsById(rows());
+    for (const key of wanted.keys()) {
+      if (!pictures.has(key)) {
+        pictures.set(key, { held: heldBy(cards.get(key)), open: [] });
+      }
+      pictures.get(key).open.push(wanted);
+    }
+    const isNewest = (key) => pictures.get(key)?.open.at(-1) === wanted;
+    const placeOf = (key) => pictures.get(key)?.open.indexOf(wanted) ?? -1;
+    const close = (key, from, count) => {
+      const { open } = pictures.get(key);
+      open.splice(from, count);
+      if (!open.length) pictures.delete(key);
+    };
 
     const batchId = newOperationBatchId();
-    const stored = new Set();
+    let stored = 0;
     let error = null;
     try {
-      for (const whole of cutIntoParts(keys, images.value)) {
+      for (const whole of cutIntoParts([...wanted.keys()], cards)) {
         const part = whole.filter(isNewest);
         if (!part.length) continue;
-        await send(part, batchId, isNewest);
-        for (const key of part) stored.add(key);
+        await send(part, batchId);
+        stored += part.length;
+        // Not in the list any more: a newer gesture was stored first.
+        const current = part.filter((key) => placeOf(key) !== -1);
+        for (const key of current) {
+          pictures.get(key).held = wanted.get(key);
+          close(key, 0, placeOf(key) + 1);
+        }
+        if (current.length) onStored(current, (key) => pictures.has(key));
       }
     } catch (e) {
       error = e;
     }
-    const mine = keys.filter(isNewest);
-    for (const key of mine) {
-      if (stored.has(key) || !older.get(key)) newest.delete(key);
-      else newest.set(key, older.get(key));
+    const refused = new Map();
+    for (const key of wanted.keys()) {
+      const place = placeOf(key);
+      if (place === -1) continue;
+      const { held, open } = pictures.get(key);
+      if (isNewest(key)) {
+        refused.set(key, place ? open[place - 1].get(key) : held);
+      }
+      close(key, place, 1);
     }
-    return {
-      stored: [...stored],
-      left: mine.filter((key) => !stored.has(key)),
-      error,
-    };
+    return { stored, refused, error };
   };
 }
 
@@ -164,8 +186,13 @@ export function useGridScoring({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const noticeStore = useNoticeStore();
-  const sendScores = createPartSender(allGridImages);
-  const sendHearts = createPartSender(allGridImages);
+  // The fetched rows too: they hold the members of a closed stack.
+  const rows = () => [
+    ...rawRows(lastFetchedGridImages.value),
+    ...rawRows(allGridImages.value),
+  ];
+  const sendScores = createPartSender(rows);
+  const sendHearts = createPartSender(rows);
 
   // SCORING
   // ============================================================
@@ -431,7 +458,7 @@ export function useGridScoring({
     return insertIndex;
   }
 
-  function repositionImageByScore(imageId, newScore) {
+  function repositionImageByScore(imageId) {
     const items = allGridImages.value.slice();
     const dId = getPictureId(imageId);
     const currentIndex = items.findIndex(
@@ -440,8 +467,7 @@ export function useGridScoring({
     if (currentIndex === -1) return;
 
     const target = items[currentIndex];
-    target.score = newScore;
-    const targetScore = newScore ?? 0;
+    const targetScore = target.score ?? 0;
     const descending = gridSortDescending.value;
     const insertIndex = _spliceAndReinsert(
       items,
@@ -706,7 +732,11 @@ export function useGridScoring({
     }
   }
 
+  // `previous` is the stored score where the caller knows it better than the
+  // cards, which an undo under an open lightbox leaves as they were. `onRefused`
+  // gets the scores to show instead, by picture id, where no newer one waits.
   async function applyScoresByEntries(entries, options = {}) {
+    const { previous, onRefused, ...drawing } = options;
     if (!Array.isArray(entries) || !entries.length) return;
 
     // Score updates are applied locally below (including score-sort reordering),
@@ -717,15 +747,17 @@ export function useGridScoring({
     const scores = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),
     );
-    const { error } = await sendScores([...scores.keys()], async (part) => {
-      dropSkipIfUnchanged(
-        await applyScores(
-          Object.fromEntries(part.map((key) => [key, scores.get(key)])),
+    const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
+    const { refused, error } = await sendScores(scores, {
+      heldBy: (card) => (previous === undefined ? card?.score : previous),
+      send: async (part) =>
+        dropSkipIfUnchanged(
+          await applyScores(Object.fromEntries(entriesOf(part))),
         ),
-      );
+      onStored: (part) => drawScores(entriesOf(part), drawing),
     });
+    if (refused.size) onRefused?.(refused);
     if (error) throw error;
-    drawScores(entries, options);
   }
 
   // A write that changed nothing (already so, or in the Scrapheap) sends no WS
@@ -817,9 +849,9 @@ export function useGridScoring({
     }
   }
 
-  // Resolves false when the score was not stored, so a caller holding its own
-  // copy (the lightbox) can put it back, as setFavourite does.
-  async function applyScore(img, newScore) {
+  // Resolves false when the score was not stored. A caller holding its own copy
+  // (the lightbox) puts it back in `onRefused`, as for setFavourite.
+  async function applyScore(img, newScore, { previous, onRefused } = {}) {
     const imageId = img?.id;
     if (!imageId) {
       noticeStore.error(
@@ -837,6 +869,8 @@ export function useGridScoring({
       await applyScoresByEntries([[String(imageId), newScore]], {
         updateSort: false,
         emitRefreshSidebar: false,
+        previous,
+        onRefused,
       });
 
       if (isScoreSortActive()) {
@@ -845,7 +879,7 @@ export function useGridScoring({
           // filmstrip. Defer the reposition until the lightbox closes.
           pendingLightboxGridRefresh.value = true;
         } else {
-          repositionImageByScore(imageId, newScore);
+          repositionImageByScore(imageId);
         }
       }
       if (isCharacterLikenessSortActive()) {
@@ -901,34 +935,37 @@ export function useGridScoring({
 
     if (!scores.size) return;
 
-    const { stored, error } = await sendScores(
-      [...scores.keys()],
-      async (part, batchId) => {
-        const entries = part.map((key) => [key, scores.get(key)]);
+    const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
+    const { stored, error } = await sendScores(scores, {
+      heldBy: (card) => card?.score,
+      send: async (part, batchId) => {
         // As in applyScoresByEntries: the scores are drawn here, not by a
         // refetch. Every request has its own echo to skip.
         skipNextWsRefresh.value = true;
         dropSkipIfUnchanged(
-          await applyScores(Object.fromEntries(entries), { batchId }),
+          await applyScores(Object.fromEntries(entriesOf(part)), { batchId }),
         );
-        // Now, not after the last request: a picture rated again while the
-        // later ones run keeps that newer rating.
-        drawScores(entries, { updateSort: false, emitRefreshSidebar: false });
       },
-    );
+      // After every request, not after the last.
+      onStored: (part) =>
+        drawScores(entriesOf(part), {
+          updateSort: false,
+          emitRefreshSidebar: false,
+        }),
+    });
     // The scores are on the cards. This moves the cards and refreshes the
     // sidebar, once for the whole selection.
-    if (stored.length) drawScores([]);
+    if (stored) drawScores([]);
     if (error) {
       console.error(
-        `Failed to rate the selection: ${stored.length} of ${scores.size} stored`,
+        `Failed to rate the selection: ${stored} of ${scores.size} stored`,
         error,
       );
       skipNextWsRefresh.value = false;
       noticeStore.error(
         `${
-          stored.length
-            ? `Rated only ${shareOf(stored.length, scores.size)}.`
+          stored
+            ? `Rated only ${shareOf(stored, scores.size)}.`
             : "Couldn't set that score."
         } ${errorDetail(error)}`,
         { key: "score-set" },
@@ -940,24 +977,20 @@ export function useGridScoring({
   // ============================================================
   // Drawn at once and put back with a notice if the server refuses. The WS
   // echo is skipped like a score's: the change is already on the cards.
-  // Resolves false when nothing was stored, so a caller holding its own copy
-  // (the lightbox) can put its heart back too.
-  async function setFavourite(imageIds, on) {
+  // Resolves false when nothing was stored. A caller holding its own copy (the
+  // lightbox) puts its heart back in `onRefused`. Both options are as in
+  // applyScoresByEntries.
+  async function setFavourite(imageIds, on, { previous, onRefused } = {}) {
     const keys = new Set(
       (imageIds ?? []).map((id) => getPictureId(id)).filter((id) => id !== null),
     );
     if (!keys.size || isReadOnly.value) return false;
-    const before = new Map();
-    for (const img of allGridImages.value) {
-      const key = getPictureId(img?.id);
-      if (keys.has(key)) before.set(key, Boolean(img.favourite));
-    }
-    const mark = (valueOf) => {
+    const mark = (values) => {
       const apply = (images) =>
         images.map((img) => {
           const key = getPictureId(img?.id);
-          return keys.has(key)
-            ? { ...img, favourite: valueOf(key, img.favourite) }
+          return values.has(key)
+            ? { ...img, favourite: values.get(key) }
             : img;
         });
       if (Array.isArray(lastFetchedGridImages.value)) {
@@ -965,47 +998,54 @@ export function useGridScoring({
       }
       allGridImages.value = apply(allGridImages.value);
     };
-    mark(() => on);
+    const hearts = (part) => new Map(part.map((key) => [key, on]));
     const covers = [];
-    const { stored, left, error } = await sendHearts(
-      [...keys],
-      async (part, batchId, isNewest) => {
+    const sending = sendHearts(hearts([...keys]), {
+      heldBy: (card) => previous ?? (card ? Boolean(card.favourite) : !on),
+      send: async (part, batchId) => {
         skipNextWsRefresh.value = true;
         const body = await setPicturesFavourite(part.map(Number), on, {
           batchId,
         });
         dropSkipIfUnchanged(body);
         covers.push(...(body?.covers_changed ?? []));
+      },
+      // After every request, not after the last.
+      onStored: (part, isOpen) => {
+        const settled = part.filter((key) => !isOpen(key));
+        // Again: the grid may have been fetched while the request waited.
+        mark(hearts(settled));
         // "Favourites only" is the one view an unfavourite throws a picture
-        // out of. Now, not after the last request: a picture hearted again
-        // while the later ones run stays.
+        // out of.
         if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
-          removeImagesById(part.filter(isNewest));
+          removeImagesById(settled);
         }
       },
-    );
+    });
+    // Only now: sendHearts has read the stored hearts off the cards.
+    mark(hearts([...keys]));
+    const { stored, refused, error } = await sending;
     reportCoverChanges(covers);
-    if (left.length) {
-      // Not stored, and no newer change took them over: as they were.
-      const back = new Set(left);
-      mark((key, now) => (back.has(key) ? (before.get(key) ?? !on) : now));
+    if (refused.size) {
+      mark(refused);
+      onRefused?.(refused);
     }
     if (error) {
       console.error(
-        `Failed to set favourite: ${stored.length} of ${keys.size} stored`,
+        `Failed to set favourite: ${stored} of ${keys.size} stored`,
         on,
         error,
       );
       skipNextWsRefresh.value = false;
       noticeStore.error(
         `${
-          stored.length
-            ? `${on ? "Favourited" : "Unfavourited"} only ${shareOf(stored.length, keys.size)}.`
+          stored
+            ? `${on ? "Favourited" : "Unfavourited"} only ${shareOf(stored, keys.size)}.`
             : `Couldn't ${on ? "favourite" : "unfavourite"} that.`
         } ${errorDetail(error)}`,
         { key: "favourite-set" },
       );
-      if (!stored.length) return false;
+      if (!stored) return false;
     }
     // The sidebar's Favourites row carries a count, as a score's rows do.
     emit("refresh-sidebar");
