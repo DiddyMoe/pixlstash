@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -1479,7 +1480,7 @@ def _report_created(result: plugin_create.CreateResult) -> None:
     # checks, commits, pushes and opens the pull request. A list of the six
     # commands it runs would be a list of things to get wrong by hand.
     print("Next:")
-    print(f"  1. cd {result.checkout}")
+    print(f"  1. cd {shlex.quote(str(result.checkout))}")
     print(f"     Write the plugin:  {result.module.relative_to(result.checkout)}")
     print(f"     Expand the README: {result.readme.relative_to(result.checkout)}")
     if result.kind == plugin_install.CAPTIONING:

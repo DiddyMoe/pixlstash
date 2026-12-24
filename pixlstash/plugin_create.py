@@ -1088,7 +1088,7 @@ def dev_setup_hint(submission: Submission, missing: list[str]) -> str:
     return (
         f"{submission.python} cannot import {', '.join(missing)}, so the "
         "checks cannot run. Give the checkout its own tools:\n"
-        f"  cd {submission.checkout}\n"
+        f"  cd {shlex.quote(str(submission.checkout))}\n"
         f"  python -m venv .venv && {pip} install -r requirements-dev.txt\n"
         f"  {pip} install --no-deps pixlstash"
     )
@@ -1139,7 +1139,7 @@ def commit(submission: Submission, message: str) -> None:
             "`git fetch origin main:refs/remotes/origin/main`, then try again."
         )
     if not _run(
-        ["git", "rev-list", "--max-count=1", "HEAD", "--not", main, "--", relative],
+        ["git", "diff", "--name-only", f"{main}...HEAD", "--", relative],
         cwd=submission.checkout,
     ).strip():
         raise PluginError(

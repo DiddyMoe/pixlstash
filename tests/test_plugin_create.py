@@ -1282,6 +1282,29 @@ def test_a_plugin_that_only_the_forks_own_main_has_is_still_submitted(git_checko
         plugin_create.commit(submission, "Add edge_glow")
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_change_that_was_taken_back_again_is_nothing_to_submit(git_checkout):
+    """The pull request would be empty, although the branch has commits."""
+
+    def git(*arguments: str) -> None:
+        subprocess.run(["git", *arguments], cwd=git_checkout, check=True)
+
+    source = git_checkout / "plugins" / "image" / "edge_glow" / "edge_glow.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("x = 1\n", encoding="utf-8")
+    git("add", "plugins/image/edge_glow")
+    git("commit", "-q", "-m", "Add edge_glow")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("switch", "-q", "-c", "add-edge_glow")
+    for text in ("x = 2\n", "x = 1\n"):
+        source.write_text(text, encoding="utf-8")
+        git("commit", "-q", "-a", "-m", "Edit edge_glow")
+
+    submission = plugin_create.find_submission(git_checkout)
+    with pytest.raises(PluginError, match="not on origin/main already"):
+        plugin_create.commit(submission, "Edit edge_glow")
+
+
 def test_missing_tools_reports_what_this_interpreter_really_lacks(tmp_path):
     """Run against a real interpreter, since the point is not trusting exit codes."""
     submission = plugin_create.Submission(
@@ -1323,6 +1346,30 @@ def test_the_setup_hint_prints_paths_this_platform_can_type(tmp_path, monkeypatc
     # the interpreter's own path is in the hint too and is legitimately this
     # platform's, so the check is on what it tells someone to type.
     assert hint.count(str(other / "pip")) == 2
+
+
+def test_a_checkout_with_a_space_in_its_path_is_quoted_in_every_cd(tmp_path, capsys):
+    checkout = tmp_path / "my plugins"
+    folder = checkout / "plugins" / "image" / "edge_glow"
+    hint = plugin_create.dev_setup_hint(_submission(checkout), ["ruff"])
+    cli._report_created(
+        plugin_create.CreateResult(
+            checkout=checkout,
+            folder=folder,
+            module=folder / "edge_glow.py",
+            readme=folder / "README.md",
+            brief=folder / "BRIEF.md",
+            branch="add-edge_glow",
+            kind=IMAGE,
+            name="edge_glow",
+            example="example",
+            forked=True,
+            reused=False,
+        )
+    )
+    for text in (hint, capsys.readouterr().out):
+        (line,) = [line for line in text.splitlines() if " cd " in line]
+        assert shlex.split(line)[-2:] == ["cd", str(checkout)]
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
