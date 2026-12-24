@@ -6187,6 +6187,33 @@ def test_a_restore_that_fails_otherwise_keeps_its_text(server):
     assert failures == ["Schema upgrade failed; aborting restore."]
 
 
+def test_an_empty_snapshot_file_is_refused_and_says_so(server):
+    """It unpacked without an error, and the empty database that came out was
+    upgraded and restored as a library with no pictures."""
+    _create_file(server, "still_here.jpg")
+    pic = _add_picture(server, filename="still_here.jpg")
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb"):
+        pass
+    base = f"/api/v1/snapshots/{cp.id}/restore"
+
+    answers = [
+        owner.get(f"{base}/preview"),
+        owner.post(base, json={}),
+        owner.post(f"{base}/picture/{pic.id}", json={}),
+    ]
+
+    assert [(r.status_code, r.json()) for r in answers] == [
+        (
+            500,
+            {"detail": "This snapshot cannot be used: its file is empty or cut short."},
+        )
+    ] * 3
+    assert _get_picture(server, pic.id) is not None
+    assert not _restore_scratch(server)
+
+
 # ---------------------------------------------------------------------------
 # A resource restore does not change what a locked set freezes
 # ---------------------------------------------------------------------------

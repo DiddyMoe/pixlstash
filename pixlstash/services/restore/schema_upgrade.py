@@ -27,6 +27,7 @@ from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.snapshot_compression import (
     RESTORE_SCRATCH_PREFIX,
+    SnapshotIncompleteError,
     materialize_snapshot,
     snapshot_scratch_dir,
 )
@@ -294,6 +295,10 @@ class SchemaUpgradeMixin:
 
         Returns:
             Path to the upgraded temp file, or None if the upgrade failed.
+
+        Raises:
+            SnapshotIncompleteError: If the file is empty or cut short, so the
+                person is told why this snapshot cannot be used.
         """
         tmp_dir = tempfile.mkdtemp(
             prefix=RESTORE_SCRATCH_PREFIX,
@@ -303,6 +308,12 @@ class SchemaUpgradeMixin:
         try:
             with self._snapshot_file_lock(abs_snapshot):
                 materialize_snapshot(abs_snapshot, tmp_snapshot)
+        except SnapshotIncompleteError:
+            logger.error(
+                "RestoreService: snapshot file %s is empty or cut short", abs_snapshot
+            )
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
         except Exception as exc:
             logger.error(
                 "RestoreService: failed to materialize snapshot to temp dir: %s",
