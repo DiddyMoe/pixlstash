@@ -51,6 +51,9 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.unprocessable_image_registry import (
+    UnprocessableImageRegistry,
+)
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
@@ -421,7 +424,9 @@ def test_every_kind_of_video_is_searched_for_faces(tmp_path, monkeypatch, extens
     )
     monkeypatch.setattr(FaceExtractionTask, "_init_insightface_app", lambda self: None)
     database = SimpleNamespace(
-        image_root=str(tmp_path), run_immediate_read_task=lambda _fetch: False
+        image_root=str(tmp_path),
+        run_immediate_read_task=lambda _fetch: False,
+        unprocessable_images=UnprocessableImageRegistry(),
     )
     picture = SimpleNamespace(id=1, file_path=path.name, description="")
     extraction = FaceExtractionTask(
