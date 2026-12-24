@@ -24,8 +24,9 @@ vi.mock("../../utils/apiClient", async () => ({
   BACKEND_URL: "",
 }));
 vi.mock("../../api/session", () => ({
+  // As the server refuses a share link it no longer takes.
   getSessionContext: vi.fn(async () => {
-    throw new Error("expired");
+    throw Object.assign(new Error("expired"), { response: { status: 401 } });
   }),
 }));
 vi.mock("../views/LoginScreen.vue", () => ({
