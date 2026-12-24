@@ -3191,6 +3191,33 @@ describe("the pictures a workflow takes", () => {
     expect(setWorkflowInputs).not.toHaveBeenCalled();
   });
 
+  it("pins nothing when another edit overtakes the read before it", async () => {
+    // The overtaken answer is dropped, so the rows on screen are still from
+    // before the click and may lack a pin another window made.
+    const rows = [input(SUBJECT, { fill: "request", picture_id: 99 })];
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    const releases = [];
+    preflightWorkflowRun.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(answer(rows)))),
+    );
+    const pinning = wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    await flushPromises();
+    const editing = wrapper.vm.runPreflight();
+    releases[0]();
+    await flushPromises();
+    expect(setWorkflowInputs).not.toHaveBeenCalled();
+    expect(wrapper.vm.inputsError).toContain("Still reading");
+    await pinning;
+
+    // Once the newer answer is in, the same click goes through.
+    releases[1]();
+    await editing;
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    await wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    expect(setWorkflowInputs).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps an unpinned picture for this run rather than emptying the slot", async () => {
     preflightWorkflowRun.mockResolvedValue(
       answer([input(REFERENCE, { mode: "fixed", pixel_sha: "e".repeat(64), picture_id: 7, fill: "fixed" })]),

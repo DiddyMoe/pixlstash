@@ -5288,12 +5288,13 @@ async function writeSetup(input, change) {
     key !== activeKey.value ||
     inputsKey.value !== key;
   // Read again first: the write replaces the whole set, and another window may
-  // have pinned a picture since this form asked.
-  if (!unread()) await runPreflight();
+  // have pinned a picture since this form asked. An edit that asks again while
+  // this read runs drops its answer: the rows are then still the old ones.
+  const read = !unread() && (await runPreflight());
   // Asked again here and not only by the controls: this is the one place a
   // whole-set write is sent, so it is the one place the guard cannot be
   // skipped by a caller that forgot to check.
-  if (unread()) {
+  if (!read || unread()) {
     inputsError.value = "Still reading this workflow's pictures; try again.";
     return false;
   }
@@ -6193,6 +6194,7 @@ async function loadCard(key, ask, { keepEdits = false } = {}) {
 /** Bumped per pre-flight, so only the newest one's answer is kept. */
 let preflightAsk = 0;
 
+/** Ask the server about this run. True when the form now shows its answer. */
 async function runPreflight() {
   // Asked on every edit, around every switch and after every save, and
   // answered in any order: an older answer is about a form that has moved on,
@@ -6203,7 +6205,7 @@ async function runPreflight() {
   if (!activeKey.value) {
     reasons.value = [];
     bypassed.value = [];
-    return;
+    return false;
   }
   preflighting.value = true;
   preflightError.value = "";
@@ -6214,7 +6216,7 @@ async function runPreflight() {
     // The popup has moved to another card since this was asked: its answer is
     // about a card nobody is looking at, and its rows must not become the set
     // a pin on the new card is written from.
-    if (!mine() || askedFor !== activeKey.value) return;
+    if (!mine() || askedFor !== activeKey.value) return false;
     const all = (answer?.groups || []).flatMap((group) => group.reasons || []);
     // A sampler or scheduler this ComfyUI lacks is offered its replacement,
     // and asked again with it: the answer that counts is the one about the
@@ -6235,8 +6237,7 @@ async function runPreflight() {
         ...choiceFixes.value,
         ...fresh.map((choice) => ({ ...choice, chosen: choice.replacement })),
       ];
-      await runPreflight();
-      return;
+      return await runPreflight();
     }
     reasons.value = all;
     // Asked again once a file is on the shelf: the swap onto the shelf's
@@ -6268,15 +6269,16 @@ async function runPreflight() {
     // again with Photo look, so its lines and the enhancer's default are the
     // run's. Only when presets have just appeared, so never more than once.
     if (!hadAssist && !body.prompt_assist && photoLook.request()) {
-      await runPreflight();
+      return await runPreflight();
     }
+    return true;
   } catch (err) {
     // The route answers 400/404/422 here exactly as it does on the run, "so
     // the two never disagree" - so a 4xx is this body being refused and is
     // shown now rather than after the owner presses Run. Anything else (the
     // network, a 5xx) is the question not being asked, which is not a refusal:
     // the button stays live and the run itself answers.
-    if (!mine()) return;
+    if (!mine()) return false;
     reasons.value = [];
     bypassed.value = [];
     graphPrompt.value = null;
@@ -6291,6 +6293,7 @@ async function runPreflight() {
       preflightError.value = "";
       console.warn("Could not pre-flight this run:", err);
     }
+    return false;
   } finally {
     if (mine()) preflighting.value = false;
   }
