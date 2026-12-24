@@ -8,6 +8,7 @@ import { useGridScoring } from "./useGridScoring.js";
 import { applyScores, setPicturesFavourite } from "../api/pictures";
 import { setStackMemberPosition } from "../api/stacks";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
+import { useOperationStore } from "../stores/useOperationStore.js";
 import { notifySessionReset } from "../utils/apiClient";
 
 vi.mock("../api/pictures", () => ({
@@ -83,7 +84,13 @@ beforeEach(() => {
   setPicturesFavourite.mockClear();
   setStackMemberPosition.mockClear();
 });
-afterEach(() => {
+afterEach(async () => {
+  // All grids share what is under way, so no test may leave a request open.
+  while (unanswered.size) {
+    for (const request of unanswered) request.resolve({ updated_ids: [] });
+    unanswered.clear();
+    await flushPromises();
+  }
   applyScores.mockImplementation(() => Promise.resolve());
   setPicturesFavourite.mockImplementation(() =>
     Promise.resolve({ updated_ids: [] }),
@@ -311,18 +318,22 @@ describe("hearting a large selection", () => {
 });
 
 /** Requests that wait until the test ends them, in the order they were sent. */
+const unanswered = new Set();
 function holdRequests(api) {
   const requests = [];
   api.mockImplementation(
     (...args) =>
       new Promise((resolve, reject) => {
-        requests.push({ args, resolve, reject });
+        const request = { args, resolve, reject };
+        requests.push(request);
+        unanswered.add(request);
       }),
   );
   return {
     requests,
     async end(request, ok) {
       request.ok = ok;
+      unanswered.delete(request);
       if (ok) request.resolve({ updated_ids: [1] });
       else request.reject(new Error("refused"));
       await flushPromises();
@@ -519,6 +530,36 @@ describe("changing a picture again while a selection is sent", () => {
     await end(requests[0], true);
     expect(sent()).toEqual([{ 1: 2 }, { 2: 4 }, { 1: 3 }]);
     expect(h.skipNextWsRefresh.value).toBe(true);
+  });
+
+  it("keeps the order of two ratings when the grid was opened again", async () => {
+    const { requests, end } = holdRequests(applyScores);
+    makeHarness().scoring.applyScore({ id: 1 }, 2);
+    makeHarness().scoring.applyScore({ id: 1 }, 3);
+    expect(requests.map((r) => r.args[0])).toEqual([{ 1: 2 }]);
+    await end(requests[0], true);
+    expect(requests.map((r) => r.args[0])).toEqual([{ 1: 2 }, { 1: 3 }]);
+    await end(requests[1], true);
+  });
+
+  it("holds an undo until a rating or a heart has its answer", async () => {
+    const h = makeHarness();
+    const holdUndoFor = vi.spyOn(useOperationStore(), "holdUndoFor");
+    for (const [api, play] of [
+      [applyScores, () => h.scoring.applyScore({ id: 1 }, 2)],
+      [setPicturesFavourite, () => h.scoring.toggleFavourite([1])],
+    ]) {
+      const { requests, end } = holdRequests(api);
+      holdUndoFor.mockClear();
+      play();
+      expect(holdUndoFor).toHaveBeenCalledTimes(1);
+      const ended = vi.fn();
+      holdUndoFor.mock.calls[0][0].then(ended);
+      await flushPromises();
+      expect(ended).not.toHaveBeenCalled();
+      await end(requests[0], true);
+      expect(ended).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("skips no refresh for a rating that a newer one replaced", async () => {

@@ -726,6 +726,51 @@ describe("useOperationStore - undo and redo", () => {
     expect(store.canRedo).toBe(true);
   });
 
+  it.each([
+    ["undo", (store) => store.undo(), undoLastOperation],
+    ["undoTo", (store) => store.undoTo(10), undoOperation],
+    ["undoBatchById", (store) => store.undoBatchById("b"), undoBatch],
+  ])("%s waits for a rating that is still sent in parts", async (_, run, api) => {
+    const store = await primed([op({ id: 10, batch_id: "b" })]);
+    api.mockResolvedValue({ operations: [] });
+    let refuse;
+    store.holdUndoFor(new Promise((_, reject) => (refuse = reject)));
+    const undoing = run(store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api).not.toHaveBeenCalled();
+
+    // The rating is refused in the end: the undo goes out all the same.
+    refuse(new Error("refused"));
+    await undoing;
+    expect(api).toHaveBeenCalledTimes(1);
+
+    await run(store);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the rating it waited for, not the step before it", async () => {
+    const store = await primed([op({ id: 10, summary: "Added a tag" })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    const undoing = store.undo();
+    serve([op({ id: 11, summary: "Rated 3 pictures" }), op({ id: 10 })]);
+    rating.resolve();
+    await undoing;
+    expect(store.receipt).toMatchObject({ mode: "undone", operationId: 11 });
+  });
+
+  it("sends no undo when the session ended while it waited", async () => {
+    const store = await primed([op({ id: 10 })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undo();
+    transitionSession();
+    rating.resolve();
+    expect(await undoing).toBeNull();
+    expect(undoLastOperation).not.toHaveBeenCalled();
+  });
+
   it("refuses to undo when there is nothing to undo", async () => {
     const store = useOperationStore();
     serve([]);

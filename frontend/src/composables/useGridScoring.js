@@ -18,6 +18,7 @@ import { toggleScore } from "../utils/utils.js";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
+import { useOperationStore } from "../stores/useOperationStore";
 import { errorDetail } from "../utils/apiError";
 import { reducedMotion } from "../utils/reducedMotion.js";
 
@@ -81,9 +82,9 @@ function cutIntoParts(keys, cards) {
  *
  * It also stops when the session ends, as the next request would go out under
  * the next login. It does not stop when the grid closes: opening another view
- * closes the grid, and the rest of the selection still has to be saved.
+ * closes the grid, and the rest of the selection still has to be saved. An
+ * undo waits until the last part has its answer.
  *
- * @param {() => Array<Object>} rows - the cards. A later row of a picture wins.
  * @returns {(wanted: Map<string, *>, options: Object) => Promise<{stored:
  *   number, refused: Map<string, *>, changed: string[], error: *, cancelled:
  *   boolean}>} `wanted` is picture id to value. `refused` holds the pictures
@@ -92,16 +93,17 @@ function cutIntoParts(keys, cards) {
  *   `changed` names those of them that are done and have another stored value
  *   than before. `error` is what stopped the rest, or null. `cancelled` says
  *   that the session ended. The caller then leaves everything as it is.
- *   Options: `heldBy(card)` is what the server holds before this, where `card`
- *   is undefined for a picture without one. `send(part, batchId)` makes one
+ *   Options: `rows` are the cards, where a later row of a picture wins.
+ *   `heldBy(card)` is what the server holds before this, where `card` is
+ *   undefined for a picture without one. `send(part, batchId)` makes one
  *   request. `onStored(part, isOpen)` gets its pictures. `isOpen(key)` says
  *   whether a newer gesture still wants one of them.
  */
-function createPartSender(rows) {
+function createPartSender() {
   const pictures = new Map();
 
-  return async function sendInParts(wanted, { heldBy, send, onStored }) {
-    const cards = indexCardsById(rows());
+  async function sendInParts(wanted, { rows, heldBy, send, onStored }) {
+    const cards = indexCardsById(rows);
     for (const key of wanted.keys()) {
       if (!pictures.has(key)) {
         const held = heldBy(cards.get(key));
@@ -177,8 +179,18 @@ function createPartSender(rows) {
       close(key, place, 1);
     }
     return { stored, refused, changed, error, cancelled };
+  }
+
+  return (wanted, options) => {
+    const sending = sendInParts(wanted, options);
+    useOperationStore().holdUndoFor(sending);
+    return sending;
   };
 }
+
+// One for all grids: a new grid can open while the old one still sends.
+const sendScores = createPartSender();
+const sendHearts = createPartSender();
 
 /** "1,000 of 2,500 pictures", for a selection that was stored in part. */
 const shareOf = (stored, total) =>
@@ -235,8 +247,6 @@ export function useGridScoring({
     ...rawRows(lastFetchedGridImages.value),
     ...rawRows(allGridImages.value),
   ];
-  const sendScores = createPartSender(rows);
-  const sendHearts = createPartSender(rows);
 
   // SCORING
   // ============================================================
@@ -788,6 +798,7 @@ export function useGridScoring({
     );
     const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
     const { refused, error, cancelled } = await sendScores(scores, {
+      rows: rows(),
       heldBy: (card) => (previous === undefined ? card?.score : previous),
       send: async (part) => {
         // Score updates are applied locally below (including score-sort
@@ -986,6 +997,7 @@ export function useGridScoring({
 
     const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
     const { stored, error, cancelled } = await sendScores(scores, {
+      rows: rows(),
       heldBy: (card) => card?.score,
       send: async (part, batchId) => {
         // As in applyScoresByEntries: the scores are drawn here, not by a
@@ -1055,6 +1067,7 @@ export function useGridScoring({
     const hearts = (part) => new Map(part.map((key) => [key, on]));
     const covers = [];
     const sending = sendHearts(hearts([...keys]), {
+      rows: rows(),
       heldBy: (card) => previous ?? (card ? Boolean(card.favourite) : !on),
       send: async (part, batchId) => {
         skipNextWsRefresh.value = true;

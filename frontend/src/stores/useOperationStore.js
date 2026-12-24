@@ -453,6 +453,22 @@ export const useOperationStore = defineStore("operation", () => {
   // mocks/transports that settle after abort.
   let sessionEpoch = 0;
   const activeRequests = new Set();
+  // Changes the app still sends, a large rating in parts for example. An undo
+  // waits for them: a part stored after it would leave half of the step.
+  const openSends = new Set();
+
+  /** @param {Promise<*>} sending - ends with the last answer. */
+  function holdUndoFor(sending) {
+    openSends.add(sending);
+    const end = () => openSends.delete(sending);
+    sending.then(end, end);
+  }
+
+  async function waitForSends() {
+    await Promise.allSettled(openSends);
+    // Without this the receipt would name the step before the one just sent.
+    await refresh({ narrate: false });
+  }
 
   function beginRequest() {
     const request = { epoch: sessionEpoch, controller: new AbortController() };
@@ -1438,13 +1454,15 @@ export const useOperationStore = defineStore("operation", () => {
       reportNothingToDo("undo");
       return null;
     }
-    const target =
-      operationId == null
-        ? nextUndo.value
-        : (operations.value.find((op) => op?.id === operationId) ?? null);
     busy.value = true;
     const request = beginRequest();
     try {
+      if (openSends.size) await waitForSends();
+      if (!requestIsCurrent(request)) return null;
+      const target =
+        operationId == null
+          ? nextUndo.value
+          : (operations.value.find((op) => op?.id === operationId) ?? null);
       const result = await undoLastOperation({
         operationId,
         signal: request.controller.signal,
@@ -1575,6 +1593,8 @@ export const useOperationStore = defineStore("operation", () => {
       }
     }
     try {
+      if (openSends.size) await waitForSends();
+      if (!requestIsCurrent(request)) return reverted;
       while (pending.length) {
         const id = pending.shift();
         const result = await undoOperation(id, {
@@ -1626,11 +1646,13 @@ export const useOperationStore = defineStore("operation", () => {
    */
   async function undoBatchById(batchId) {
     if (isReadOnly.value || busy.value || !batchId) return null;
-    const target =
-      operations.value.find((op) => op?.batch_id === batchId) ?? null;
     busy.value = true;
     const request = beginRequest();
     try {
+      if (openSends.size) await waitForSends();
+      if (!requestIsCurrent(request)) return null;
+      const target =
+        operations.value.find((op) => op?.batch_id === batchId) ?? null;
       const result = await undoBatch(batchId, {
         signal: request.controller.signal,
       });
@@ -1722,6 +1744,7 @@ export const useOperationStore = defineStore("operation", () => {
     // actions
     refresh,
     onPictureEvent,
+    holdUndoFor,
     undo,
     redo,
     undoTo,
