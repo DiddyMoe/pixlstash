@@ -1178,6 +1178,8 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         for name, data in (("image_00001.png", kept), ("image_00002.png", changed)):
             with open(os.path.join(dataset, name), "wb") as fh:
                 fh.write(data)
+        # A ZIP cannot hold a date before 1980; the image is still in the download.
+        os.utime(os.path.join(dataset, "image_00001.png"), (86400, 86400))
         training_runs.update_run(hub, job_uuid, dataset_snapshot_path=dataset)
         dataset_snapshots.record_snapshot(
             hub,
