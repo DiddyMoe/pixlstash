@@ -1970,6 +1970,9 @@ def test_a_scan_dated_only_when_digitized_has_a_capture_day():
     exif[306] = "2024:01:02 03:04:05"  # DateTime: when the file last changed
     exif.get_ifd(0x8769)[36868] = "2015:06:01 10:00:00"  # DateTimeDigitized
     assert _capture_day(exif) == "2015:06:01"
+    # A clock that was never set writes zeros, which are no day.
+    exif.get_ifd(0x8769)[36867] = "0000:00:00 00:00:00"  # DateTimeOriginal
+    assert _capture_day(exif) == "2015:06:01"
 
 
 def test_capture_day_is_circular_on_a_date_bucket_and_under_a_level_of_them():

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import struct
 import sys
 import tempfile
 import threading
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import ExifTags, Image
 from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
@@ -1090,12 +1091,67 @@ def _jpeg_with_exif_dates(exif_ifd: dict, image_ifd: dict) -> bytes:
             {piexif.ImageIFD.DateTime: b"2024:01:02 03:04:05"},
             datetime(2010, 2, 3, 4, 5, 6, tzinfo=timezone.utc),
         ),
+        # Some cameras write a zone of blanks: the next zone counts.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"   :  ",
+                piexif.ExifIFD.OffsetTime: b"+01:00",
+            },
+            {},
+            datetime(2010, 2, 3, 3, 5, 6, tzinfo=timezone.utc),
+        ),
+        # A clock that was never set writes zeros: the next date counts.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"0000:00:00 00:00:00",
+                piexif.ExifIFD.DateTimeDigitized: b"    :  :     :  :  ",
+                piexif.ExifIFD.OffsetTime: b"+00:00",
+            },
+            {piexif.ImageIFD.DateTime: b"2024-01-02 03:04:05"},
+            datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        ),
     ],
-    ids=["digitized-only", "digitized-before-datetime", "original-first"],
+    ids=[
+        "digitized-only",
+        "digitized-before-datetime",
+        "original-first",
+        "blank-zone",
+        "zero-dates-then-dashes",
+    ],
 )
 def test_exif_capture_date_order(exif_ifd, image_ifd, expected):
     data = _jpeg_with_exif_dates(exif_ifd, image_ifd)
     assert ImageUtils.extract_created_at_from_metadata(data) == expected
+
+
+def test_exif_date_is_read_beside_a_tag_of_an_unknown_type():
+    # Action cameras write a tag without a type. It must not cost the date.
+    comment = piexif.ExifIFD.UserComment
+    data = _jpeg_with_exif_dates(
+        {
+            piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+            piexif.ExifIFD.OffsetTimeOriginal: b"+00:00",
+            comment: b"comment",
+        },
+        {},
+    )
+    typed = struct.pack(">HH", comment, 7)
+    assert data.count(typed) == 1
+    data = data.replace(typed, struct.pack(">HH", comment, 0))
+    assert ImageUtils.extract_created_at_from_metadata(data) == datetime(
+        2010, 2, 3, 4, 5, 6, tzinfo=timezone.utc
+    )
+
+
+def test_a_tiff_is_dated_by_its_tags():
+    exif = Image.Exif()
+    exif[ExifTags.Base.DateTime] = "2010:02:03 04:05:06"
+    buf = BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="TIFF", exif=exif)
+    assert ImageUtils.extract_created_at_from_metadata(buf.getvalue()) == datetime(
+        2010, 2, 3, 4, 5, 6
+    ).astimezone(timezone.utc)
 
 
 def _jpeg_with_exif_date(date_text: str) -> bytes:

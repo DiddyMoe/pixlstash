@@ -68,6 +68,7 @@ from pixlstash.utils.caption_file_utils import (
     is_safe_sidecar_suffix,
     sniff_caption,
 )
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     SUPPORTED_IMAGE_EXTS,
@@ -1411,13 +1412,9 @@ def _grouped_by_parent(
 
 
 def _capture_day(exif) -> Optional[str]:
-    """``YYYY:MM:DD`` from EXIF DateTimeOriginal, else DateTimeDigitized (all a
-    scanner may write), else DateTime, else ``None``."""
-    sub_ifd = exif.get_ifd(0x8769)
-    value = sub_ifd.get(36867) or sub_ifd.get(36868) or exif.get(306)
-    if isinstance(value, str) and len(value) >= 10:
-        return value[:10]
-    return None
+    """``YYYY:MM:DD`` of the date an import would read, else ``None``."""
+    taken = ImageUtils.exif_date(exif)
+    return taken[0].strftime("%Y:%m:%d") if taken else None
 
 
 def _load_sample(path: str, decode: bool):
