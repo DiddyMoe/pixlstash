@@ -8,13 +8,14 @@ import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("vuetify/components", () => ({
   VIcon: { template: "<i><slot /></i>" },
-  VSwitch: { template: "<input />" },
+  VSwitch: { props: ["modelValue"], template: "<input />" },
 }));
 vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(),
   patchUserConfig: vi.fn(),
 }));
 
+import { VSwitch } from "vuetify/components";
 import { getUserConfig, patchUserConfig } from "../../api/config";
 import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 import SmartScoreSection from "./SmartScoreSection.vue";
@@ -27,11 +28,11 @@ function deferred() {
   return { promise, resolve };
 }
 
-function config(penalised) {
+function config(penalised, { hidden = [], apply = false } = {}) {
   return {
     smart_score_penalised_tags: penalised,
-    hidden_tags: [],
-    apply_tag_filter: false,
+    hidden_tags: hidden,
+    apply_tag_filter: apply,
   };
 }
 
@@ -50,6 +51,13 @@ function mountSection() {
 function labels(wrapper) {
   return wrapper
     .find(".smart-score__grow")
+    .findAll(".s-chip__label")
+    .map((node) => node.text());
+}
+
+function hiddenLabels(wrapper) {
+  return wrapper
+    .find(".smart-score__capped")
     .findAll(".s-chip__label")
     .map((node) => node.text());
 }
@@ -114,6 +122,48 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
     expect(labels(wrapper)).toEqual(["test-a", "test-b", "test-x"]);
   });
 
+  it("a tag added after a failed read joins the stored list", async () => {
+    getUserConfig
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(config({ "test-a": 3 }, { hidden: ["test-h"] }));
+    patchUserConfig.mockResolvedValue({});
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const [penalised, hidden] = wrapper.findAllComponents(SettingsAddTagRow);
+    penalised.vm.$emit("update:modelValue", "test-x");
+    penalised.vm.$emit("add");
+    await flushPromises();
+    hidden.vm.$emit("update:modelValue", "test-y");
+    hidden.vm.$emit("add");
+    await flushPromises();
+
+    expect(patchUserConfig.mock.calls.map(([partial]) => partial)).toEqual([
+      { smart_score_penalised_tags: { "test-a": 3, "test-x": 3 } },
+      { hidden_tags: ["test-h", "test-y"] },
+    ]);
+  });
+
+  it("saves nothing, and keeps the typed tags, while the lists cannot be read", async () => {
+    getUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const rows = wrapper.findAllComponents(SettingsAddTagRow);
+    for (const row of rows) {
+      row.vm.$emit("update:modelValue", "test-x");
+      row.vm.$emit("add");
+      await flushPromises();
+    }
+    expect(rows.map((row) => row.props("modelValue"))).toEqual([
+      "test-x",
+      "test-x",
+    ]);
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Failed to load smart score settings.");
+    expect(wrapper.text()).toContain("Failed to load the tag filter.");
+  });
+
   it("a removal still saving when the pane closes is read back on reopen", async () => {
     let stored = { "test-a": 3, "test-b": 4 };
     getUserConfig.mockImplementation(async () => config({ ...stored }));
@@ -134,5 +184,53 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
     await flushPromises();
 
     expect(labels(reopened)).toEqual(["test-b"]);
+  });
+
+  it("a hidden tag removal still saving when the pane closes is read back on reopen", async () => {
+    let stored = ["test-h1", "test-h2"];
+    getUserConfig.mockImplementation(async () =>
+      config({}, { hidden: [...stored] }),
+    );
+    const save = deferred();
+    patchUserConfig.mockImplementationOnce(async (partial) => {
+      await save.promise;
+      stored = partial.hidden_tags;
+      return {};
+    });
+    const closing = mountSection();
+    await flushPromises();
+
+    await removeButton(closing, "test-h1").trigger("click");
+    closing.unmount();
+    const reopened = mountSection();
+    await flushPromises();
+    save.resolve();
+    await flushPromises();
+
+    expect(hiddenLabels(reopened)).toEqual(["test-h2"]);
+  });
+
+  it("the apply switch still saving when the pane closes is read back on reopen", async () => {
+    let stored = false;
+    getUserConfig.mockImplementation(async () =>
+      config({}, { apply: stored }),
+    );
+    const save = deferred();
+    patchUserConfig.mockImplementationOnce(async (partial) => {
+      await save.promise;
+      stored = partial.apply_tag_filter;
+      return {};
+    });
+    const closing = mountSection();
+    await flushPromises();
+
+    closing.findComponent(VSwitch).vm.$emit("update:modelValue", true);
+    closing.unmount();
+    const reopened = mountSection();
+    await flushPromises();
+    save.resolve();
+    await flushPromises();
+
+    expect(reopened.findComponent(VSwitch).props("modelValue")).toBe(true);
   });
 });
