@@ -909,6 +909,44 @@ def test_undo_puts_the_file_back(library):
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
 
 
+@pytest.mark.parametrize("raw_file_in", [None, "2024 Shoots", "Client · Nordvik"])
+def test_a_move_and_its_undo_carry_the_xmp_files(library, raw_file_in):
+    """``0412.xmp`` may be about the raw file of that name, so it stays when one
+    is in either folder. ``0412.png.xmp`` can only be about the picture."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    os.makedirs(new)
+    for name in ("0412.png.xmp", "0412.xmp"):
+        with open(os.path.join(old, name), "w") as handle:
+            handle.write(name)
+    if raw_file_in:
+        with open(os.path.join(root, raw_file_in, "Mira", "2026-08", "0412.cr2"), "w"):
+            pass
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    before = capture_state_in_session(session, [library["picture_id"]])
+    engine.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, [library["picture_id"]])
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+
+    assert os.path.isfile(os.path.join(new, "0412.png"))
+    assert os.path.isfile(os.path.join(new, "0412.png.xmp"))
+    assert os.path.isfile(os.path.join(old if raw_file_in else new, "0412.xmp"))
+
+    undo_in_session(session, operation.id, image_root=root)
+    session.commit()
+
+    assert os.path.isfile(os.path.join(old, "0412.png"))
+    for name in ("0412.png.xmp", "0412.xmp"):
+        with open(os.path.join(old, name)) as handle:
+            assert handle.read() == name
+
+
 def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
     """A file at one of the picture's render names may be a picture renamed
     there instead, and that one stays."""

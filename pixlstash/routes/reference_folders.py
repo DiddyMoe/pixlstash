@@ -52,6 +52,7 @@ from pixlstash.utils.caption_file_utils import (
     suffixes_collide,
     write_sidecar,
     writeback_path,
+    xmp_sidecars,
 )
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.host_path_utils import is_absolute_host_path, normalize_host_path
@@ -1613,8 +1614,18 @@ def create_router(server) -> APIRouter:
                 source_path = record["source_path"]
                 source_sidecars = []
                 sidecar_suffixes = []
-                for key in ("tags_file", "description_file"):
-                    sidecar = record.get(key)
+                recorded = {
+                    key: record.get(key) for key in ("tags_file", "description_file")
+                }
+                others = xmp_sidecars(
+                    source_path,
+                    os.path.join(destination_dir, os.path.basename(source_path)),
+                    recorded.values(),
+                )
+                for key, sidecar in [
+                    *recorded.items(),
+                    *((None, path) for path in others),
+                ]:
                     if not sidecar or not os.path.isfile(sidecar):
                         continue
                     if not _is_within_path(sidecar, record["source_folder"]):

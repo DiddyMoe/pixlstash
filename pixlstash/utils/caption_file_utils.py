@@ -15,6 +15,7 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
 import codecs
+import glob
 import os
 import re
 import shutil
@@ -334,6 +335,39 @@ def resolve_typed_sidecar(
         if classify_sidecar(candidate, folder, resolved=resolved) == sidecar_type:
             return candidate
     return None
+
+
+def _has_namesake(path: str) -> bool:
+    """Whether a file beside *path* has its name with another extension.
+
+    That is another picture, or the raw file it was made from. Caption files and
+    XMP files do not count.
+    """
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    return any(
+        other != name
+        and os.path.splitext(other)[0] == stem
+        and not other.lower().endswith((".xmp", ".txt", ".caption"))
+        for other in glob.glob(f"{glob.escape(stem)}.*", root_dir=folder)
+    )
+
+
+def xmp_sidecars(
+    image_path: str, destination: str, recorded: Collection[str | None]
+) -> list[str]:
+    """The XMP files of other photo programs that move along with a picture.
+
+    ``photo.jpg.xmp`` always does. ``photo.xmp`` does not when *image_path* has a
+    namesake such as ``photo.cr2``, because it may be about that file. It also
+    stays when *destination* has one: moving the picture back would then leave
+    it there. A file in *recorded*, the picture's caption files, is left out.
+    """
+    own, shared = f"{image_path}.xmp", f"{os.path.splitext(image_path)[0]}.xmp"
+    found = [path for path in (own, shared) if os.path.isfile(path)]
+    if shared in found and (_has_namesake(image_path) or _has_namesake(destination)):
+        found.remove(shared)
+    return [path for path in found if path not in recorded]
 
 
 def is_recorded_sidecar_shape(image_path: str, path: str | None) -> bool:

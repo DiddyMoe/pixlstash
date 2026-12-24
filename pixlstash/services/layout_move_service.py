@@ -58,6 +58,7 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.utils.caption_file_utils import xmp_sidecars
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
@@ -507,13 +508,20 @@ def _sidecar_plan(
     collides with the sidecar of whatever file was already there). Only a
     sidecar inside the same root is carried: one pointed anywhere else is not
     this tree's to rearrange.
+
+    An XMP file of another photo program travels too. No row names it, so its
+    field is ``None``.
     """
     carried = []
     destination_dir = os.path.dirname(destination)
     source_stem = os.path.splitext(os.path.basename(source))[0]
     destination_stem = os.path.splitext(os.path.basename(destination))[0]
-    for attribute in ("tags_file", "description_file"):
-        sidecar = getattr(picture, attribute, None)
+    recorded = {
+        "tags_file": picture.tags_file,
+        "description_file": picture.description_file,
+    }
+    others = xmp_sidecars(source, destination, recorded.values())
+    for attribute, sidecar in [*recorded.items(), *((None, path) for path in others)]:
         if not sidecar or not os.path.isfile(sidecar):
             continue
         sidecar_abs = os.path.abspath(sidecar)
@@ -721,7 +729,7 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
             picture.thumbnail_width = None
             picture.thumbnail_height = None
         for attribute, _, destination in move.sidecars:
-            if attribute in carried:
+            if attribute and attribute in carried:
                 setattr(picture, attribute, destination)
         # The debounce stamp is spent either way: the question has been
         # asked and answered.
@@ -1959,7 +1967,7 @@ def restore_location(
         picture.thumbnail_width = None
         picture.thumbnail_height = None
     for attribute, _, sidecar_destination in move.sidecars:
-        if attribute in carried:
+        if attribute and attribute in carried:
             setattr(picture, attribute, sidecar_destination)
     picture.layout_check_due_at = None
     session.add(picture)
