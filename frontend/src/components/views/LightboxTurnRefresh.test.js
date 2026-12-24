@@ -311,26 +311,26 @@ describe("a picture's new pixels", () => {
     await wrapper.setProps({ open: true });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
 
     await wrapper.setProps({ initialImageId: 8 });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/8.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/8.jpg");
     await wrapper.setProps({ initialImageId: 7 });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
 
     // Picture 7 redrawn: the pixels signal re-reads it under the same id.
     await wrapper.setProps({ pixelsUpdate: { key: 1, pictureIds: [7] } });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg?p=1");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg?p=1");
     await wrapper.setProps({ initialImageId: 8 });
     await flush();
     await flush();
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/8.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/8.jpg");
   });
 
   // The grid draws a card under an address made from its import date until the server's own arrives. The new
@@ -358,6 +358,6 @@ describe("a picture's new pixels", () => {
     await flush();
     await flush();
     expect(wrapper.vm.image.thumbnail).toContain("v=64x48-c5f5bd41");
-    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(fullImageSrc(wrapper)).toBe("/api/v1/pictures/7.jpg");
   });
 });
