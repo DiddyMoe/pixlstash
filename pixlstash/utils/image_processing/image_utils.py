@@ -868,8 +868,12 @@ class ImageUtils:
             text = tags.get(tag)
             if isinstance(text, bytes):
                 text = text.decode(errors="replace")
+            text = str(text).replace("\0", " ").strip()
+            if form == "%z":
+                # Some zones are written as "+01: 00".
+                text = text.replace(" ", "")
             try:
-                return datetime.strptime(str(text).strip(" \0"), form)
+                return datetime.strptime(text, form)
             except ValueError:
                 return None
 

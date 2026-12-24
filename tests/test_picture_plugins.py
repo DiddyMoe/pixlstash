@@ -1431,6 +1431,23 @@ def _jpeg_with_exif_dates(exif_ifd: dict, image_ifd: dict) -> bytes:
             {},
             datetime(2010, 2, 3, 3, 5, 6, tzinfo=timezone.utc),
         ),
+        # Spaces and tabs in a zone do not cost the zone.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"+05: 30",
+            },
+            {},
+            datetime(2010, 2, 2, 22, 35, 6, tzinfo=timezone.utc),
+        ),
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"\t+05:30\t",
+            },
+            {},
+            datetime(2010, 2, 2, 22, 35, 6, tzinfo=timezone.utc),
+        ),
         # A clock that was never set writes zeros: the next date counts.
         (
             {
@@ -1447,6 +1464,8 @@ def _jpeg_with_exif_dates(exif_ifd: dict, image_ifd: dict) -> bytes:
         "digitized-before-datetime",
         "original-first",
         "blank-zone",
+        "zone-with-a-space",
+        "zone-between-tabs",
         "zero-dates-then-dashes",
     ],
 )
