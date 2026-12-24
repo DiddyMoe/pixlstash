@@ -134,7 +134,7 @@
           hide-details
           :disabled="exportStore.exportTypeLocksCaptions"
         />
-        <!-- Off: a stack exports its cover alone. -->
+        <!-- Off: a stack exports its cover, or the members picked from it. -->
         <v-switch
           v-model="exportStore.exportIncludeStackMembers"
           class="tb-export-whole-stacks"
