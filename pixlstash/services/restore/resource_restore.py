@@ -383,7 +383,8 @@ def _replaced_reference_sets(
     """Return the sets in *gone* whose people all have another reference set now.
 
     ``_file_reference_members`` files the pictures there, so the restore does not
-    need the old set.
+    need the old set. Nor does it when a batch left those people out: their
+    pictures are refused with them.
     """
     people: dict[int, list[dict]] = {}
     for person in candidate_parents.get("characters", []):
@@ -396,7 +397,7 @@ def _replaced_reference_sets(
         and all(
             _live_reference_set(session, person["id"], person["name"], fields)
             is not None
-            for person in people[fields["id"]]
+            for person in people.get(fields["id"], ())
         )
     }
 
