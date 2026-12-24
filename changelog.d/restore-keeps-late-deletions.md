@@ -1,0 +1,1 @@
+- A full restore no longer brings back a picture that was deleted for good while the restore was waiting for running tasks. A snapshot made in that time also stays in the list.

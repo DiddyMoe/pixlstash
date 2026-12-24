@@ -499,6 +499,94 @@ def test_full_restore_stops_a_running_task_before_the_swap(server, task_runner):
     assert _get_picture(server, kept.id).description is None
 
 
+class _FinishingTask(BaseTask):
+    """Does *work* once asked to stop, so it ends after the restore's checks
+    and before the swap."""
+
+    def __init__(self, work):
+        super().__init__(task_type="ScrapheapRetentionPurgeTask")
+        self._work = work
+        self.started = threading.Event()
+        self.worked = False
+
+    def _run_task(self):
+        self.started.set()
+        self._cancel_event.wait(60)
+        self._work()
+        self.worked = True
+
+
+def _restore_while_a_task_finishes(server, task_runner, snapshot_id, work):
+    task = _FinishingTask(work)
+    task_runner.submit(task)
+    assert task.started.wait(5)
+    report = server.vault.restore_service.restore_full(snapshot_id)
+    assert task.worked, "the task did not finish its work before the swap"
+    assert not report.errors, f"Restore errors: {report.errors}"
+    return report
+
+
+def test_full_restore_keeps_a_deletion_made_while_it_waits_for_tasks(
+    server, task_runner
+):
+    """A purge that was already running deletes the picture for good. Wrong if
+    the restore brings the picture back without its file, or forgets the
+    deletion, which would let a folder scan import the file again."""
+    _create_file(server, "kept.jpg")
+    kept = _add_picture(server, filename="kept.jpg", pixel_sha="sha-kept")
+    purged_file = _create_file(server, "purged.jpg")
+    purged = _add_picture(server, filename="purged.jpg", pixel_sha="sha-purged")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def to_scrapheap(session):
+        pic = session.get(Picture, purged.id)
+        pic.deleted = True
+        pic.deleted_at = datetime.now(timezone.utc)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(to_scrapheap)
+
+    report = _restore_while_a_task_finishes(
+        server,
+        task_runner,
+        cp.id,
+        lambda: scrapheap_service.purge_scrapheap_pictures(
+            server.vault, [purged.id], include_protected=False
+        ),
+    )
+
+    assert not os.path.exists(purged_file)
+    assert _get_picture(server, kept.id) is not None
+    assert (
+        _get_picture(server, purged.id),
+        _count_deleted_log(server, "purged.jpg"),
+        report.permanently_deleted_count,
+    ) == (None, 1, 1)
+
+
+def test_full_restore_keeps_a_snapshot_made_while_it_waits_for_tasks(
+    server, task_runner
+):
+    """The daily snapshot can end just before the swap. Wrong if it is missing
+    from the list afterwards: its files stay, and nothing removes them."""
+    _create_file(server, "kept.jpg")
+    _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    made = []
+
+    _restore_while_a_task_finishes(
+        server,
+        task_runner,
+        cp.id,
+        lambda: made.append(server.vault.snapshot_service.create_snapshot("DAILY")),
+    )
+
+    listed = {s.relative_path for s in server.vault.snapshot_service.list_snapshots()}
+    assert made[0].relative_path in listed
+    assert cp.relative_path in listed
+
+
 def test_full_restore_is_refused_while_a_task_does_not_stop(
     server, task_runner, monkeypatch
 ):

@@ -322,10 +322,9 @@ class SnapshotService:
             session.refresh(cp)
             return cp
 
-        # Held from the copy to the row: a full restore lists the Snapshot rows
-        # right after its own safety snapshot and carries only those across
-        # the database swap, so a snapshot still being archived must have its
-        # row by then.
+        # Held from the copy to the row: ``snapshots_containing`` looks through the
+        # listed snapshots, so one still being archived must have its row by
+        # then.
         with self._create_lock:
             try:
                 try:
