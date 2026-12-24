@@ -2200,7 +2200,9 @@ def _figure_scene(env, monkeypatch, *, boxed=True):
     that picture; their box only when *boxed*."""
     client = env.client
     path = os.path.join(env.temp_dir, f"figure-room-{uuid.uuid4().hex[:6]}.png")
-    Image.new("RGB", (160, 90), (90, 80, 70)).save(path)
+    # A colour of its own: the same picture twice is imported once, and one
+    # test's faces would be in the next one's picture.
+    Image.new("RGB", (160, 90), tuple(uuid.uuid4().bytes[:3])).save(path)
     with open(path, "rb") as f:
         status = upload_pictures_and_wait(
             client, [("file", (os.path.basename(path), f.read(), "image/png"))]
@@ -2281,8 +2283,7 @@ def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatc
         session.add(
             Face(
                 picture_id=picture_id,
-                # The module's figure scenes share one picture; 0 to 2 are taken.
-                face_index=3,
+                face_index=0,
                 character_id=person,
                 bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
                 detail_bbox=Face.widen_face_bbox(own, 160, 90, 0.25),
