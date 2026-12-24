@@ -13,6 +13,7 @@ from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
@@ -80,7 +81,8 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
-        if error is not None:
+        # A folder list that cannot be read says nothing about the detector.
+        if error is not None and not isinstance(error, LibraryRootsUnavailable):
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(
                 "The drawn-face pass failed (%s); pausing it for %d s.",

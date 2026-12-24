@@ -34,6 +34,7 @@ from pixlstash.tasks.tag_prediction_backfill_task import (
     TAGGER_FAILURE_LIMIT,
     TagPredictionBackfillTask,
 )
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
@@ -811,6 +812,11 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
     task = finder.find_task()
     assert task is not None, "a GPU that was full for a moment is no pause"
+    finder.on_task_complete(
+        task, LibraryRootsUnavailable("the folder list cannot be read")
+    )
+    task = finder.find_task()
+    assert task is not None, "an unreadable folder list is no pause"
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
 

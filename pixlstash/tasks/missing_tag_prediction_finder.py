@@ -13,6 +13,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
@@ -113,11 +114,11 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             self._paused_until = 0.0
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the tagger.
+        # A stop to make room on the GPU, a GPU that was briefly full or a folder
+        # list that cannot be read says nothing about the tagger.
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S

@@ -34,6 +34,7 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 import pixlstash.utils.insightface_model_utils as model_utils
 from pixlstash.vault import Vault
@@ -2032,6 +2033,9 @@ def test_a_face_model_that_cannot_load_pauses_its_finder(
     again = finder.find_task()
     assert again is not None, "a stopped task is no pause"
     finder.on_task_complete(again, RuntimeError("CUDA out of memory"))
-    assert finder.find_task() is not None, (
-        "a GPU that was full for a moment is no pause"
+    again = finder.find_task()
+    assert again is not None, "a GPU that was full for a moment is no pause"
+    finder.on_task_complete(
+        again, LibraryRootsUnavailable("the folder list cannot be read")
     )
+    assert finder.find_task() is not None, "an unreadable folder list is no pause"

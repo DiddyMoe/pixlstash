@@ -26,6 +26,7 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_finder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import joined_picture_path, named_pipe
 
@@ -555,6 +556,9 @@ def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not(
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
     finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
+    finder.on_task_complete(
+        finder.find_task(), LibraryRootsUnavailable("the folder list cannot be read")
+    )
     task = finder.find_task()
     assert task is not None
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))

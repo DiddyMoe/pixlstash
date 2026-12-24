@@ -3049,7 +3049,9 @@ and on the reads named in the list below:
   is the likeness parameters: the finder computes them from what the database
   already has, and a refused picture without a date or a perceptual hash gets
   the sentinel in those two slots. No code reads them, and the picture's own
-  date and hash stay unset. The original-file route keeps its own 503 for
+  date and hash stay unset. A folder list that cannot be read fails the batch
+  and says nothing about a model, so no finder pauses its model for it. The
+  original-file route keeps its own 503 for
   an unreadable list. Where `None` would be stored or marked, a task passes
   `raise_if_unknown=True`, so an unreadable list stores and marks nothing for
   a reference picture and leaves it pending. The caption workflow passes it

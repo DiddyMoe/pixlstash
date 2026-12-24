@@ -15,6 +15,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
@@ -77,11 +78,11 @@ class MissingTagFinder(BaseTaskFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the tagger.
+        # A stop to make room on the GPU, a GPU that was briefly full or a folder
+        # list that cannot be read says nothing about the tagger.
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             # Bound whole, never changed in place: a sweep may be reading it.

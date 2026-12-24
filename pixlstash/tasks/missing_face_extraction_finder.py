@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -100,11 +101,12 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         A failed task pauses face work: one undecodable picture is caught
         inside the task, so a failure means the face model did not load, and
         handing the same batch out again would only load it again. A stop to
-        make room on the GPU, or a GPU that was full for a moment, is no pause.
+        make room on the GPU, a GPU that was full for a moment or a folder
+        list that cannot be read is no pause.
         """
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S

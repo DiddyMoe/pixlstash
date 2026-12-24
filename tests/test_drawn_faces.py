@@ -27,6 +27,7 @@ from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from tests.utils import quiesce_background_work
 
 # ── the merge rule ───────────────────────────────────────────────────────────
@@ -422,12 +423,14 @@ def test_a_failed_task_pauses_the_finder(server):
         resolve_source=server.vault.library_picture_path,
     )
     assert finder._guard()
-    finder.on_task_complete(
-        DrawnFaceTask(
-            server.vault.db, None, [], resolve_source=server.vault.library_picture_path
-        ),
-        OSError("x"),
+    task = DrawnFaceTask(
+        server.vault.db, None, [], resolve_source=server.vault.library_picture_path
     )
+    finder.on_task_complete(
+        task, LibraryRootsUnavailable("the folder list cannot be read")
+    )
+    assert finder._guard(), "an unreadable folder list is no pause"
+    finder.on_task_complete(task, OSError("x"))
     assert not finder._guard()
 
 
