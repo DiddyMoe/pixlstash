@@ -4,7 +4,9 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from http.cookiejar import DefaultCookiePolicy
 from types import SimpleNamespace
 
 import pytest
@@ -194,7 +196,7 @@ def _assert_login_refused(server, token: str) -> None:
         # Same body as an unrecognised token, so the response does not
         # distinguish "unknown token" from "not an owner token".
         assert response.json()["detail"] == "Invalid token"
-        assert "session_id" not in response.cookies
+        assert "set-cookie" not in response.headers
         assert client.get(f"{API_PREFIX}/protected").status_code == 401
 
 
@@ -420,7 +422,7 @@ def test_a_token_removed_mid_login_leaves_no_usable_session(server, monkeypatch)
             )
             assert response.status_code == 401, response.text
             assert response.json()["detail"] == "Invalid token"
-            assert "session_id" not in response.cookies
+            assert "set-cookie" not in response.headers
             assert racer.get(f"{API_PREFIX}/protected").status_code == 401
 
     # No session is left pointing at a token that no removal path could reach
@@ -520,8 +522,16 @@ def test_a_token_removed_mid_lookup_cannot_mint_a_replacement(server, monkeypatc
 
 DESKTOP_TOKEN = "desktop-session-token-0123456789abcdef"
 
+# The shell writes the first name. The value counts under any login cookie name.
+_DESKTOP_COOKIE_NAMES = pytest.mark.parametrize(
+    "cookie_name", ["session_id", "pixlstash_session_9537"]
+)
 
-def test_seed_desktop_session_authenticates_loopback_owner(server, monkeypatch):
+
+@_DESKTOP_COOKIE_NAMES
+def test_seed_desktop_session_authenticates_loopback_owner(
+    server, monkeypatch, cookie_name
+):
     """A seeded desktop token logs the local window straight in - no /login."""
     monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
 
@@ -533,7 +543,7 @@ def test_seed_desktop_session_authenticates_loopback_owner(server, monkeypatch):
     client = TestClient(server.api)
     # Presenting the token as the session cookie grants owner access, exactly
     # as the Electron shell does by injecting it into its BrowserWindow.
-    client.cookies.set("session_id", DESKTOP_TOKEN)
+    client.cookies.set(cookie_name, DESKTOP_TOKEN)
     response = client.get(f"{API_PREFIX}/protected")
     assert response.status_code == 200
     assert response.json()["message"] == "You are authenticated!"
@@ -588,7 +598,8 @@ def test_desktop_session_does_not_authenticate_other_clients(server, monkeypatch
     assert client.get(f"{API_PREFIX}/protected").status_code == 401
 
 
-def test_desktop_session_rejected_from_non_local_ip(server, monkeypatch):
+@_DESKTOP_COOKIE_NAMES
+def test_desktop_session_rejected_from_non_local_ip(server, monkeypatch, cookie_name):
     """The loopback owner session must not grant access on the external listener.
 
     The desktop app can expose an optional external listener; the seeded owner
@@ -603,7 +614,8 @@ def test_desktop_session_rejected_from_non_local_ip(server, monkeypatch):
     monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: "8.8.8.8")
 
     client = TestClient(server.api)
-    client.cookies.set("session_id", DESKTOP_TOKEN)
+    client.cookies.set("pixlstash_session", "example-dead")
+    client.cookies.set(cookie_name, DESKTOP_TOKEN)
     assert client.get(f"{API_PREFIX}/protected").status_code == 401
 
     # A private RFC 1918 LAN IP must ALSO be rejected: the external listener is
@@ -820,17 +832,20 @@ def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
 # --- WebSocket desktop-session backstop (must match the HTTP path) -----------
 
 
-def _fake_websocket(session_id, client_host):
+def _fake_websocket(cookies, client_host):
     """Build a minimal stand-in for a Starlette WebSocket handshake."""
     return SimpleNamespace(
-        cookies={"session_id": session_id} if session_id else {},
+        cookies=cookies,
         headers={},
         query_params={},
         client=SimpleNamespace(host=client_host),
     )
 
 
-def test_ws_desktop_session_rejected_from_non_loopback(server, monkeypatch):
+@_DESKTOP_COOKIE_NAMES
+def test_ws_desktop_session_rejected_from_non_loopback(
+    server, monkeypatch, cookie_name
+):
     """A non-loopback WS handshake presenting the desktop session must NOT authenticate.
 
     The HTTP path drops the seeded desktop session for non-loopback clients; the
@@ -839,22 +854,24 @@ def test_ws_desktop_session_rejected_from_non_loopback(server, monkeypatch):
     """
     monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
     server.auth.seed_desktop_session()
+    cookies = {"pixlstash_session": "example-dead", cookie_name: DESKTOP_TOKEN}
 
     # Public IP - rejected.
-    public_ws = _fake_websocket(DESKTOP_TOKEN, "8.8.8.8")
+    public_ws = _fake_websocket(cookies, "8.8.8.8")
     assert server.auth.authenticate_websocket(public_ws) is None
 
     # Private RFC 1918 LAN IP - also rejected.
-    lan_ws = _fake_websocket(DESKTOP_TOKEN, LAN_IPV4)
+    lan_ws = _fake_websocket(cookies, LAN_IPV4)
     assert server.auth.authenticate_websocket(lan_ws) is None
 
 
-def test_ws_desktop_session_allowed_from_loopback(server, monkeypatch):
+@_DESKTOP_COOKIE_NAMES
+def test_ws_desktop_session_allowed_from_loopback(server, monkeypatch, cookie_name):
     """The local desktop window (loopback) still authenticates over WS (no over-block)."""
     monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
     server.auth.seed_desktop_session()
 
-    loopback_ws = _fake_websocket(DESKTOP_TOKEN, "127.0.0.1")
+    loopback_ws = _fake_websocket({cookie_name: DESKTOP_TOKEN}, "127.0.0.1")
     auth = server.auth.authenticate_websocket(loopback_ws)
     assert auth is not None
     assert auth.is_owner is True
@@ -1218,7 +1235,14 @@ def test_login_failure_table_is_capped_oldest_first(server):
         server.auth.reset_login_failures()
 
 
-def test_login_cookie_is_secure_only_when_served_over_tls(server):
+def _assert_login_cookie(response, name, *flags):
+    """The answer sets one cookie: *name*, for the session, with *flags*."""
+    pair, *attributes = response.headers["set-cookie"].split("; ")
+    assert pair.partition("=")[0] == name
+    assert sorted(attributes) == sorted(["HttpOnly", "Path=/", "SameSite=Lax", *flags])
+
+
+def test_login_cookie_is_secure_only_when_served_over_tls(server, monkeypatch):
     """AN-5. The session cookie carries Secure when the login is answered over
     TLS, whatever ``cookie_secure`` says, and stays unmarked over plain HTTP so
     the loopback window keeps working."""
@@ -1229,12 +1253,239 @@ def test_login_cookie_is_secure_only_when_served_over_tls(server):
     https = TestClient(server.api, base_url="https://testserver")
     r = https.post(f"{API_PREFIX}/login", json=body)
     assert r.status_code == 200, r.text
-    assert "secure" in r.headers["set-cookie"].lower(), r.headers["set-cookie"]
+    _assert_login_cookie(r, "pixlstash_session_secure", "Secure")
 
     http = TestClient(server.api)
     r = http.post(f"{API_PREFIX}/login", json=body)
     assert r.status_code == 200, r.text
-    assert "secure" not in r.headers["set-cookie"].lower(), r.headers["set-cookie"]
+    _assert_login_cookie(r, "pixlstash_session")
+
+    # Behind an HTTPS proxy the setting says it.
+    monkeypatch.setitem(server.auth._server_config, "cookie_secure", True)
+    r = http.post(f"{API_PREFIX}/login", json=body)
+    assert r.status_code == 200, r.text
+    _assert_login_cookie(r, "pixlstash_session_secure", "Secure")
+
+
+# --- Logins of several servers on one address -------------------------------
+#
+# A browser keeps one set of cookies per host. It sends them to every port and,
+# unless they are Secure, over both HTTP and HTTPS.
+
+_LOGIN = {"username": "owner", "password": "ownerpassword"}
+
+
+class _BrowserCookies(DefaultCookiePolicy):
+    """A browser does not let plain HTTP replace a Secure cookie."""
+
+    def __init__(self, jar):
+        super().__init__()
+        self._jar = jar
+
+    def set_ok(self, cookie, request):
+        held = {kept.name for kept in self._jar if kept.secure}
+        if request.type == "http" and cookie.name in held:
+            return False
+        return super().set_ok(cookie, request)
+
+
+def _browser(server):
+    client = TestClient(server.api)
+    client.cookies.jar.set_policy(_BrowserCookies(client.cookies.jar))
+    return client
+
+
+@contextmanager
+def _as_another_server(auth, sessions):
+    """Answer with the session table *sessions*, as a second server would."""
+    own = {
+        name: getattr(auth, name)
+        for name in (
+            "active_session_ids",
+            "_sessions_by_token_public_id",
+            "_token_public_id_by_session",
+            "_library_uuid_by_session",
+            "_expires_at_by_session",
+        )
+    }
+    for name in own:
+        setattr(auth, name, sessions.setdefault(name, {}))
+    try:
+        yield
+    finally:
+        for name, table in own.items():
+            sessions[name] = getattr(auth, name)
+            setattr(auth, name, table)
+
+
+def test_two_servers_on_one_address_keep_their_logins(server):
+    """Signing in or out at one port leaves the login at another port alone."""
+    browser = _browser(server)
+    first = f"http://testserver:9537{API_PREFIX}"
+    second = f"http://testserver:9538{API_PREFIX}"
+    second_sessions = {}
+    assert browser.post(f"{first}/login", json=_LOGIN).status_code == 200
+    with _as_another_server(server.auth, second_sessions):
+        assert browser.post(f"{second}/login", json=_LOGIN).status_code == 200
+        assert browser.get(f"{second}/protected").status_code == 200
+    assert browser.get(f"{first}/protected").status_code == 200
+
+    assert browser.post(f"{first}/logout").status_code == 200
+    assert browser.get(f"{first}/protected").status_code == 401
+    with _as_another_server(server.auth, second_sessions):
+        assert browser.get(f"{second}/protected").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "url, body, https_after",
+    [
+        (f"http://testserver{API_PREFIX}/logout", None, 200),
+        (f"https://testserver{API_PREFIX}/logout", None, 401),
+        (
+            f"http://testserver{API_PREFIX}/users/me/auth",
+            {
+                "current_password": _LOGIN["password"],
+                "new_password": "example-new-password",
+            },
+            401,
+        ),
+    ],
+    ids=["http-sign-out", "https-sign-out", "password-change"],
+)
+def test_https_and_http_logins_work_side_by_side(server, url, body, https_after):
+    """Each keeps its own cookie. A sign-out ends every login the browser sent
+    with it, and a new password ends them all."""
+    browser = _browser(server)
+    http, https = (f"{s}://testserver{API_PREFIX}" for s in ("http", "https"))
+    for origin in (https, http):
+        assert browser.post(f"{origin}/login", json=_LOGIN).status_code == 200
+        assert browser.get(f"{origin}/protected").status_code == 200
+    assert browser.get(f"{https}/protected").status_code == 200
+
+    ended = browser.post(url, json=body)
+    assert ended.status_code == 200, ended.text
+    assert browser.get(f"{http}/protected").status_code == 401
+    assert browser.get(f"{https}/protected").status_code == https_after
+
+
+@pytest.mark.parametrize(
+    "name, counts",
+    [
+        ("session_id", True),
+        ("pixlstash_session", True),
+        ("pixlstash_session_9538", True),
+        ("pixlstash_session_9538_secure", True),
+        ("pixlstash_session_", False),
+        ("pixlstash_session_x", False),
+        ("pixlstash_session x", False),
+        ("pixlstash_session_secure_9538", False),
+        ("example_pixlstash_session", False),
+        ("pixlstash_session_" + "9" * 3000, False),
+    ],
+)
+def test_a_live_login_counts_under_each_login_cookie_name(server, name, counts):
+    """The value decides: a login counts under the name of any port, beside
+    dead values. No other name is a login cookie, and none breaks a sign-out."""
+    server.auth._register_session("example-live", server.auth.get_user().id)
+    cookies = {
+        "session_id": "example-dead",
+        "pixlstash_session": "example-dead",
+        "pixlstash_session_1_secure": "example-dead",
+        name: "example-live",
+    }
+    client = TestClient(
+        server.api,
+        headers={"Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())},
+    )
+    expected = 200 if counts else 401
+    assert client.get(f"{API_PREFIX}/protected").status_code == expected
+    assert client.get(f"{API_PREFIX}/check-session").status_code == expected
+
+    signed_out = client.post(f"{API_PREFIX}/logout")
+    assert signed_out.status_code == 200, signed_out.text
+    assert ("example-live" in server.auth.active_session_ids) is not counts
+    # Another server may know the values this one does not.
+    deleted = {
+        header.partition("=")[0] for header in signed_out.headers.get_list("set-cookie")
+    }
+    assert deleted == {"pixlstash_session", *([name] if counts else [])}
+
+
+def test_the_login_of_this_address_counts_first(server):
+    """The latest sign-in at an address counts, whatever else the browser still
+    holds, and a login limited to another library is refused there."""
+    user_id = server.auth.get_user().id
+    server.auth._register_session("example-password", user_id)
+    server.auth._register_session(
+        "example-limited",
+        user_id,
+        token_public_id="example-token",
+        token_library_uuid="example-other-library",
+    )
+
+    def _answer(**cookies):
+        client = TestClient(server.api, cookies=cookies)
+        return client.get(f"{API_PREFIX}/users/me/token").status_code
+
+    password, limited = "example-password", "example-limited"
+    assert _answer(pixlstash_session=password, pixlstash_session_secure=limited) == 200
+    assert _answer(pixlstash_session=limited, pixlstash_session_secure=password) == 403
+    # Without one of this address: a Secure one, then a plain one, then the old name.
+    assert (
+        _answer(pixlstash_session_1=limited, pixlstash_session_2_secure=password) == 200
+    )
+    assert _answer(pixlstash_session_1=password, session_id=limited) == 200
+    assert _answer(session_id=limited) == 403
+
+
+@pytest.mark.parametrize("ends", ["deleted", "expired"])
+def test_a_password_login_stays_when_a_token_login_beside_it_ends(server, ends):
+    """Only the login that came from the token ends with it."""
+    user_id = server.auth.get_user().id
+    server.auth._register_session("example-password", user_id)
+    server.auth._register_session(
+        "example-from-token",
+        user_id,
+        token_public_id="example-token",
+        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    from_token = {"pixlstash_session": "example-from-token"}
+    both = {**from_token, "pixlstash_session_9538": "example-password"}
+
+    def _answer(cookies):
+        client = TestClient(server.api, cookies=cookies)
+        return client.get(f"{API_PREFIX}/protected").status_code
+
+    assert [_answer(from_token), _answer(both)] == [200, 200]
+    if ends == "deleted":
+        server.auth._drop_sessions_for_tokens(["example-token"])
+    else:
+        server.auth._expires_at_by_session["example-from-token"] = datetime(
+            2020, 1, 1, tzinfo=timezone.utc
+        )
+    assert [_answer(from_token), _answer(both)] == [401, 200]
+
+
+@pytest.mark.parametrize(
+    "host, name",
+    [
+        ("testserver", "pixlstash_session"),
+        ("testserver:9537", "pixlstash_session_9537"),
+        ("testserver:09537", "pixlstash_session_9537"),
+        ("[::1]:9537", "pixlstash_session_9537"),
+        ("[::1]", "pixlstash_session"),
+        ("testserver:0", "pixlstash_session"),
+        ("testserver:99999", "pixlstash_session"),
+        ("testserver:abc", "pixlstash_session"),
+    ],
+)
+def test_the_login_cookie_is_named_for_the_port_of_the_address(server, host, name):
+    """A port is written as a number, and left out when it is not one."""
+    signed_out = TestClient(server.api).post(
+        f"{API_PREFIX}/logout", headers={"Host": host}
+    )
+    assert signed_out.status_code == 200, signed_out.text
+    assert signed_out.headers["set-cookie"].startswith(f'{name}=""')
 
 
 def test_secure_endpoint_works_on_loopback_with_require_ssl(server, monkeypatch):
