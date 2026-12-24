@@ -18,6 +18,10 @@ SOURCE_TAG_PREFIX = "src_"
 STACK_TAG_SEPARATOR = "__"
 WORKFLOW_TAG_PREFIX = "wf_"
 
+# The source is the last part of a run's prefix, so ComfyUI's own counter
+# follows it: ``…__src_7_00001_.png``.
+_SOURCE_TAG_RE = re.compile(rf"{SOURCE_TAG_PREFIX}([0-9]+)(?:_[0-9]{{5,}}_)?")
+
 
 def build_stack_filename_prefix(base_prefix: str, stack_id: int, source_id: int) -> str:
     """Tag a save node's filename so the watch-folder importer can place its output.
@@ -99,10 +103,8 @@ def parse_stack_tags_from_filename(
             value = part[len(STACK_TAG_PREFIX) :]
             if value.isascii() and value.isdigit():
                 stack_id = int(value)
-        elif part.startswith(SOURCE_TAG_PREFIX):
-            value = part[len(SOURCE_TAG_PREFIX) :]
-            if value.isascii() and value.isdigit():
-                source_id = int(value)
+        elif match := _SOURCE_TAG_RE.fullmatch(part):
+            source_id = int(match.group(1))
 
     return stack_id, source_id
 
@@ -471,6 +473,20 @@ def get_or_create_stack_for_picture(
     session.commit()
 
     return stack.id
+
+
+def stack_for_output(
+    session: Session, stack_id: Optional[int], source_id: Optional[int]
+) -> Optional[int]:
+    """The stack an edit's result goes to, planned for *stack_id* at the start.
+
+    An edit can take minutes, and its stack ends when its last picture moves to
+    another one meanwhile. The result then goes where its source is now.
+    """
+    if stack_id and session.get(PictureStack, stack_id) is not None:
+        return stack_id
+    # Without a source the planned id goes back, so the caller logs its loss.
+    return get_or_create_stack_for_picture(session, source_id) or stack_id
 
 
 def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
