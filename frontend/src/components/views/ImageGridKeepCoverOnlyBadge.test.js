@@ -503,11 +503,12 @@ describe("the stack badge after a collapse and after its undo", () => {
   it("keeps a heart that is still being saved when a new description re-reads the card", async () => {
     const wrapper = await mountGrid();
     let answerHeart;
-    apiPost.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          answerHeart = resolve;
-        }),
+    apiPost.mockImplementation((url) =>
+      String(url ?? "").includes("favourite")
+        ? new Promise((resolve) => {
+            answerHeart = resolve;
+          })
+        : Promise.resolve({ data: {} }),
     );
     const saved = wrapper.vm.setFavourite([COVER_ID], true);
     expect(answerHeart).toBeTypeOf("function");
