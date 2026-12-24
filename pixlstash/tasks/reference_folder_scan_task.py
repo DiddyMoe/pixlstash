@@ -221,6 +221,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_skipped=None,
         revoke_removed=None,
         changed_paths: frozenset[str] = frozenset(),
+        path_mapper=None,
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -258,6 +259,8 @@ class ReferenceFolderScanTask(BaseTask):
         # read: the finder keeps what a scan hands back for the folder's next
         # scan.
         self.changed_paths = changed_paths
+        # See MissingFilePurgeTask._repair_moved_pictures().
+        self._path_mapper = path_mapper
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -913,10 +916,11 @@ class ReferenceFolderScanTask(BaseTask):
                 database=self._db, pictures=[]
             )._separate_our_own_moves(candidates)
             if repairs:
-                self._db.run_task(
+                repaired = self._db.run_task(
                     MissingFilePurgeTask._repair_moved_pictures,
                     repairs,
                     self._db.image_root,
+                    self._path_mapper,
                     priority=DBPriority.LOW,
                 )
                 # The file is at the repointed path, so it is that row's file
@@ -926,7 +930,7 @@ class ReferenceFolderScanTask(BaseTask):
                     "Reference folder %s: repointed %d picture(s) PixlStash "
                     "itself had moved rather than deleting them.",
                     self._folder_path,
-                    len(repairs),
+                    repaired,
                 )
             if deferred:
                 logger.info(

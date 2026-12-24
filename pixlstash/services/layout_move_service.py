@@ -60,6 +60,7 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
@@ -682,12 +683,44 @@ def open_folder_moves(
     return opened
 
 
-def close_folder_moves(session: Session, journal_ids: list[int]) -> None:
+def repoint_moved_pictures(
+    session: Session,
+    landed: list[tuple[Picture, str]],
+    path_mapper: Optional[PathMapper],
+) -> None:
+    """Point each picture at the path its file has now. The caller commits.
+
+    A reference folder's picture changes its folder with its path: removing the
+    folder it left would otherwise delete it. A path in no reference folder,
+    where a relocation stopped half way, leaves the folder as it is.
+    """
+    path_mapper = path_mapper or PathMapper()
+    folders = [
+        (folder.id, path_mapper.resolve(folder.folder))
+        for folder in session.exec(select(ReferenceFolder)).all()
+    ]
+    for picture, path in landed:
+        picture.file_path = path
+        if picture.reference_folder_id is not None:
+            picture.original_file_name = os.path.basename(path)
+            for folder_id, root in folders:
+                if path_is_within(path, root):
+                    picture.reference_folder_id = folder_id
+                    break
+        session.add(picture)
+
+
+def close_folder_moves(
+    session: Session, journal_ids: list[int], path_mapper: PathMapper
+) -> list[tuple[str, str]]:
     """End the moves :func:`open_folder_moves` journalled. The caller commits.
 
     A scan that ran meanwhile may have pointed a picture at its new path. That
     is taken back, so the caller finds every picture as it was before the move.
+    Returns the ``(new_path, old_path)`` of those pictures: the scan carried
+    their thumbnails along.
     """
+    taken_back = []
     for chunk in chunked(journal_ids):
         repointed = session.exec(
             select(Picture, PictureMove.old_path)
@@ -695,10 +728,10 @@ def close_folder_moves(session: Session, journal_ids: list[int]) -> None:
             .where(PictureMove.id.in_(chunk))
             .where(Picture.file_path == PictureMove.new_path)
         ).all()
-        for picture, old_path in repointed:
-            picture.file_path = old_path
-            session.add(picture)
+        taken_back.extend((picture.file_path, path) for picture, path in repointed)
+        repoint_moved_pictures(session, repointed, path_mapper)
         session.exec(delete(PictureMove).where(PictureMove.id.in_(chunk)))
+    return taken_back
 
 
 def drop_unlanded_journal(session: Session, plan: list, landed: list) -> int:

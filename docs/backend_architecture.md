@@ -10211,8 +10211,12 @@ repoint the rows after, so they journal each file before it moves
 purge sweep does not read the vanished file as deleted, and a scan does not
 import a file at either end as new. The row ends with the move: `close_folder_moves`
 drops it in the write that repoints the pictures, or after the files were put
-back. It first takes back a repoint a scan made meanwhile. A file that could not
-be put back keeps its row, so the next scan points the picture at it.
+back. It first takes back a repoint a scan made meanwhile, with the name and the
+cached files that went along. A file that could not be put back keeps its row, so
+the next scan points the picture at it. That repair checks again in its own write
+that the move is still open and the file still there. `repoint_moved_pictures`
+changes a picture's path and its reference folder together, since removing a
+folder deletes every picture that names it.
 
 `ReferenceFolderScanTask`'s result carries `external_moved_picture_ids` — the
 moves it attributes to the owner — which is exactly Phase 5's input.

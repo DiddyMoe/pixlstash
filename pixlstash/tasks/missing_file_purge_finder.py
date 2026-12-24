@@ -28,6 +28,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
         revoke_removed=None,
         reference_folder_roots=None,
         reference_folder_mount_points=None,
+        path_mapper=None,
     ):
         """Initialise the finder.
 
@@ -51,6 +52,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
             reference_folder_roots: Handed to each task; see
                 ``MissingFilePurgeTask``.
             reference_folder_mount_points: Handed to each task likewise.
+            path_mapper: Handed to each task likewise.
         """
         super().__init__()
         self._db = database
@@ -58,6 +60,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
         self._revoke_removed = revoke_removed
         self._reference_folder_roots = reference_folder_roots
         self._reference_folder_mount_points = reference_folder_mount_points
+        self._path_mapper = path_mapper
         self._cursor_id: int = 0
         self._cooldown_start: float = 0.0
 
@@ -98,6 +101,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
             revoke_removed=self._revoke_removed,
             reference_folder_roots=self._reference_folder_roots,
             reference_folder_mount_points=self._reference_folder_mount_points,
+            path_mapper=self._path_mapper,
         )
 
     @staticmethod

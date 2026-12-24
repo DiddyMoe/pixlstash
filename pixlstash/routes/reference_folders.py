@@ -766,12 +766,13 @@ def create_router(server) -> APIRouter:
             if os.path.isfile(old_path) or not os.path.isfile(new_path)
         ]
 
-        def close(session: Session) -> None:
-            close_folder_moves(session, ended)
+        def close(session: Session) -> list[tuple[str, str]]:
+            taken_back = close_folder_moves(session, ended, server.path_mapper)
             session.commit()
+            return taken_back
 
         try:
-            server.vault.db.run_task(close, priority=DBPriority.IMMEDIATE)
+            taken_back = server.vault.db.run_task(close, priority=DBPriority.IMMEDIATE)
         except Exception as exc:
             logger.error(
                 "Could not end %d journalled move(s) after a failed move (%s): a "
@@ -779,6 +780,8 @@ def create_router(server) -> APIRouter:
                 len(ended),
                 exc,
             )
+        else:
+            _carry_cached_files(taken_back)
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
@@ -1476,7 +1479,7 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=404, detail="Reference folder not found."
                     )
-                close_folder_moves(session, list(opened))
+                close_folder_moves(session, list(opened), server.path_mapper)
                 rewritten, moved_ids, moved_paths = (
                     _rewrite_reference_folder_picture_paths(
                         session,
@@ -1739,7 +1742,7 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=404, detail="Reference folder not found."
                     )
-                close_folder_moves(session, list(opened))
+                close_folder_moves(session, list(opened), server.path_mapper)
                 source_folder_ids = set()
                 moved_ids = []
                 for move in move_records:
