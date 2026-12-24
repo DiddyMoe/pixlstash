@@ -593,6 +593,8 @@ function buildQueryParams() {
   if (filterStore.stackStateFilter && filterStore.stackStateFilter !== "all") {
     params.append("stack_state", filterStore.stackStateFilter);
   }
+  if (filterStore.sharedOnlyFilter) params.append("shared_only", "true");
+  if (userPrefsStore.applyTagFilter) params.append("apply_tag_filter", "true");
   (filterStore.tagConfidenceAboveFilter || []).forEach((e) =>
     params.append("tag_confidence_above", e),
   );
@@ -697,8 +699,12 @@ async function fetchConf() {
 //
 // A group term (`__group:3`) reads the same while a move or its undo changes
 // which pictures it matches, so such a query also carries the map's revision.
+// The hidden-tag filter reads the same while its list of tags changes.
 const statsQueryParams = computed(() => {
-  const qs = buildQueryParams();
+  let qs = buildQueryParams();
+  if (userPrefsStore.applyTagFilter) {
+    qs += `#hidden=${JSON.stringify(userPrefsStore.hiddenTags)}`;
+  }
   const filters = [
     ...(filterStore.tagFilter || []),
     ...(filterStore.tagRejectedFilter || []),
