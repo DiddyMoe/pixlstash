@@ -8289,9 +8289,15 @@ would make the deck an N+1 on the one query the queue page is measured by
   picture has a new signature, so a scan gives it a verdict row of its own as its
   last step (`carry_verdicts_in_session`). The row copies the
   decision of the smallest larger group that held all of its pictures (by picture
-  id). When that one was cleared, nothing is copied and the group is asked. A
-  `stacked` verdict is copied only while a picture that was left out is in the
-  group and the stacked ones still share a stack. Every row stands for itself: a
+  id). When that one was cleared, nothing is copied and the group is asked. The
+  group is also asked when a picture of the larger one was saved over since, as
+  the file keeps its picture id. A verdict row stores no content, but its
+  signature is made from it, so the scan makes the signature again from what the
+  pictures hold now, the ones in the Scrapheap too. A picture deleted for good
+  counts as one more copy of the others. When it was not one, the signature
+  differs and the group is asked. A `stacked` verdict is copied only while a
+  picture that was left out is in the group and the stacked ones still share a
+  stack. Every row stands for itself: a
   clear changes only the row it names, and a group that has a row, live or
   cleared, keeps it. The copy has the same `batch_id`, so an undo of the decision
   reopens every row it made. It has no `stack_id`: a clear of a copy only asks
@@ -8300,6 +8306,7 @@ would make the deck an N+1 on the one query the queue page is measured by
   of a group while its buckets still chain, a partial scan keeps those parts, and
   a row for such a part would outlive a clear of the group. Pinned by
   `test_a_decision_holds_for_what_is_left_of_a_group`,
+  `test_a_decision_is_carried_only_for_the_content_it_was_made_on`,
   `test_a_clear_of_a_carried_decision_takes_no_stack_apart` and
   `test_a_scan_gives_an_older_decision_to_its_finished_groups_only`.
 

@@ -2704,6 +2704,52 @@ def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(
     assert not resolved
 
 
+def test_a_decision_is_carried_only_for_the_content_it_was_made_on(server):
+    """Pictures saved over since a decision are a new question.
+
+    A saved-over file keeps its picture id. The decision still holds for the
+    copies that are left when one is deleted for good, whose content can no
+    longer be read.
+    """
+    ids = _seed(
+        server,
+        [{"pixel_sha": "first", "size_bytes": 100}] * 3
+        + [{"pixel_sha": "second", "size_bytes": 100}] * 3,
+    )
+    _run_requested_scan(server)
+
+    def signature_and_resolved(session):
+        """Each stored group's signature and answer, by its picture ids."""
+        found = {}
+        for group in session.exec(select(DedupGroup)).all():
+            members = session.exec(
+                select(tiers.DedupGroupMember.picture_id).where(
+                    tiers.DedupGroupMember.group_id == group.id
+                )
+            ).all()
+            found[tuple(sorted(members))] = (group.signature, group.resolved)
+        return found
+
+    for signature, _resolved in _run(server, signature_and_resolved).values():
+        _run(server, verdicts.apply_keep_separate_in_session, signature, None)
+
+    def save_over_two_and_delete_one(session):
+        for picture_id in ids[:2]:
+            session.get(Picture, picture_id).pixel_sha = "saved over"
+        session.delete(session.get(Picture, ids[5]))
+        session.commit()
+
+    _run(server, save_over_two_and_delete_one)
+    _run_requested_scan(server)
+
+    assert {
+        members: resolved
+        for members, (_signature, resolved) in _run(
+            server, signature_and_resolved
+        ).items()
+    } == {tuple(ids[:2]): False, tuple(ids[3:5]): True}
+
+
 def test_each_exact_page_is_built_from_the_pictures_as_they_are_now(
     server, monkeypatch
 ):

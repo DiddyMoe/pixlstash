@@ -1950,11 +1950,13 @@ def carry_verdicts_in_session(
     picture comes back under a signature no verdict knows. Each group of
     *scan_id* without a row of its own takes the decision of the smallest larger
     group that held all of its pictures, as a new row. When that smallest group
-    was cleared, nothing is carried and the group is asked. From then on the row
-    stands for itself: a clear changes only the row it names. The ``batch_id``
-    is copied, so an undo of the decision still reaches every row it made. The
-    ``stack_id`` is not: the stack belongs to the decision itself, so a clear of
-    a carried row takes no stack apart.
+    was cleared, nothing is carried and the group is asked. The same holds when a
+    picture of that group no longer has the content that was judged.
+
+    From then on the row stands for itself: a clear changes only the row it
+    names. The ``batch_id`` is copied, so an undo of the decision still reaches
+    every row it made. The ``stack_id`` is not: the stack belongs to the decision
+    itself, so a clear of a carried row takes no stack apart.
 
     A ``stacked`` verdict only says something about the pictures left out of the
     stack. It is carried while one of those is in the group and the stacked ones
@@ -2020,6 +2022,27 @@ def carry_verdicts_in_session(
         for picture_id in first_ids & (included | excluded):
             decided.setdefault(picture_id, []).append((verdict, included, excluded))
 
+    # A file can be saved over while its picture keeps its id. The rows store no
+    # content, but their signature was made from it. The Scrapheap keeps the
+    # content of a deleted picture.
+    judged_ids = {
+        picture_id
+        for entries in decided.values()
+        for _verdict, included, excluded in entries
+        for picture_id in included | excluded
+    }
+    judged = func.json_each(json.dumps(sorted(judged_ids))).table_valued("value")
+    content_keys = {
+        picture_id: CandidateMember(
+            id=picture_id, pixel_sha=pixel_sha, size_bytes=size_bytes
+        ).content_key
+        for picture_id, pixel_sha, size_bytes in session.exec(
+            select(Picture.id, Picture.pixel_sha, Picture.size_bytes).where(
+                Picture.id.in_(select(judged.c.value))
+            )
+        ).all()
+    }
+
     carried: list[str] = []
     for signature, stacks in stack_of.items():
         member_ids = set(stacks)
@@ -2032,6 +2055,14 @@ def carry_verdicts_in_session(
             (None, set(), set()),
         )
         if verdict is None or verdict.reopened_at is not None:
+            continue
+        # A picture deleted for good is read as a copy of the first one. Unless it
+        # was one, the signature differs and the group is asked.
+        first_key = content_keys[min(member_ids)]
+        if verdict.signature != group_signature(
+            content_keys.get(picture_id, first_key)
+            for picture_id in included | excluded
+        ):
             continue
         if verdict.verdict == VERDICT_STACKED:
             stack_units = {
