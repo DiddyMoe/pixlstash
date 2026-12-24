@@ -1902,7 +1902,7 @@ carried in the 4-tuples `_load_input_images` returns and threaded into the save.
 
 | Output format | Carried | Mechanism |
 |---|---|---|
-| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …) | `_source_png_text` → `pnginfo=` |
+| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …), and the EXIF as for a JPEG | `_source_png_text` → `pnginfo=`, `_source_exif_bytes` → `exif=` |
 | JPEG, WebP | EXIF IFD0 + Exif sub-IFD, minus the fields below | `_source_exif_bytes` → `exif=` |
 | BMP, TIFF | nothing | — |
 | video source, or bytes a plugin already encoded | nothing — returned untouched | early return |
@@ -1912,10 +1912,17 @@ An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
 `transparency` entry, and so on) would lose it in the flatten to RGB that every
 other output goes through, and a JPEG source would then give a JPEG. This is
 what lets a background-removal plugin (#2150) return a cut-out. It carries the
-source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
-is not written into it. Thumbnails flatten the alpha (`render_thumbnail`
-converts to RGB), so the grid shows whatever RGB the plugin left under the
-transparent pixels. The lightbox shows the PNG itself.
+source's PNG text chunks and EXIF as any PNG output does. Thumbnails flatten
+the alpha (`render_thumbnail` converts to RGB), so the grid shows whatever RGB
+the plugin left under the transparent pixels. The lightbox shows the PNG itself.
+
+**A PNG output holds the source's EXIF once, in an `eXIf` chunk**, whatever the
+source's format. HEIC, AVIF and MPO edits are written as PNG, and
+`extract_created_at_from_metadata` dates the new picture from that chunk. A PNG
+source can hold the same block in a text chunk (`exif`, `Raw profile type
+exif`), which is then left out. A TIFF source gives a PNG output no EXIF: its
+EXIF tags sit among the file's own, which describe its strips and can hold every
+layer of a Photoshop file.
 
 **Dropped on purpose**, because a plugin may legitimately change geometry
 (`scaling` upscales, `rotate` swaps the axes) and a carried-over measurement
