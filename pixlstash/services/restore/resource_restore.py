@@ -33,6 +33,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.operation_log_service import delete_emptied_stacks
 from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
@@ -1137,6 +1138,16 @@ class ResourceRestoreMixin:
                 snap_rows.get("picture_set_project_ids", []),
             )
 
+        # The stacks these pictures are in now, and the ones they go back to.
+        stack_ids = {pic.stack_id for pic in snap_rows.get("pictures", [])}
+        for chunk in chunked(valid_picture_ids):
+            stack_ids.update(
+                session.exec(
+                    select(Picture.stack_id).where(Picture.id.in_(chunk)).distinct()
+                ).all()
+            )
+        stack_ids.discard(None)
+
         # Scrapheap rows carry the snapshot's ORIGINAL ``deleted_at``. Merging
         # that verbatim hands the retention auto-purge an already-expired
         # deadline, so restoring a snapshot older than the window would let the
@@ -1211,5 +1222,8 @@ class ResourceRestoreMixin:
         # the merged snapshot Picture rows already carry them, so the restored
         # resource comes back fully populated with no regeneration pass.
 
+        # A place from the snapshot's time may belong to another member by now,
+        # which leaves a stack with two covers or with none.
+        delete_emptied_stacks(session, stack_ids)
         session.commit()
         return count

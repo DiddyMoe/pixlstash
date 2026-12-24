@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    PictureStack,
     Project,
     ReferenceFolder,
 )
@@ -1073,6 +1074,57 @@ def test_restore_resource_reverts_description_change(server):
     assert restored.description == "v1", (
         f"Expected description 'v1' after per-resource restore, got '{restored.description}'"
     )
+
+
+@pytest.mark.parametrize(
+    "in_snapshot, now, restored, expected",
+    [
+        pytest.param((0, 1, 2), (1, 0, 2), 1, (0, 1, 2), id="cover-changed-since"),
+        pytest.param((0, 1, 2), (1, 0, 2), 0, (0, 1, 2), id="the-old-cover"),
+        pytest.param((None,) * 3, (0, 1, 2), 0, (None, 0, 1), id="stacked-since"),
+    ],
+)
+def test_restore_resource_leaves_the_stack_one_cover(
+    server, in_snapshot, now, restored, expected
+):
+    """The snapshot's place in the stack may be another member's by now. The
+    grid hides a stack with no live member at position 0, and shows one with
+    two there as two pictures."""
+    ids = []
+    for index in range(3):
+        name = f"one_cover_{index}.jpg"
+        _create_file(server, name)
+        ids.append(_add_picture(server, filename=name).id)
+
+    def _add_stack(session):
+        stack = PictureStack(name="stack")
+        session.add(stack)
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_add_stack)
+
+    def _place(session, positions):
+        for picture_id, position in zip(ids, positions):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = None if position is None else stack_id
+            picture.stack_position = position
+        session.commit()
+
+    server.vault.db.run_task(_place, in_snapshot)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_place, now)
+
+    report = server.vault.restore_service.restore_resource(
+        cp.id, "picture", ids[restored]
+    )
+
+    assert not report.errors, report.errors
+    pictures = [_get_picture(server, picture_id) for picture_id in ids]
+    assert tuple(pic.stack_position for pic in pictures) == expected
+    assert [pic.stack_id for pic in pictures] == [
+        None if position is None else stack_id for position in expected
+    ]
 
 
 # ---------------------------------------------------------------------------
