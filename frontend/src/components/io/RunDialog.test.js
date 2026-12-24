@@ -3175,6 +3175,22 @@ describe("the pictures a workflow takes", () => {
     });
   });
 
+  it("pins nothing once the login changed during the read before it", async () => {
+    const rows = [input(SUBJECT, { fill: "request", picture_id: 99 })];
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    let release;
+    preflightWorkflowRun.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve(answer(rows)))),
+    );
+    const pinning = wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    await flushPromises();
+    notifySessionReset("login");
+    release();
+    await pinning;
+    expect(setWorkflowInputs).not.toHaveBeenCalled();
+  });
+
   it("keeps an unpinned picture for this run rather than emptying the slot", async () => {
     preflightWorkflowRun.mockResolvedValue(
       answer([input(REFERENCE, { mode: "fixed", pixel_sha: "e".repeat(64), picture_id: 7, fill: "fixed" })]),

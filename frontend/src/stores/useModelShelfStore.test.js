@@ -1547,6 +1547,27 @@ describe("Assign", () => {
     expect(useNoticeStore().notices.at(-1).level).toBe("error");
   });
 
+  it("assigns nothing once the login changed during its read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = useModelShelfStore();
+    store.rows = [adapter({ id: 1 })];
+    store.toggleSelected(1);
+    let land;
+    listAdapters.mockImplementationOnce(
+      () => new Promise((resolve) => (land = () => resolve([adapter({ id: 1 })]))),
+    );
+    const assigning = store.setAttachment({
+      entityType: "character",
+      entityId: 4,
+      entityName: "Alice",
+      subjectIds: ["1"],
+    });
+    store.resetForSession();
+    land();
+    expect(await assigning).toBe(false);
+    expect(setAdapterAttachments).not.toHaveBeenCalled();
+  });
+
   it("sends the union, so attaching one entity keeps the others", async () => {
     // The load-bearing assertion of the whole verb. `PUT .../attachments`
     // REPLACES the set, so a write of just the new entity silently detaches
@@ -4027,20 +4048,36 @@ describe("sets from pictures are hidden, never deleted", () => {
   it("keeps a model out that another window removed from the set", async () => {
     const store = await openOn([livingSet(7)]);
     // Another window removed one since this window read the set.
-    let stored = ["e".repeat(64)];
-    setWorkflowSetDeclines.mockReset().mockImplementation(async (_, list) => {
-      const previous = stored;
-      stored = list;
-      return { set: { declined: list }, previous };
+    fetchWorkflowSets.mockResolvedValue({
+      ...(await fetchWorkflowSets()),
+      hand_made: [{ ...livingSet(7), declined: ["e".repeat(64)] }],
     });
+    setWorkflowSetDeclines
+      .mockReset()
+      .mockResolvedValue({ set: {}, previous: ["e".repeat(64)] });
     await store.removeFromHandMadeSet(store.handMadeSets[0], ["b".repeat(64)]);
-    expect(stored).toEqual(["e".repeat(64), "b".repeat(64)]);
+    // One write: a second to correct the first could fail and leave it there.
+    expect(setWorkflowSetDeclines.mock.calls).toEqual([
+      [7, ["e".repeat(64), "b".repeat(64)]],
+    ]);
+  });
 
-    // The next change starts from that list and needs one write.
-    setWorkflowSetDeclines.mockClear();
-    await store.restoreToHandMadeSet(store.handMadeSets[0], ["b".repeat(64)]);
-    expect(stored).toEqual(["e".repeat(64)]);
-    expect(setWorkflowSetDeclines).toHaveBeenCalledTimes(1);
+  it("writes no removed list once the login changed during its read", async () => {
+    const store = await openOn([livingSet(7)]);
+    setWorkflowSetDeclines.mockReset();
+    const body = await fetchWorkflowSets();
+    let land;
+    fetchWorkflowSets.mockImplementationOnce(
+      () => new Promise((resolve) => (land = () => resolve(body))),
+    );
+    const removing = store.removeFromHandMadeSet(store.handMadeSets[0], [
+      "b".repeat(64),
+    ]);
+    await flush();
+    store.resetForSession();
+    land();
+    await removing;
+    expect(setWorkflowSetDeclines).not.toHaveBeenCalled();
   });
 
   it("decides how to remove from the set as last read, not a stale copy of it", async () => {

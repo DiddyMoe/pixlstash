@@ -2875,9 +2875,8 @@ the shelf's workflow sets section) and served as `hand_made` on
   are changes, and on the set's menu) is `resetHandMadeSet`: clear the list,
   delete the added rows, one receipt with Undo. The server stores the removed
   list whole, so `changeDeclines` queues its writes and applies each as a
-  delta to the latest list: an older Undo never drops a newer one. The answer
-  names the list a write replaced. When another window had changed that list,
-  the delta goes onto it in a second write.
+  delta to the list it reads from the server first: an older Undo never drops
+  a newer one, nor what another window removed.
 - **Merge is by hand, and only on one checkpoint (#1972).** `mergeVerb` words
   the row over several selected sets, "Merge 2 sets into “X”" ("identical"
   when every set holds the same digests), enabled iff every set's checkpoint

@@ -5282,7 +5282,11 @@ function setupWith(input, change) {
 async function writeSetup(input, change) {
   inputsError.value = "";
   const key = activeKey.value;
-  const unread = () => key !== activeKey.value || inputsKey.value !== key;
+  const epoch = runDialog.sessionEpoch();
+  const unread = () =>
+    epoch !== runDialog.sessionEpoch() ||
+    key !== activeKey.value ||
+    inputsKey.value !== key;
   // Read again first: the write replaces the whole set, and another window may
   // have pinned a picture since this form asked.
   if (!unread()) await runPreflight();

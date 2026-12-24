@@ -20,6 +20,7 @@ import * as skinApi from "../../api/skinDetail.js";
 import * as picturesApi from "../../api/pictures.js";
 import * as charactersApi from "../../api/characters.js";
 import SkinDetailFinishStep from "./SkinDetailFinishStep.vue";
+import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailSetDialog from "./SkinDetailSetDialog.vue";
 
 const LIMITS = {
@@ -81,6 +82,35 @@ describe("SkinDetailFinishStep", () => {
         { layer_id: 9, strength: 0.5 },
       ],
     });
+  });
+
+  // The sets and the sliders stay in use while the stored set is read.
+  it("a set chosen while another saves gets none of its strengths, and keeps its own", async () => {
+    const other = { id: 2, name: "Stage", colour: 1, layers: [{ layer_id: 8, strength: 0.6 }] };
+    const detail = {
+      limits: LIMITS,
+      layers: [{ ...LAYERS[0], set_ids: [1, 2] }],
+      sets: [...SETS, other],
+    };
+    skinApi.getSkinDetail.mockResolvedValue(detail);
+    const wrapper = await mountWithADraft();
+    let land;
+    skinApi.getSkinDetail.mockImplementationOnce(
+      () => new Promise((resolve) => (land = () => resolve(detail))),
+    );
+    const save = wrapper.findAll("button").find((b) => b.text() === "Save to Everyday");
+    await save.trigger("click");
+    wrapper.findComponent(SkinDetailSetBand).vm.$emit("choose", other);
+    await settle();
+    const slider = wrapper.get('[data-testid="skin-finish-strength-8"]');
+    slider.element.value = "0.9";
+    await slider.trigger("input");
+    land();
+    await settle();
+    expect(skinApi.patchSkinSet.mock.calls).toEqual([
+      [3, 1, { layers: [{ layer_id: 8, strength: 0.4 }] }],
+    ]);
+    expect(slider.element.value).toBe("0.9");
   });
 
   // A new set started empty stays empty: the run's strengths are not copied in.
