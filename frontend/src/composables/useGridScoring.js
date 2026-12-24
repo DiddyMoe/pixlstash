@@ -653,8 +653,14 @@ export function useGridScoring({
       scoresPayload[String(id)] = Number(score);
     }
 
-    await applyScores(scoresPayload);
+    dropSkipIfUnchanged(await applyScores(scoresPayload));
     drawScores(entries, options);
+  }
+
+  // A write that changed nothing (already so, or in the Scrapheap) sends no WS
+  // echo to consume the skip, and it would eat the next real refresh.
+  function dropSkipIfUnchanged(body) {
+    if (!body?.updated_ids?.length) skipNextWsRefresh.value = false;
   }
 
   /** Put stored scores on the cards, and the cards where they now belong. */
@@ -825,13 +831,23 @@ export function useGridScoring({
 
     if (!entries.length) return;
 
-    const { stored, error } = await sendInChunks(entries, (chunk, batchId) => {
-      // As in applyScoresByEntries: the scores are drawn here, not by a
-      // refetch. Every request has its own echo to skip.
-      skipNextWsRefresh.value = true;
-      return applyScores(Object.fromEntries(chunk), { batchId });
-    });
-    if (stored.length) drawScores(stored);
+    const { stored, error } = await sendInChunks(
+      entries,
+      async (chunk, batchId) => {
+        // As in applyScoresByEntries: the scores are drawn here, not by a
+        // refetch. Every request has its own echo to skip.
+        skipNextWsRefresh.value = true;
+        dropSkipIfUnchanged(
+          await applyScores(Object.fromEntries(chunk), { batchId }),
+        );
+        // Now, not after the last request: a picture rated again while the
+        // later ones run keeps that newer rating.
+        drawScores(chunk, { updateSort: false, emitRefreshSidebar: false });
+      },
+    );
+    // The scores are on the cards. This moves the cards and refreshes the
+    // sidebar, once for the whole selection.
+    if (stored.length) drawScores([]);
     if (error) {
       console.error(
         `Failed to rate the selection: ${stored.length} of ${entries.length} stored`,
@@ -869,7 +885,9 @@ export function useGridScoring({
       const apply = (images) =>
         images.map((img) => {
           const key = getPictureId(img?.id);
-          return keys.has(key) ? { ...img, favourite: valueOf(key) } : img;
+          return keys.has(key)
+            ? { ...img, favourite: valueOf(key, img.favourite) }
+            : img;
         });
       if (Array.isArray(lastFetchedGridImages.value)) {
         lastFetchedGridImages.value = apply(lastFetchedGridImages.value);
@@ -877,7 +895,6 @@ export function useGridScoring({
       allGridImages.value = apply(allGridImages.value);
     };
     mark(() => on);
-    let changed = false;
     // By stack: two requests can each move the cover of a stack they share, and
     // the way back is to the cover before the first of them.
     const covers = new Map();
@@ -888,7 +905,7 @@ export function useGridScoring({
         const body = await setPicturesFavourite(chunk.map(Number), on, {
           batchId,
         });
-        if (body?.updated_ids?.length) changed = true;
+        dropSkipIfUnchanged(body);
         for (const c of body?.covers_changed ?? []) {
           const first = covers.get(c.stack_id) ?? c;
           covers.set(c.stack_id, {
@@ -896,11 +913,14 @@ export function useGridScoring({
             previous_cover_id: first.previous_cover_id,
           });
         }
+        // "Favourites only" is the one view an unfavourite throws a picture
+        // out of. Now, not after the last request: a picture hearted again
+        // while the later ones run stays.
+        if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
+          removeImagesById(chunk);
+        }
       },
     );
-    // Nothing changed (already so, or in the Scrapheap): no WS echo comes
-    // back to consume the skip, and it would eat the next real refresh.
-    if (!changed || error) skipNextWsRefresh.value = false;
     reportCoverChanges([...covers.values()]);
     if (error) {
       console.error(
@@ -908,8 +928,13 @@ export function useGridScoring({
         on,
         error,
       );
+      skipNextWsRefresh.value = false;
+      // Put back only what was not stored and still shows this change: a heart
+      // the user set while the requests ran is newer.
       const kept = new Set(stored);
-      mark((key) => (kept.has(key) ? on : (before.get(key) ?? !on)));
+      mark((key, now) =>
+        kept.has(key) || now !== on ? now : (before.get(key) ?? !on),
+      );
       noticeStore.error(
         `${
           stored.length
@@ -919,10 +944,6 @@ export function useGridScoring({
         { key: "favourite-set" },
       );
       if (!stored.length) return false;
-    }
-    // "Favourites only" is the one view an unfavourite throws a picture out of.
-    if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
-      removeImagesById(stored);
     }
     // The sidebar's Favourites row carries a count, as a score's rows do.
     emit("refresh-sidebar");

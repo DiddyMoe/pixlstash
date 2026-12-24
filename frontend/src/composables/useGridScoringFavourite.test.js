@@ -35,6 +35,7 @@ function makeHarness() {
     );
   });
   const debouncedFetchAllGridImages = vi.fn();
+  const skipNextWsRefresh = ref(false);
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -47,7 +48,7 @@ function makeHarness() {
     lightboxOpen: ref(false),
     pendingLightboxGridRefresh: ref(false),
     preserveScrollOnNextFetch: ref(false),
-    skipNextWsRefresh: ref(false),
+    skipNextWsRefresh,
     gridContainer: ref(null),
     guestSessionId: ref(null),
     guestConsentState: ref(null),
@@ -69,6 +70,7 @@ function makeHarness() {
     hearts,
     removeImagesById,
     debouncedFetchAllGridImages,
+    skipNextWsRefresh,
   };
 }
 
@@ -147,6 +149,51 @@ describe("hearting a large selection", () => {
     expect(
       useNoticeStore().notices.find((n) => n.key === "favourite-set").text,
     ).toBe("Unfavourited only 1,000 of 2,500 pictures. Library is busy");
+  });
+
+  it("keeps a heart the user changed while later requests ran", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [
+      { id: 1, favourite: false },
+      { id: 1500, favourite: false },
+      { id: 2400, favourite: true },
+    ];
+    setPicturesFavourite
+      .mockResolvedValueOnce({ updated_ids: [1] })
+      .mockImplementationOnce(async () => {
+        await h.scoring.setFavourite([1, 2400], false);
+        throw new Error("refused");
+      });
+    await h.scoring.setFavourite(ids, true);
+    expect(h.hearts()).toEqual([false, false, false]);
+  });
+
+  it("empties Favourites only as each request is stored", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [1, 1500].map((id) => ({ id, favourite: true }));
+    useFilterStore().favouriteOnlyFilter = true;
+    const shown = [];
+    const look = async () => {
+      shown.push(h.allGridImages.value.map((img) => img.id));
+      return { updated_ids: [1] };
+    };
+    setPicturesFavourite
+      .mockImplementationOnce(look)
+      .mockImplementationOnce(look)
+      .mockImplementationOnce(look);
+    await h.scoring.setFavourite(ids, false);
+    expect(shown).toEqual([[1, 1500], [1500], []]);
+  });
+
+  it("skips no later refresh when the last request changed nothing", async () => {
+    const h = makeHarness();
+    setPicturesFavourite.mockImplementationOnce(async () => {
+      // Its echo arrives and uses up the skip. The later ones send none.
+      h.skipNextWsRefresh.value = false;
+      return { updated_ids: [1] };
+    });
+    await h.scoring.setFavourite(ids, true);
+    expect(h.skipNextWsRefresh.value).toBe(false);
   });
 
   it("offers the first cover back when two requests move one stack's", async () => {

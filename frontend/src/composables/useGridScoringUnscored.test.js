@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 import { useFilterStore } from "../stores/useFilterStore.js";
+import { useSortStore } from "../stores/useSortStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
@@ -123,6 +124,15 @@ describe("a rating the server refuses", () => {
   });
 });
 
+describe("a rating that changes nothing", () => {
+  it("skips no later refresh, as the server sends no event for it", async () => {
+    const h = makeHarness();
+    applyScores.mockResolvedValueOnce({ updated_ids: [] });
+    await h.scoring.applyScore({ id: 2 }, 4);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+  });
+});
+
 // One request for a whole library would hold up every other write on the server.
 describe("rating a large selection", () => {
   const ids = Array.from({ length: 2500 }, (_, i) => i + 1);
@@ -170,6 +180,44 @@ describe("rating a large selection", () => {
     expect(
       useNoticeStore().notices.find((n) => n.key === "score-set").text,
     ).toBe("Rated only 1,000 of 2,500 pictures. Library is busy");
+  });
+
+  it("keeps a newer rating given while later requests ran", async () => {
+    const h = harness();
+    applyScores
+      .mockResolvedValueOnce({ updated_ids: [1] })
+      .mockImplementationOnce(async () => {
+        await h.scoring.applyScore({ id: 1 }, 2);
+        throw new Error("refused");
+      });
+    await h.scoring.applyScoresForSelection(ids, 4);
+    expect(h.allGridImages.value.slice(0, 2).map((img) => img.score)).toEqual([
+      2, 4,
+    ]);
+  });
+
+  it("moves the rated cards when the grid is sorted by score", async () => {
+    const h = harness();
+    Object.assign(useSortStore(), {
+      selectedSort: "SCORE",
+      selectedDescending: true,
+    });
+    await h.scoring.applyScoresForSelection(ids.slice(500), 4);
+    expect(h.allGridImages.value.map((img) => img.id)).toEqual([
+      ...ids.slice(500),
+      ...ids.slice(0, 500),
+    ]);
+  });
+
+  it("skips no later refresh when the last request changed nothing", async () => {
+    const h = harness();
+    applyScores.mockImplementationOnce(async () => {
+      // Its echo arrives and uses up the skip. The later ones send none.
+      h.skipNextWsRefresh.value = false;
+      return { updated_ids: [1] };
+    });
+    await h.scoring.applyScoresForSelection(ids, 4);
+    expect(h.skipNextWsRefresh.value).toBe(false);
   });
 
   it("says so when nothing was stored", async () => {
