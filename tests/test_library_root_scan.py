@@ -476,6 +476,20 @@ def test_a_freshly_written_file_is_left_to_its_writer(server):
     assert [p.file_path for p in _managed(server, "fresh/")] == ["fresh/f.png"]
 
 
+def test_a_file_dated_in_the_future_is_indexed(server, monkeypatch):
+    """A camera with a wrong clock dates its files ahead. Wrong if the scan
+    waits for that date instead of for the copy to settle."""
+    monkeypatch.setattr(reference_folder_scan_task, "_ROOT_SETTLE_S", 0.0)
+    path = _make_image(
+        os.path.join(server.vault.image_root, "ahead", "f.png"), (4, 3, 3)
+    )
+    ahead = time.time() + 86400
+    os.utime(path, (ahead, ahead))
+
+    _run_root_scan(server)
+    assert [p.file_path for p in _managed(server, "ahead/")] == ["ahead/f.png"]
+
+
 def test_a_removal_waits_while_a_copy_is_still_settling(server):
     """Copy-then-delete across filesystems is a removal plus a young file; the
     row is kept so the next scan can pair them."""
@@ -879,6 +893,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     # protected while the file is actually still present. Keep another supported
     # file so the empty-library safeguard is not what preserves the stale row.
     os.remove(legacy_path)
+    _settle_root(root)
     _run_root_scan(server)
 
     assert _managed(server, "odd/photo.mpo") == []
