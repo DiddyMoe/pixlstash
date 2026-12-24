@@ -330,6 +330,8 @@ class LikenessParameterUtils:
 
         Call it outside a read session: *resolve_source* reads the database.
         Raises ``LibraryRootsUnavailable`` when the folder list cannot be read.
+        A picture outside the library is not read: a date or hash the database
+        lacks becomes the sentinel, which no code reads.
 
         Returns a tuple of ``(params_by_id, updates_by_id)`` where ``updates_by_id``
         maps picture IDs to fields that were inferred on the fly and should be

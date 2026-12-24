@@ -333,7 +333,7 @@ class QualityTask(BaseTask):
 
             file_path = self._resolve_source(pic.file_path)
             if file_path is None:
-                # _compute refuses it too and scores it -1.
+                # _compute refuses it too and holds it.
                 continue
             img = ImageUtils.load_image_or_video(file_path)
             # A picture's size comes from its header: the array is turned

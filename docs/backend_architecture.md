@@ -3045,8 +3045,11 @@ and on the reads named in the list below:
   holds it with `UnprocessableImageRegistry.mark_outside_library`, pinned to
   the file like an undecodable one. A picture can be refused only because a
   server started without its folder settings, and a stored "nothing found" is
-  never looked at again, where a hold ends at the next start. The
-  original-file route keeps its own 503 for
+  never looked at again, where a hold ends at the next start. The one exception
+  is the likeness parameters: the finder computes them from what the database
+  already has, and a refused picture without a date or a perceptual hash gets
+  the sentinel in those two slots. No code reads them, and the picture's own
+  date and hash stay unset. The original-file route keeps its own 503 for
   an unreadable list. Where `None` would be stored or marked, a task passes
   `raise_if_unknown=True`, so an unreadable list stores and marks nothing for
   a reference picture and leaves it pending. The caption workflow passes it

@@ -1798,7 +1798,29 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str
         task._preload_images()
         task._run_task()
 
-    # Quality first: the likeness finder offers only a picture whose quality is in.
+    def likeness():
+        # The finder offers only a picture whose quality is in. A held picture
+        # has none here, but it does when it was scored on an earlier start.
+        def score(session):
+            if session.exec(select(Quality).where(Quality.picture_id == pid)).first():
+                return None
+            row = Quality(picture_id=pid, sharpness=0.5)
+            session.add(row)
+            session.commit()
+            return row.id
+
+        def unscore(session):
+            session.delete(session.get(Quality, added))
+            session.commit()
+
+        added = db.run_task(score)
+        try:
+            offered = MissingLikenessParametersFinder(db, resolve).find_task()
+        finally:
+            if added is not None:
+                db.run_task(unscore)
+        assert pid in offered.params["picture_ids"]
+
     runs = {
         "quality": quality,
         "pixel_sha": lambda: PixelShaTask(db, pics(), resolve)._run_task(),
@@ -1821,7 +1843,7 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str
         "embedding": lambda: ImageEmbeddingTask(
             db, None, [(pid, stored)], resolve
         )._preload_images_task(),
-        "likeness": lambda: MissingLikenessParametersFinder(db, resolve).find_task(),
+        "likeness": likeness,
         # Before the thumbnail: this one opens the file only while there is none.
         "colour_shares": lambda: ColourSharesTask(db, pics(), resolve)._run_task(),
         "thumbnail": lambda: ThumbnailGenerationTask(db, pics(), resolve)._run_task(),
@@ -1891,9 +1913,9 @@ def test_each_background_task_holds_a_picture_stored_outside_the_library(
 ):
     """A refused picture may only look refused: a folder can be missing from the
     server's settings for one start. So each task holds the picture, and none
-    stores the final value it stores for a picture it cannot read. Detection
-    runs when a person asks for it, and the likeness finder waits for a quality
-    the picture never gets; neither has a sweep to hold the picture from."""
+    stores the final value it stores for a picture it cannot read. Two do not
+    hold it: detection runs when a person asks for it, and the likeness
+    parameters come from what the database already has."""
     outside_file = tmp_path / "outside" / "held.png"
     _write_distinct_png(outside_file)
     holds = {}
@@ -2431,6 +2453,7 @@ def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             description_batch_size=lambda: 8,
             generate_captions_batch=generate_captions_batch,
         ),
@@ -2468,6 +2491,7 @@ def test_a_picture_outside_the_library_is_held_and_its_caption_stays_unset(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             description_batch_size=lambda: 8,
             generate_captions_batch=lambda paths, stop_event=None: {
                 path: None for path in paths
@@ -2530,6 +2554,7 @@ def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             description_batch_size=lambda: 8,
             generate_captions_batch=lambda paths, stop_event=None: {
                 path: "a caption" for path in paths

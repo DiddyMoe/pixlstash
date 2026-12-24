@@ -40,6 +40,7 @@ from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks import missing_description_finder
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
@@ -300,8 +301,9 @@ def test_a_requested_captioner_that_cannot_load_keeps_the_request(monkeypatch):
 
 def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
     """Without a pause a captioner that cannot load is tried again on every
-    planner sweep. A cancel (ComfyUI taking the GPU) or a full GPU says nothing
-    about the captioner, so those endings leave the finder running."""
+    planner sweep. A cancel (ComfyUI taking the GPU), a full GPU or a folder
+    list that cannot be read says nothing about the captioner, so those endings
+    leave the finder running."""
     db = _StubDB()
     _seed(db, 1)
     engine = types.SimpleNamespace(
@@ -315,6 +317,7 @@ def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
     for ending in (
         TaskCancelledError("fake: preempted for ComfyUI"),
         RuntimeError("fake: CUDA_ERROR_OUT_OF_MEMORY"),
+        LibraryRootsUnavailable("fake: the folder list cannot be read"),
     ):
         finder.on_task_complete(task, ending)
         task = finder.find_task()
