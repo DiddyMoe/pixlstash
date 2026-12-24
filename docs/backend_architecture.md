@@ -7034,7 +7034,7 @@ it. The whole schedule is gated by the
 
 Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook. The hook sees only ORM objects, so a write it cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.
 
-`_HASH_SKIP_COLS` lists the columns the hash leaves out: what PixlStash recalculates or keeps for its own use. The names and times of the caption files (`CAPTION_MARK_COLUMNS`) are among them, because a restore writes those files again and their text is hashed as the tags and the description. Their keys stay in the digest, always empty, so a picture without caption files kept its hash when they were left out (0173). A change to what the digest covers needs a migration that clears the stored hashes it changes.
+`_HASH_SKIP_COLS` lists the columns the hash leaves out: what PixlStash recalculates or keeps for its own use. The names and times of the caption files (`CAPTION_MARK_COLUMNS`) are among them, because a restore writes those files again and their text is hashed as the tags and the description. Their keys stay in the digest, always empty, so a picture without caption files kept its hash when they were left out (0174). A change to what the digest covers needs a migration that clears the stored hashes it changes.
 
 The hash is used to:
 
