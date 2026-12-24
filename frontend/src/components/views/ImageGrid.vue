@@ -8583,17 +8583,24 @@ watch(
   },
 );
 
-// One set or one person, with nothing narrowing it: an empty grid here is an
-// empty set or person, not a filter that matched nothing. A project view is
-// left out, because it narrows the set or person to that project's pictures.
+// One set, one person or one whole project, with nothing narrowing it: an empty
+// grid here is an empty set, person or project, not a filter that matched
+// nothing. A set or person inside a project keeps the filters card, because the
+// project narrows it to its own pictures; so do the pictures in no project.
 const emptyEntityTitle = computed(() => {
   if (
     filterChips(filterStore).length ||
     searchStore.isSearchActive ||
-    selectionStore.selectedFolderFilter ||
-    isProjectScopedView.value
+    selectionStore.selectedFolderFilter
   ) {
     return null;
+  }
+  if (isProjectScopedView.value) {
+    return projectStore.selectedProjectId != null &&
+      !hasSetSelection.value &&
+      isAllPicturesFilterView.value
+      ? "This project has no pictures yet"
+      : null;
   }
   if (hasSetSelection.value) {
     return isSetOverlapView.value ? null : "This set has no pictures yet";
@@ -8617,8 +8624,8 @@ const emptyStateTitle = computed(() => {
   if (emptyEntityTitle.value) return emptyEntityTitle.value;
   // The `totalAllPicturesCount === 0` arm is what `LibraryEmptyState` now
   // answers; this branch is only reached for a view that has its own empty
-  // question (scrap heap, set overlap, one empty set or person) or a filter
-  // that matched nothing.
+  // question (scrap heap, set overlap, one empty set, person or project) or a
+  // filter that matched nothing.
   return "No pictures match the current filters";
 });
 

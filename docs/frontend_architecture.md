@@ -511,11 +511,12 @@ screen is not moved, and arrow keys keep the minimal scroll.
 `ImageGrid` has three empty states and they are not variants of one screen.
 A filter that matched nothing and an empty scrap heap keep the card they had —
 "No pictures match the current filters", "Are all your pictures that good?" —
-because those are questions with their own answers. One set or one person with
-no filter, search or folder on says so instead ("This set has no pictures yet",
-"This person has no pictures yet", `emptyEntityTitle`), since nothing narrowed
-it. A project view keeps the filters card: it narrows the set or person to the
-project's pictures.
+because those are questions with their own answers. One set, one person or one
+whole project with no filter, search or folder on says so instead ("This set has
+no pictures yet", "This person has no pictures yet", "This project has no
+pictures yet", `emptyEntityTitle`), since nothing narrowed it. A set or person
+inside a project keeps the filters card: the project narrows it to its own
+pictures. So does the view of the pictures in no project.
 
 None of them is said before the grid's fetch has answered: "no pictures match"
 is a claim about results, and a backend that has not replied has given none.
