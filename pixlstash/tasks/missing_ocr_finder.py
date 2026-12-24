@@ -2,7 +2,7 @@
 
 from typing import Callable
 
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
