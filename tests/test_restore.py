@@ -46,6 +46,7 @@ from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterU
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.services import snapshot_service as snapshot_service_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
@@ -585,6 +586,30 @@ def test_full_restore_keeps_a_snapshot_made_while_it_waits_for_tasks(
     listed = {s.relative_path for s in server.vault.snapshot_service.list_snapshots()}
     assert made[0].relative_path in listed
     assert cp.relative_path in listed
+
+
+def test_full_restore_survives_its_snapshot_being_pruned_while_it_waits(
+    server, task_runner, monkeypatch
+):
+    """A new daily snapshot removes the oldest one, which can be the one being
+    restored. Its content is unpacked by then, so the restore can go on. Wrong
+    if it fails after sign-in was closed, which only a restart opens again."""
+    monkeypatch.setattr(snapshot_service_module, "GFS_KEEP_DAILY", 1)
+    _create_file(server, "kept.jpg")
+    _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("DAILY")
+    _create_file(server, "later.jpg")
+    _add_picture(server, filename="later.jpg")
+
+    _restore_while_a_task_finishes(
+        server,
+        task_runner,
+        cp.id,
+        lambda: server.vault.snapshot_service.create_snapshot("DAILY"),
+    )
+
+    assert not server.auth.is_auth_closed_for_restore()
+    assert _live_picture_paths(server) == {"kept.jpg"}
 
 
 def test_full_restore_is_refused_while_a_task_does_not_stop(
