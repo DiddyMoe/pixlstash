@@ -9,10 +9,11 @@ from sqlalchemy import delete
 from sqlmodel import Session
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Detection
+from pixlstash.db_models import Detection, Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.service.turned_pictures import stored_orientations, turned_since
 
@@ -113,6 +114,7 @@ class DetectionTask(BaseTask):
 
         # Resolve absolute paths for still images only (videos unsupported in MVP).
         path_to_pic: dict[str, int] = {}
+        no_orientation: set[int] = set()
         image_paths: list[str] = []
         for pic in self._pictures:
             if pic.id is None or not getattr(pic, "file_path", None):
@@ -126,6 +128,8 @@ class DetectionTask(BaseTask):
                 continue
             image_paths.append(file_path)
             path_to_pic[file_path] = pic.id
+            if pic.orientation is None:
+                no_orientation.add(pic.id)
 
         if not image_paths:
             return {"changed_count": 0, "picture_ids": []}
@@ -146,12 +150,12 @@ class DetectionTask(BaseTask):
 
         source = "florence2:grounding" if self._prompt else "florence2:od"
         detections_by_path: dict = {}
-        orientations: dict[int, int | None] = {}
+        loaded_orientations: dict[int, int | None] = {}
         for i in range(0, len(image_paths), chunk_size):
             if self._stop_event.is_set():
                 break
             chunk = image_paths[i : i + chunk_size]
-            orientations.update(
+            loaded_orientations.update(
                 stored_orientations(self._db, [path_to_pic[p] for p in chunk])
             )
             try:
@@ -173,6 +177,7 @@ class DetectionTask(BaseTask):
         # A file that could not be read, a chunk that failed and the pictures
         # left after Stop have no answer, and keep what an earlier run stored.
         rows_by_pic: dict[int, list[Detection]] = {}
+        orientations: dict[int, int] = {}
         for path, detections in detections_by_path.items():
             pic_id = path_to_pic.get(path)
             if pic_id is None:
@@ -191,11 +196,14 @@ class DetectionTask(BaseTask):
                 )
                 for det_index, (label, bbox, score) in enumerate(ordered)
             ]
+            if pic_id in no_orientation:
+                orientations[pic_id] = read_orientation(path)
 
         changed_ids = self._db.run_task(
             self._replace_detections,
             rows_by_pic,
             orientations,
+            loaded_orientations,
             priority=DBPriority.HIGH,
         )
 
@@ -206,21 +214,34 @@ class DetectionTask(BaseTask):
 
     @staticmethod
     def _replace_detections(
-        session: Session, rows_by_pic: dict, orientations: dict[int, int | None]
+        session: Session,
+        rows_by_pic: dict,
+        orientations: dict[int, int],
+        loaded_orientations: dict[int, int | None],
     ) -> list:
         """Replace each picture's detection rows with the freshly-detected set.
 
-        One turned since it was read keeps the rows it had: the turn moved those
+        *orientations* holds the file's orientation for each picture that had
+        none stored. It is stored with the new boxes, which are as shown
+        already: left empty, OrientationTask would turn them again.
+
+        *loaded_orientations* holds what was stored right before each file was
+        read. A picture turned since keeps the rows it had: the turn moved those
         with the picture, and these would be in the wrong place.
         """
         changed_ids: list[int] = []
-        turned = turned_since(session, orientations, "detected objects")
+        turned = turned_since(session, loaded_orientations, "detected objects")
         for pic_id, rows in rows_by_pic.items():
             if pic_id in turned:
                 continue
             session.exec(delete(Detection).where(Detection.picture_id == pic_id))
             for row in rows:
                 session.add(row)
+            if pic_id in orientations:
+                picture = session.get(Picture, pic_id)
+                if picture is not None and picture.orientation is None:
+                    picture.orientation = orientations[pic_id]
+                    session.add(picture)
             changed_ids.append(pic_id)
         session.commit()
         return changed_ids
