@@ -1085,11 +1085,7 @@ def test_restore_resource_reverts_description_change(server):
         # Several at once: the places only fit together after the last one.
         pytest.param((1, 0, 2), (0, 1, 2), (0, 1), (1, 0, 2), id="batch-swaps-two"),
         pytest.param(
-            (None, 0, 1),
-            (0, None, None),
-            (0, 1, 2),
-            (None, 0, 1),
-            id="batch-empties-the-stack-first",
+            (None,) * 3, (0, 1, None), (0, 1), (None,) * 3, id="batch-empties-the-stack"
         ),
     ],
 )
@@ -1098,7 +1094,8 @@ def test_restore_resource_leaves_the_stack_one_cover(
 ):
     """The snapshot's place in the stack may be another member's by now. The
     grid hides a stack with no live member at position 0, and shows one with
-    two there as two pictures."""
+    two there as two pictures. A batch that takes back every change can also be
+    taken back itself, from a snapshot made after the change."""
     ids = []
     for index in range(3):
         name = f"one_cover_{index}.jpg"
@@ -1121,23 +1118,28 @@ def test_restore_resource_leaves_the_stack_one_cover(
         session.commit()
 
     server.vault.db.run_task(_place, in_snapshot)
-    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    before = server.vault.snapshot_service.create_snapshot("MANUAL")
     server.vault.db.run_task(_place, now)
+    after = server.vault.snapshot_service.create_snapshot("MANUAL")
 
-    service = server.vault.restore_service
-    if len(restored) == 1:
-        report = service.restore_resource(cp.id, "picture", ids[restored[0]])
-    else:
-        report = service.restore_batch(
-            cp.id, [{"type": "picture", "id": ids[index]} for index in restored]
-        )
+    def _assert_restores(snapshot, expected):
+        service = server.vault.restore_service
+        if len(restored) == 1:
+            report = service.restore_resource(snapshot.id, "picture", ids[restored[0]])
+        else:
+            report = service.restore_batch(
+                snapshot.id,
+                [{"type": "picture", "id": ids[index]} for index in restored],
+            )
+        assert not report.errors, report.errors
+        pictures = [_get_picture(server, picture_id) for picture_id in ids]
+        assert [(pic.stack_id, pic.stack_position) for pic in pictures] == [
+            (None if position is None else stack_id, position) for position in expected
+        ]
 
-    assert not report.errors, report.errors
-    pictures = [_get_picture(server, picture_id) for picture_id in ids]
-    assert tuple(pic.stack_position for pic in pictures) == expected
-    assert [pic.stack_id for pic in pictures] == [
-        None if position is None else stack_id for position in expected
-    ]
+    _assert_restores(before, expected)
+    if len(restored) > 1:
+        _assert_restores(after, now)
 
 
 # ---------------------------------------------------------------------------

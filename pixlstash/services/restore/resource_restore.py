@@ -34,7 +34,6 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.operation_log_service import delete_emptied_stacks
 from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
@@ -42,6 +41,7 @@ from pixlstash.services.set_lock_service import (
     locked_set_ids,
     locked_sets_for_pictures,
 )
+from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -563,11 +563,12 @@ class ResourceRestoreMixin:
                             total.errors.append(f"{rtype}/{rid}: {failure_detail(exc)}")
                     if batch_stack_ids:
 
-                        def _repair_stacks(session):
-                            delete_emptied_stacks(session, batch_stack_ids)
+                        def _order_stacks(session):
+                            for stack_id in sorted(batch_stack_ids):
+                                normalize_stack_positions(session, stack_id)
                             session.commit()
 
-                        self._vault.db.run_task(_repair_stacks, priority=0)
+                        self._vault.db.run_task(_order_stacks, priority=0)
                 finally:
                     try:
                         os.remove(upgraded_snapshot)
@@ -620,7 +621,7 @@ class ResourceRestoreMixin:
             restored_set_ids: Sets a batch restored from this snapshot before
                 this item; their locks do not refuse it.
             batch_stack_ids: Collects the stacks this item touches, for a batch
-                that repairs them after its last item. None repairs them now.
+                that puts them in order after its last item. None does it now.
 
         Returns:
             RestoreReport with counts.
@@ -1356,9 +1357,11 @@ class ResourceRestoreMixin:
 
         # A place from the snapshot's time may belong to another member by now,
         # which leaves a stack with two covers or with none. In a batch, a later
-        # item may be that member, or go back to a stack that is empty now.
+        # item may be that member. The row of an emptied stack stays: a newer
+        # snapshot can bring its pictures back.
         if batch_stack_ids is None:
-            delete_emptied_stacks(session, stack_ids)
+            for stack_id in sorted(stack_ids):
+                normalize_stack_positions(session, stack_id)
         else:
             batch_stack_ids.update(stack_ids)
         session.commit()
