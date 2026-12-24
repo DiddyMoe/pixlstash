@@ -10,6 +10,9 @@ the order ``stacking.normalize_stack_positions`` uses. Every other stack keeps
 its positions. Like 0048 this rewrites the rows instead of clearing them to
 NULL, because no background task fills ``stack_position`` in again.
 
+``metadata_hash`` covers the position, so a row that gets a new one has its hash
+cleared. A kept hash would make a snapshot with the old position look identical.
+
 Data-only.
 
 Revision ID: 0174_bring_back_hidden_stacks
@@ -54,7 +57,10 @@ def upgrade() -> None:
     ).all()
     if moved:
         bind.execute(
-            sa.text("UPDATE picture SET stack_position = :position WHERE id = :id"),
+            sa.text(
+                "UPDATE picture SET stack_position = :position, metadata_hash = NULL "
+                "WHERE id = :id AND stack_position IS NOT :position"
+            ),
             [{"position": row.position, "id": row.id} for row in moved],
         )
 

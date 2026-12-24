@@ -3267,7 +3267,8 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
 def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
     """The grid shows a stack by its live member at position 0. A stack without
     one gets it from the member next in line; every other stack keeps its
-    positions, gaps included."""
+    positions, gaps included. A picture that got a new position loses its
+    metadata hash, which covers the position; the others keep theirs."""
     # picture id: (stack, position, deleted) before, and the position after
     pictures = {
         1: ((1, 2, 0), 1),
@@ -3279,6 +3280,7 @@ def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
         7: ((3, 5, 0), 5),
         8: ((4, 3, 1), 3),
         9: ((None, 4, 0), 4),
+        10: ((1, 4, 1), 4),
     }
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -3298,6 +3300,7 @@ def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
                     stack_id=stack_id,
                     stack_position=position,
                     deleted=deleted,
+                    metadata_hash="kept",
                 )
             conn.execute(
                 "UPDATE alembic_version "
@@ -3310,5 +3313,10 @@ def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             after = dict(conn.execute("SELECT id, stack_position FROM picture"))
+            hashes = dict(conn.execute("SELECT id, metadata_hash FROM picture"))
 
     assert after == {picture_id: want for picture_id, (_, want) in pictures.items()}
+    assert hashes == {
+        picture_id: "kept" if want == before[1] else None
+        for picture_id, (before, want) in pictures.items()
+    }
