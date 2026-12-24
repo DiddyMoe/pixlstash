@@ -1776,6 +1776,103 @@ def test_a_clear_leaves_another_decision_made_at_the_same_time():
         _teardown(temp_dir, server)
 
 
+@pytest.mark.parametrize("first_cleared", ["left", "whole"])
+def test_every_undo_past_a_clear_changes_its_own_decision_only(first_cleared):
+    """Clear what is left of a group and the whole group, decide both again, undo.
+
+    The two decisions hold the same pictures, but each step back and forward
+    changes only the one its operation recorded, whichever was cleared first. A
+    clear that moves no picture records no operation, so no undo takes it back.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def post(url, **body):
+        response = client.post(url, json=body)
+        assert response.status_code == 200, response.text
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    def group_of(*picture_ids, decided):
+        for group in client.get(GROUPS_URL, params={"decided": decided}).json()[
+            "groups"
+        ]:
+            if {c["picture_id"] for c in group["candidates"]} == set(picture_ids):
+                return group["signature"]
+        raise AssertionError(f"no group of {picture_ids}, decided={decided}")
+
+    def state():
+        """The live decisions, and whether the pictures are stacked."""
+
+        live = {}
+        for name, signature in signatures.items():
+            row = _verdict_row(server, signature)
+            if row is not None and row.reopened_at is None:
+                live[name] = row.verdict
+        stack_id = _run(
+            server, lambda session: session.get(Picture, members[0]).stack_id
+        )
+        return live, stack_id is not None
+
+    try:
+        (members,) = _add_exact_groups(server, count=1, members=4)
+        rescan()
+        signatures = {"whole": group_of(*members, decided=False)}
+        post(
+            STACK_URL,
+            signature=signatures["whole"],
+            cover_picture_id=members[0],
+            excluded_picture_ids=[members[2]],
+        )
+        deleted = client.delete(f"{API}/pictures/{members[3]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+        signatures["left"] = group_of(*members[:3], decided=True)
+        both = {"whole": "stacked", "left": "stacked"}
+        assert state() == (both, True)
+
+        second_cleared = "whole" if first_cleared == "left" else "left"
+        # The first clear takes the stack apart. The second finds none.
+        post(REOPEN_URL, signature=signatures[first_cleared])
+        assert state() == ({second_cleared: "stacked"}, False)
+        post(REOPEN_URL, signature=signatures[second_cleared])
+        assert state() == ({}, False)
+
+        post(KEEP_SEPARATE_URL, signature=signatures["left"])
+        assert state() == ({"left": "keep_separate"}, False)
+        post(f"{API}/pictures/scrapheap/restore", picture_ids=[members[3]])
+        rescan()
+        assert group_of(*members, decided=False) == signatures["whole"]
+        post(STACK_URL, signature=signatures["whole"])
+        decided_again = ({"left": "keep_separate", "whole": "stacked"}, True)
+        assert state() == decided_again
+
+        undone = []
+        while client.get(f"{API}/operations/undo-state").json()["can_undo"]:
+            post(f"{API}/operations/undo")
+            undone.append(state())
+        given_back = ({first_cleared: "stacked"}, True)
+        assert undone == [
+            ({"left": "keep_separate"}, False),  # the second stack
+            ({"left": "keep_separate"}, False),  # the restore
+            ({}, False),  # the keep separate
+            given_back,  # the first clear
+            given_back,  # the delete
+            ({}, False),  # the first stack
+        ]
+        for _step in undone:
+            post(f"{API}/operations/redo")
+        assert state() == decided_again
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_an_undo_of_a_shared_gesture_reverses_both_verdict_kinds():
     """One gesture id across a stack and a keep-separate is ONE undo unit.
 
