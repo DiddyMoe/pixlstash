@@ -24,6 +24,7 @@ import {
   getPictureId,
   readInternalDragPayload,
 } from "../utils/media.js";
+import { skipGhosts } from "../utils/gridAccessibility.js";
 import {
   isLockedRefusal,
   lockedSetsSentence,
@@ -72,6 +73,8 @@ export function useStackOrdering(
     imagesLoading = ref(false),
     dragSourceImageIds = ref(new Set()),
     cursorIdx = ref(null),
+    // Index-based: true for a deleted tile that waits out its undo.
+    isGhosted = () => false,
   },
   props,
   emit,
@@ -637,8 +640,8 @@ export function useStackOrdering(
    * @returns {Object|null} The card the cursor is on, or null.
    */
   function cursorCard(isLeaving) {
-    if (cursorIdx.value == null) return null;
     if (cursorWaitingMember) return cursorWaitingMember;
+    if (cursorIdx.value == null) return null;
     const grid = allGridImages.value || [];
     let idx = cursorIdx.value;
     while (grid[idx] && isLeaving(grid[idx])) idx += 1;
@@ -648,7 +651,9 @@ export function useStackOrdering(
   /**
    * Puts the keyboard cursor back on the picture it was on. A picture that
    * folded into a stack is shown by its stack's card, so the cursor goes
-   * there. A picture that left the grid leaves the cursor where it was.
+   * there. A picture that left the grid leaves the cursor where it was. On an
+   * undo ghost, such as a stack's deleted cover, the cursor goes on to the next
+   * picture, else back to the one before.
    *
    * @param {Object|null} card - The card `cursorCard` returned.
    */
@@ -670,7 +675,11 @@ export function useStackOrdering(
       // Its stack is still open, so its members are coming back.
       if (idx >= 0 && expandedStackIds.value.has(stackId)) waiting = card;
     }
-    if (idx >= 0) cursorIdx.value = idx;
+    if (idx >= 0) {
+      cursorIdx.value =
+        skipGhosts(idx, 1, grid.length, isGhosted) ??
+        skipGhosts(idx, -1, grid.length, isGhosted);
+    }
     // After the write above, which clears it.
     cursorWaitingMember = waiting;
   }

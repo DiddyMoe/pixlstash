@@ -7485,6 +7485,7 @@ const {
     imagesLoading,
     dragSourceImageIds,
     cursorIdx,
+    isGhosted: isGridIndexGhosted,
   },
   props,
   emit,

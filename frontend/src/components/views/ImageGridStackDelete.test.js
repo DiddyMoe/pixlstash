@@ -389,6 +389,57 @@ describe("the keyboard cursor when other pictures leave the grid", () => {
     expect(cursorId(grid)).toBe("1197");
   });
 
+  // A deleted cover keeps its tile, and stays its stack's card, while the undo
+  // is on offer. Keys do nothing on that tile, and it is no tab stop.
+  it.each([
+    [
+      "from a picture's stack tab",
+      (grid) =>
+        grid.toggleStackExpand(wrapper.vm.allGridImages[indexOf(1198)]),
+    ],
+    ["with Collapse all stacks", (grid) => grid.collapseAllStacks()],
+  ])(
+    "passes a deleted cover when its stack is closed %s",
+    async (_, close) => {
+      const grid = await mountGrid();
+      const header = wrapper.vm.allGridImages.find((i) => i.stack_id === 22);
+      await grid.toggleStackExpand(header);
+      await flushPromises();
+      await deleteOne(1201);
+      grid.cursorIdx = indexOf(1198);
+      await close(grid);
+      await flushPromises();
+      expect(useOperationStore().ghostPictureIds.map(String)).toEqual(["1201"]);
+      expect(cardIds(".image-card")).toEqual([
+        "1300",
+        "1201",
+        "1100",
+        "1050",
+        "1000",
+      ]);
+      expect(cardIds(".image-card-cursor")).toEqual(["1100"]);
+      expect(cardIds('.image-card[tabindex="0"]')).toEqual(["1100"]);
+      // Past the undo window: the next picture is the stack's card.
+      await settle(20000);
+      expect(shownIds()).toEqual(["1300", "1200", "1100", "1050", "1000"]);
+      expect(cursorId(grid)).toBe("1100");
+    },
+    30000,
+  );
+
+  it("passes a deleted neighbour when its own picture leaves", async () => {
+    const grid = await mountGrid();
+    await deleteOne(1050);
+    grid.cursorIdx = indexOf(1100);
+    // Deleted in another window: no undo, so no ghost here.
+    scrapheap([1100]);
+    grid.removeImagesById([1100], { leftLibrary: true });
+    await flushPromises();
+    expect(useOperationStore().ghostPictureIds.map(String)).toEqual(["1050"]);
+    expect(cardIds(".image-card-cursor")).toEqual(["1000"]);
+    expect(cardIds('.image-card[tabindex="0"]')).toEqual(["1000"]);
+  });
+
   it.each([
     ["removed from a person", { selectedCharacter: 5 }],
     ["removed from a set", { selectedSet: 7, selectedSetIds: [7] }],

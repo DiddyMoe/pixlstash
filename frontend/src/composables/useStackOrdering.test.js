@@ -417,6 +417,25 @@ describe("useStackOrdering: the keyboard cursor when a stack closes", () => {
     expect(cursorIdx.value).toBe(0);
   });
 
+  // The deleted cover (id 1) is still its stack's card while its undo is open.
+  it.each([
+    ["the picture before it", [{ id: 9 }], 0],
+    ["no picture when none is left", [], null],
+  ])("passes a deleted cover at the grid's end to %s", async (_, before, to) => {
+    const cursorIdx = ref(before.length + 2);
+    const stack = makeStack(
+      [...before, member(1, 0), member(2, 1), member(3, 2)],
+      undefined,
+      { cursorIdx, isGhosted: (idx) => stack.grid.value[idx]?.id === 1 },
+    );
+    await stack.toggleStackExpand({ id: 3, stack_id: 7 });
+    expect(stack.grid.value.map((img) => img.id)).toEqual([
+      ...before.map((img) => img.id),
+      1,
+    ]);
+    expect(cursorIdx.value).toBe(to);
+  });
+
   it("stays on a member while an open stack is refreshed", async () => {
     // Opening every stack takes each open stack's members out and puts them
     // back. The cursor must not end on the cover in between.
@@ -430,6 +449,21 @@ describe("useStackOrdering: the keyboard cursor when a stack closes", () => {
     const stack = makeStack(open, undefined, { cursorIdx });
     await stack.expandAllStacks();
     expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3, 4]);
+    expect(cursorIdx.value).toBe(2);
+  });
+
+  it("comes back to a member when only the deleted cover is left meanwhile", async () => {
+    const cursorIdx = ref(2);
+    const open = [1, 2, 3].map((id) => member(id, id - 1, { stack_count: 3 }));
+    const stack = makeStack(open, undefined, {
+      cursorIdx,
+      isGhosted: (idx) => stack.grid.value[idx]?.id === 1,
+    });
+    const refreshed = stack.expandAllStacks();
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1]);
+    expect(cursorIdx.value).toBe(null);
+    await refreshed;
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3]);
     expect(cursorIdx.value).toBe(2);
   });
 
