@@ -240,7 +240,8 @@ describe("a plugin's saved parameters survive reopening its dialog", () => {
     await flushPromises();
     await nextTick();
 
-    // Reopen and save again, touching nothing. The server must not be told 0.35.
+    // Reopen and save again, touching nothing. The server must not be told 0.35:
+    // the second save has nothing to say about any setting.
     await gear(w).trigger("click");
     await nextTick();
     save = w.findAll("button").find((b) => b.text() === "Save");
@@ -248,9 +249,9 @@ describe("a plugin's saved parameters survive reopening its dialog", () => {
     await flushPromises();
 
     const params = patchUserConfig.mock.calls
-      .map((c) => c[0]?.tagger_settings?.plugins?.wd14?.params?.threshold)
+      .map((c) => c[0]?.tagger_settings?.plugins?.wd14?.params)
       .filter((v) => v !== undefined);
-    expect(params).toEqual([0.9, 0.9]);
+    expect(params).toEqual([{ threshold: 0.9 }, {}]);
   });
 });
 
