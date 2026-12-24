@@ -241,7 +241,7 @@ def test_a_failed_statement_names_the_failure_but_not_its_values(vault_db):
     """A database error's text reaches the log and, through handlers that pass
     an exception's text on, the client; the values bound to the statement can
     be file paths and labels."""
-    path = "/home/owner/private/holiday.png"
+    path = "/home/me/private/holiday.png"
     message = _failed_insert_text(vault_db._engine, path)
     assert path not in message
     assert "UNIQUE constraint failed: probe.value" in message
@@ -262,7 +262,7 @@ def test_the_migration_engine_keeps_bound_values_out_too(tmp_path):
         event.remove(Engine, "engine_connect", _record)
     (engine,) = set(engines)
     try:
-        path = "/home/owner/private/holiday.png"
+        path = "/home/me/private/holiday.png"
         message = _failed_insert_text(engine, path)
     finally:
         engine.dispose()
