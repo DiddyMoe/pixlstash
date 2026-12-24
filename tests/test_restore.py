@@ -3856,6 +3856,10 @@ def test_a_selection_is_checked_against_the_ledger_by_its_own_hashes(
     engine = server.vault.db._engine
     event.listen(engine, "before_cursor_execute", _record)
     try:
+        service.preview_batch(cp.id, selection[:1])
+        folder_reads_for_one = len(folder_reads)
+        for seen in (hashed, ledger_rows, folder_reads):
+            seen.clear()
         preview = service.preview_batch(cp.id, selection)
     finally:
         event.remove(engine, "before_cursor_execute", _record)
@@ -3866,8 +3870,8 @@ def test_a_selection_is_checked_against_the_ledger_by_its_own_hashes(
         for pid in ids[:2]
     ]
     assert (sorted(hashed), len(ledger_rows)) == (selected_paths, 2)
-    # The folders and their mount points, once for the whole selection.
-    assert len(folder_reads) == 2, folder_reads
+    # The folders are read once for the whole selection, however large it is.
+    assert 0 < len(folder_reads) == folder_reads_for_one, folder_reads
 
     hashed.clear()
     ledger_rows.clear()
