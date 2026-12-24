@@ -1717,12 +1717,28 @@ def _add_person_with_reference_set(server, name, set_id=None, **fields) -> tuple
 
 def _delete_person_with_reference_set(server, person_id, set_id):
     server.vault.db.run_task(delete_characters, [person_id])
+    server.vault.db.run_task(_delete_set, set_id)
 
     def _do(session):
-        session.delete(session.get(PictureSet, set_id))
+        session.exec(
+            delete(CharacterProjectMember).where(
+                CharacterProjectMember.character_id == person_id
+            )
+        )
         session.commit()
 
     server.vault.db.run_task(_do)
+
+
+def _delete_set(session, set_id):
+    """Delete a set and the rows that link it. They are not left to the cascade:
+    a connection can come back from ``wipe_tables`` with foreign keys off."""
+    session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+    session.exec(
+        delete(PictureSetProjectMember).where(PictureSetProjectMember.set_id == set_id)
+    )
+    session.delete(session.get(PictureSet, set_id))
+    session.commit()
 
 
 @pytest.mark.parametrize("other", ["Bob", "Ada"])
@@ -1950,12 +1966,7 @@ def test_restored_parent_of_a_deleted_project(server, linked_by, restored_as):
     if parent is Character:
         _delete_person_with_reference_set(server, person_id, set_id)
     else:
-
-        def _delete_holiday(session):
-            session.delete(session.get(PictureSet, parent_id))
-            session.commit()
-
-        server.vault.db.run_task(_delete_holiday)
+        server.vault.db.run_task(_delete_set, parent_id)
     server.vault.db.run_task(delete_projects, [gone_id])
 
     restore = server.vault.restore_service
