@@ -402,6 +402,14 @@ describe("useUpdatesSocket: faces moved in another window", () => {
     expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
   });
 
+  it("offer the refresh at once while a tagging pass runs", () => {
+    connect();
+    useSelectionStore().selectedCharacter = 42;
+    useTasksStore().workerSnapshots = { TagTask: { active: true, total: 800 } };
+    receive(moved);
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
   it("offer none where faces do not decide the view, or nobody moved one", () => {
     connect();
     const selection = useSelectionStore();
@@ -1011,6 +1019,23 @@ describe("the view-changed pill while the tagger runs", () => {
     await host.vm.$nextTick();
     expect(tasksStore.taggingActive).toBe(false);
     expect([...wsStore.sortChangedExternalIds].sort()).toEqual([1, 2, 3]);
+  });
+
+  it("raises the pill at once for a tag edit made in another window", async () => {
+    const { api, wsStore, tasksStore } = mountApi();
+    api.connectUpdatesSocket();
+    tasksStore.workerSnapshots = { TagTask: { active: true, total: 800 } };
+    // What the grid does with a tag change from outside, under a tag filter.
+    const landTags = (picture_ids, origin_client_id) => {
+      receive({ type: "tags_changed", picture_ids, origin_client_id });
+      const { pictureIds, background } = wsStore.wsTagUpdate;
+      api.onFlagSortChanged(pictureIds, background);
+    };
+
+    landTags([4], null);
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+    landTags([7], "another-window");
+    expect(wsStore.sortChangedExternalIds).toEqual([7]);
   });
 
   it("raises the pill at once when nothing is tagging", () => {

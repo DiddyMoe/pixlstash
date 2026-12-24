@@ -594,7 +594,8 @@ export function useUpdatesSocket({
           payload.origin_client_id !== wsStore.clientId &&
           facesDecideTheView()
         ) {
-          onFlagSortChanged(payload.picture_ids);
+          // Moved by hand: offered at once, also while the tagger runs.
+          wsStore.addSortChangedExternalIds(payload.picture_ids);
         }
         // A sheet's panels join their person only once face extraction has
         // read them, after the Studio's own re-read: its cast card follows.
@@ -617,7 +618,13 @@ export function useUpdatesSocket({
           payload.origin_client_id === wsStore.clientId
         );
         const nextKey = (wsStore.wsTagUpdate?.key || 0) + 1;
-        wsStore.wsTagUpdate = { key: nextKey, pictureIds, external: !isOwn };
+        wsStore.wsTagUpdate = {
+          key: nextKey,
+          pictureIds,
+          external: !isOwn,
+          // Background tagging names no window; an edit made by hand does.
+          background: !payload.origin_client_id,
+        };
       } else if (payload?.type === "descriptions_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids
@@ -948,10 +955,11 @@ export function useUpdatesSocket({
   // tag change under an active tag filter (instead of reshuffling the filtered
   // grid under the user).
   //
-  // While the tagger is running the ids are held instead: a pass over a
-  // library changes tags in eight-picture batches, and raising the pill per
-  // batch had it back on screen seconds after every refresh for as long as the
-  // run lasted. One pill when the run ends says the same thing once.
+  // While the tagger is running, ids from background work are held instead: a
+  // pass over a library changes tags in eight-picture batches, and raising the
+  // pill per batch had it back on screen seconds after every refresh for as
+  // long as the run lasted. One pill when the run ends says the same thing
+  // once. A change made by hand in another window is offered at once.
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
@@ -979,9 +987,9 @@ export function useUpdatesSocket({
     );
   }
 
-  function onFlagSortChanged(ids) {
+  function onFlagSortChanged(ids, background = true) {
     if (!Array.isArray(ids) || !ids.length) return;
-    if (tasksStore.taggingActive) {
+    if (background && tasksStore.taggingActive) {
       for (const id of ids) heldSortChangedIds.add(id);
       return;
     }

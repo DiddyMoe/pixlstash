@@ -2951,7 +2951,8 @@ watch(
       // another owner tab). Don't reshuffle the user's filtered view under them:
       // raise the click-to-refresh pill, the same contract as external picture
       // changes. Only this tab's own edits refresh the filtered grid in place.
-      if (pictureIds.length) emit("flag-sort-changed", pictureIds);
+      if (pictureIds.length)
+        emit("flag-sort-changed", pictureIds, payload.background);
       return;
     }
     // Coalesce all task-driven tag updates into an infrequent full refresh to
