@@ -38,12 +38,13 @@ const route = useRoute();
  * A Guide page opens without signing in: ComfyUI links to it, often from a
  * browser that is not signed in here. It is text in this app's own bundle,
  * which the server already gives anyone who asks for the sign-in screen, and
- * it reads nothing from the library. App.vue is never mounted for it.
+ * it reads nothing from the library. App.vue is never mounted for it. A server
+ * that did not answer does not hide the page either; a refused share link does.
  */
 const showsGuideOnly = computed(
   () =>
     !isAuthenticated.value &&
-    !tokenError.value &&
+    (!tokenError.value || tokenError.value === UNREACHABLE) &&
     route.name === "guide-concept",
 );
 

@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { createMemoryHistory, createRouter } from "vue-router";
 
 vi.mock("./utils/apiClient", async () => {
   const { ref } = await import("vue");
@@ -23,7 +24,14 @@ import { getSessionContext } from "./api/session";
 import Root from "./Root.vue";
 
 async function mountRoot() {
-  const wrapper = mount(Root, { global: { stubs: { "v-icon": true } } });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: { template: "<div />" } }],
+  });
+  await router.push("/");
+  const wrapper = mount(Root, {
+    global: { plugins: [router], stubs: { "v-icon": true } },
+  });
   await flushPromises();
   return wrapper;
 }
