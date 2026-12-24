@@ -1214,6 +1214,83 @@ def test_restore_follows_a_file_into_its_reference_folder(
 
 
 @pytest.mark.parametrize("mode", ["full", "picture"])
+@pytest.mark.parametrize(
+    "change", ["pointed at a copy", "pointed at a copy inside it", "moved by the app"]
+)
+def test_restore_keeps_a_removed_picture_in_its_folder_at_the_new_place(
+    server, tmp_path, change, mode
+):
+    """b.jpg was removed from the library and its file was kept. Then the folder
+    got a new place. No live row says where the file is now, but the restored
+    folder is at the new place, and the picture must be inside it."""
+    from fastapi.testclient import TestClient
+
+    old = tmp_path / "old"
+    new = (old if change.endswith("inside it") else tmp_path) / "new"
+    old.mkdir()
+
+    def _add(session):
+        folder = ReferenceFolder(folder=str(old), label="refs", status="active")
+        session.add(folder)
+        session.flush()
+        pics = []
+        for name in ("a", "b"):
+            (old / f"{name}.jpg").write_bytes(name.encode())
+            (old / f"{name}.txt").write_text(name)
+            pics.append(
+                Picture(
+                    file_path=str(old / f"{name}.jpg"),
+                    tags_file=str(old / f"{name}.txt"),
+                    reference_folder_id=folder.id,
+                    pixel_sha=f"sha-{name}",
+                    description="before",
+                )
+            )
+        session.add_all(pics)
+        session.commit()
+        return folder.id, [pic.id for pic in pics]
+
+    folder_id, (kept_id, removed_id) = server.vault.db.run_task(_add)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _remove(session):
+        session.delete(session.get(Picture, removed_id))
+        session.commit()
+
+    server.vault.db.run_task(_remove)
+    client = TestClient(server.api)
+    login = client.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    url = f"/api/v1/reference-folders/{folder_id}"
+    if change != "moved by the app":
+        shutil.copytree(old, new)
+        response = client.patch(url, json={"folder": str(new)})
+    else:
+        response = client.post(f"{url}/relocate", json={"destination_folder": str(new)})
+    assert response.status_code == 200, response.text
+
+    if mode == "full":
+        report = server.vault.restore_service.restore_full(cp.id)
+    else:
+        report = server.vault.restore_service.restore_resource(
+            cp.id, "picture", removed_id
+        )
+
+    assert report.missing_files_count == 0
+    pic = _get_picture(server, removed_id)
+    assert (pic.description, pic.file_path, pic.tags_file) == (
+        "before",
+        str(new / "b.jpg"),
+        str(new / "b.txt"),
+    )
+    assert server.vault.library_picture_path(pic.file_path) == str(new / "b.jpg")
+    assert _get_picture(server, kept_id).file_path == str(new / "a.jpg")
+
+
+@pytest.mark.parametrize("mode", ["full", "picture"])
 @pytest.mark.parametrize("at_old_place", ["itself", "another picture"])
 def test_restore_keeps_a_file_moved_back_from_a_drive_that_is_away(
     server, tmp_path, at_old_place, mode
