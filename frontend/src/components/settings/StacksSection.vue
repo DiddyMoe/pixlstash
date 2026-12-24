@@ -102,8 +102,9 @@ const DATE_OPTIONS = [
 
 const order = ref([...DEFAULT_ORDER]);
 const saving = ref(false);
-// False until the stored order was read once. A move saves the whole order, so
-// one made over the default would replace what is stored.
+// False from the start of each read until it succeeds. A move saves the whole
+// order, so one made over the default or an old order would replace what is
+// stored.
 const loaded = ref(false);
 const error = ref("");
 const dragFrom = ref(null);
@@ -130,6 +131,7 @@ watch(
   () => props.open,
   async (open) => {
     if (!open) return;
+    loaded.value = false;
     const savesBefore = saveCount;
     try {
       const config = await getUserConfig();

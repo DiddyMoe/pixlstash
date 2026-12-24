@@ -60,17 +60,32 @@ describe("StacksSection", () => {
   });
 
   it("does not let a late load overwrite a save made meanwhile", async () => {
+    // Settings closed and opened again before the first read came back.
+    const finish = [];
+    getUserConfig.mockImplementation(() => new Promise((r) => finish.push(r)));
     const w = mountSection();
-    await flushPromises();
-    let resolveLoad;
-    getUserConfig.mockReturnValue(new Promise((r) => (resolveLoad = r)));
     await w.setProps({ open: false });
     await w.setProps({ open: true });
+    finish[0]({ stack_cover_order: DEFAULT });
+    await flushPromises();
     await w.find('[aria-label="Move Star rating up"]').trigger("click");
     await flushPromises();
-    resolveLoad({ stack_cover_order: DEFAULT });
+    finish[1]({ stack_cover_order: DEFAULT });
     await flushPromises();
     expect(labels(w)[0]).toBe("Star rating");
+  });
+
+  it("does not save over a newer order when a later read fails", async () => {
+    const w = mountSection();
+    await flushPromises();
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(w.find("[role=alert]").text()).toContain("Couldn't read");
   });
 
   it("does not save over an order it could not read", async () => {
