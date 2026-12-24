@@ -3569,18 +3569,24 @@ async function freeField(field) {
   const key = activeKey.value;
   // The whole list is the card's: mid-switch that is the workflow left's.
   if (!key || !formRead.value || freeing.value) return;
-  const all = card.value?.defaults || [];
-  const current = Array.isArray(pins.value)
-    ? pins.value
-    : all.filter((row) => setEachRun(row, null));
-  const next = [...current, field].map((row) => ({
-    slot_label: row.slot_label,
-    input_name: row.input_name,
-  }));
   freeing.value = address(field);
   freeError.value = "";
   const epoch = runDialog.sessionEpoch();
   try {
+    // Read now, not when the form opened: another window may have changed the
+    // list since, and this write replaces it whole.
+    const stored = await getWorkflowCard(key);
+    if (epoch !== runDialog.sessionEpoch()) return;
+    const current = Array.isArray(stored?.pins)
+      ? stored.pins
+      : (stored?.card?.defaults || []).filter((row) => setEachRun(row, null));
+    const next = [
+      ...current.filter((row) => address(row) !== address(field)),
+      field,
+    ].map((row) => ({
+      slot_label: row.slot_label,
+      input_name: row.input_name,
+    }));
     const body = await setWorkflowPins(key, next);
     // Answered for a session that has since been reset: it describes a
     // library this one may not see, so none of it is kept.
@@ -5272,17 +5278,23 @@ function setupWith(input, change) {
   });
 }
 
-async function writeSetup(entries) {
+/** Store the card's setup with *input* changed. False when it was not stored. */
+async function writeSetup(input, change) {
   inputsError.value = "";
+  const key = activeKey.value;
+  const unread = () => key !== activeKey.value || inputsKey.value !== key;
+  // Read again first: the write replaces the whole set, and another window may
+  // have pinned a picture since this form asked.
+  if (!unread()) await runPreflight();
   // Asked again here and not only by the controls: this is the one place a
   // whole-set write is sent, so it is the one place the guard cannot be
   // skipped by a caller that forgot to check.
-  if (inputsKey.value !== activeKey.value) {
+  if (unread()) {
     inputsError.value = "Still reading this workflow's pictures; try again.";
     return false;
   }
   try {
-    await setWorkflowInputs(activeKey.value, entries);
+    await setWorkflowInputs(key, setupWith(input, change));
     return true;
   } catch (err) {
     inputsError.value = errorMessage(err, "Could not keep that for this workflow.");
@@ -5304,12 +5316,10 @@ async function togglePin(input) {
   await settle(
     (async () => {
       const ok = await writeSetup(
-        setupWith(
-          input,
-          pinning
-            ? { mode: "fixed", picture_id: input.picture_id, pixel_sha: null }
-            : { mode: "picker" },
-        ),
+        input,
+        pinning
+          ? { mode: "fixed", picture_id: input.picture_id, pixel_sha: null }
+          : { mode: "picker" },
       );
       if (!ok) return;
       if (pinning) {
@@ -5356,7 +5366,7 @@ async function useSelectionHere(input) {
   }
   await settle(
     (async () => {
-      const ok = await writeSetup(setupWith(input, { mode: "selection" }));
+      const ok = await writeSetup(input, { mode: "selection" });
       if (!ok) return;
       delete picks[key];
       await runPreflight();

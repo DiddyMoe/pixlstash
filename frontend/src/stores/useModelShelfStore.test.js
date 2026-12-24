@@ -1499,8 +1499,52 @@ describe("Assign", () => {
 
   beforeEach(() => {
     setAdapterAttachments.mockReset().mockResolvedValue({ attachments: [] });
-    listAdapters.mockResolvedValue([]);
+    // The server's rows are the shelf's own, unless a test says otherwise.
+    listAdapters.mockImplementation(async () =>
+      useModelShelfStore().rows.map((row) => ({ ...row })),
+    );
     listCheckpoints.mockResolvedValue([]);
+  });
+
+  it("keeps an attachment another window added since the shelf was read", async () => {
+    const store = useModelShelfStore();
+    store.rows = [adapter({ id: 1, attachments: [] })];
+    store.toggleSelected(1);
+    listAdapters.mockResolvedValue([
+      adapter({ id: 1, attachments: [{ entity_type: "set", entity_id: 9 }] }),
+    ]);
+
+    await store.setAttachment({
+      entityType: "character",
+      entityId: 4,
+      entityName: "Alice",
+      subjectIds: ["1"],
+    });
+
+    expect(setAdapterAttachments).toHaveBeenCalledWith("a".repeat(64), [
+      { entity_type: "set", entity_id: 9 },
+      { entity_type: "character", entity_id: 4 },
+    ]);
+  });
+
+  it("writes nothing, and says so, when the stored attachments cannot be read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = useModelShelfStore();
+    store.rows = [adapter({ id: 1 })];
+    store.toggleSelected(1);
+    listAdapters.mockRejectedValue(new Error("offline"));
+
+    expect(
+      await store.setAttachment({
+        entityType: "character",
+        entityId: 4,
+        entityName: "Alice",
+        subjectIds: ["1"],
+      }),
+    ).toBe(false);
+
+    expect(setAdapterAttachments).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.at(-1).level).toBe("error");
   });
 
   it("sends the union, so attaching one entity keeps the others", async () => {
@@ -3980,6 +4024,25 @@ describe("sets from pictures are hidden, never deleted", () => {
     expect(setWorkflowSetDeclines).toHaveBeenCalledWith(7, []);
   });
 
+  it("keeps a model out that another window removed from the set", async () => {
+    const store = await openOn([livingSet(7)]);
+    // Another window removed one since this window read the set.
+    let stored = ["e".repeat(64)];
+    setWorkflowSetDeclines.mockReset().mockImplementation(async (_, list) => {
+      const previous = stored;
+      stored = list;
+      return { set: { declined: list }, previous };
+    });
+    await store.removeFromHandMadeSet(store.handMadeSets[0], ["b".repeat(64)]);
+    expect(stored).toEqual(["e".repeat(64), "b".repeat(64)]);
+
+    // The next change starts from that list and needs one write.
+    setWorkflowSetDeclines.mockClear();
+    await store.restoreToHandMadeSet(store.handMadeSets[0], ["b".repeat(64)]);
+    expect(stored).toEqual(["e".repeat(64)]);
+    expect(setWorkflowSetDeclines).toHaveBeenCalledTimes(1);
+  });
+
   it("decides how to remove from the set as last read, not a stale copy of it", async () => {
     const store = await openOn([livingSet(7)]);
     setWorkflowSetDeclines.mockReset().mockResolvedValue({ set: { declined: [] } });
@@ -4032,9 +4095,12 @@ describe("sets from pictures are hidden, never deleted", () => {
   it("takes back the first write of a removal or a reset when the second fails", async () => {
     const store = await openOn([livingSet(7, { extra: [added] })]);
     const lists = [];
+    let stored = [];
     setWorkflowSetDeclines.mockReset().mockImplementation(async (_, list) => {
       lists.push(list);
-      return { set: { declined: list }, previous: ["e".repeat(64)] };
+      const previous = stored;
+      stored = list;
+      return { set: { declined: list }, previous };
     });
     removeWorkflowSetMembers
       .mockReset()
@@ -4047,6 +4113,7 @@ describe("sets from pictures are hidden, never deleted", () => {
     expect(lists).toEqual([["b".repeat(64)], []]);
 
     lists.length = 0;
+    stored = ["e".repeat(64)];
     await store.resetHandMadeSet(store.handMadeSets[0]);
     // Cleared, then put back as it was.
     expect(lists).toEqual([[], ["e".repeat(64)]]);

@@ -238,6 +238,7 @@ import {
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { useGridStore } from "../../stores/useGridStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { changedFields } from "../../utils/changedFields";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import {
   SET_COLORS,
@@ -298,6 +299,9 @@ const localSet = ref({
   set_color: SET_COLORS[0].value,
   locked: false,
 });
+
+// The form as it was filled, to send only what the person changed.
+let opened = {};
 
 // The set's persisted locked state gates the fields. Editing the checkbox does
 // not flip this - a set only becomes editable after an unlock PATCH round-trips
@@ -407,6 +411,7 @@ watch(
         locked: false,
       };
     }
+    opened = { ...localSet.value };
   },
   { immediate: true },
 );
@@ -424,7 +429,12 @@ async function submitSet() {
     });
     return;
   }
-  await saveSetFromEditor({ ...localSet.value });
+  const { id } = localSet.value;
+  await saveSetFromEditor(
+    id
+      ? { id, ...changedFields(opened, localSet.value) }
+      : { ...localSet.value },
+  );
 }
 
 // One create at a time (#647): the button wears `saving`, and `save` refuses a

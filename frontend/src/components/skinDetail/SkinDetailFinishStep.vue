@@ -221,8 +221,12 @@ async function reread(p) {
 async function saveToSet(p) {
   const set = setOf(p);
   try {
+    // The set's layers as stored now, not as the step opened: another window
+    // may have added one since, and the write replaces them all.
+    const data = await getSkinDetail(p.id);
+    const stored = (data.sets ?? []).find((s) => s.id === set.id) ?? set;
     await patchSkinSet(p.id, set.id, {
-      layers: membersOf(p).map((l) => ({
+      layers: layersOfSet(stored, data.layers ?? []).map((l) => ({
         layer_id: l.id,
         strength: p.drafts[l.id] ?? l.strength,
       })),

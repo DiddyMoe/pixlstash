@@ -3580,6 +3580,8 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * list whole, so every write is a DELTA applied to the latest list when it
    * runs: two quick removals both land, and undoing an older one takes out
    * only what it added. `clear` empties the list first, then `add` applies.
+   * The answer names the list the write replaced. When another window had
+   * changed that one, the same delta goes onto it in a second write.
    */
   function changeDeclines(setId, { add = [], remove = [], clear = false }) {
     const run = async () => {
@@ -3588,14 +3590,20 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
         handMadeSets.value.find((s) => s.id === setId)?.declined ??
         [];
       const gone = new Set(remove);
-      const next = [
+      const changed = (list) => [
         ...new Set([
-          ...(clear ? [] : current.filter((sha) => !gone.has(sha))),
+          ...(clear ? [] : list.filter((sha) => !gone.has(sha))),
           ...add,
         ]),
       ];
-      const result = await setWorkflowSetDeclines(setId, next);
-      latestDeclines.set(setId, result?.set?.declined ?? next);
+      const next = changed(current);
+      let result = await setWorkflowSetDeclines(setId, next);
+      const previous = result?.previous ?? current;
+      const due = changed(previous);
+      if (due.length !== next.length || due.some((sha) => !next.includes(sha))) {
+        result = { ...(await setWorkflowSetDeclines(setId, due)), previous };
+      }
+      latestDeclines.set(setId, result?.set?.declined ?? due);
       return result;
     };
     const queued = declineQueue.then(run, run);
@@ -4891,6 +4899,8 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * payload: the picker emits ids it was handed, and between the menu opening
    * and the click landing the selection may have moved. Anything no longer
    * selected, or without a hash to address, is dropped rather than written.
+   * The attachments are read from the server first: another window may have
+   * changed them since the shelf was drawn, and the union has to keep that.
    *
    * No confirmation, deliberately, though the shelf has no undo: an assignment
    * is fully reconstructable from what is on screen, so the prompt would cost a
@@ -4920,11 +4930,28 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     );
     if (!targets.length) return false;
 
+    let stored;
+    try {
+      const read = await Promise.all(
+        blockRequests([...new Set(targets.map(blockOf))]),
+      );
+      stored = new Map(read.flat().map((row) => [row.id, row]));
+    } catch (err) {
+      console.warn("[modelShelf] could not read the stored attachments:", err);
+      notices.push({
+        level: "error",
+        text: assignReceipt(0, targets.length, entityName, attach),
+      });
+      return false;
+    }
+
     const results = await Promise.allSettled(
-      targets.map((row) => {
+      targets.map(async (row) => {
+        const now = stored.get(row.id);
+        if (!now) throw new Error(`model ${row.id} is no longer on the shelf`);
         // Drop any existing entry for this entity first, so an attach cannot
         // duplicate one and a detach removes it however it was recorded.
-        const rest = (row.attachments ?? []).filter(
+        const rest = (now.attachments ?? []).filter(
           (att) =>
             !(att.entity_type === entityType && att.entity_id === entityId),
         );

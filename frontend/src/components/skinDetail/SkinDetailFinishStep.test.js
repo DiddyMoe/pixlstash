@@ -59,6 +59,30 @@ beforeEach(() => {
 });
 
 describe("SkinDetailFinishStep", () => {
+  // The write replaces the set's layers, so it is built from the stored ones.
+  it("saving a strength keeps a layer another window added to the set", async () => {
+    const wrapper = await mountWithADraft();
+    skinApi.getSkinDetail.mockResolvedValue({
+      limits: LIMITS,
+      layers: [...LAYERS, { id: 9, name: "Moles", kind: "moles", set_ids: [1] }],
+      sets: [
+        {
+          ...SETS[0],
+          layers: [...SETS[0].layers, { layer_id: 9, strength: 0.5 }],
+        },
+      ],
+    });
+    const save = wrapper.findAll("button").find((b) => b.text() === "Save to Everyday");
+    await save.trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledWith(3, 1, {
+      layers: [
+        { layer_id: 8, strength: 0.4 },
+        { layer_id: 9, strength: 0.5 },
+      ],
+    });
+  });
+
   // A new set started empty stays empty: the run's strengths are not copied in.
   it("a new set started empty gets no layers", async () => {
     const wrapper = await mountWithADraft();

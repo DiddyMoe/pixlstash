@@ -4,7 +4,7 @@
 //   - saving a locked set sends ONLY { id, locked } (never the other fields,
 //     which would 423 server-side), so unticking Locked + Save is the unlock
 //     path;
-//   - saving an UNLOCKED set sends the full body including locked.
+//   - saving an UNLOCKED set sends only what was changed in the editor.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -155,12 +155,16 @@ describe("PictureSetEditor - locked set", () => {
 });
 
 describe("PictureSetEditor - unlocked set", () => {
-  it("sends the full body including locked on save", async () => {
+  it("sends only what was changed, so another window's edit stays", async () => {
     const wrapper = mountEditor({ ...lockedSet, locked: false });
     // Fields are enabled.
     expect(wrapper.find(".AppInput-stub").attributes("data-disabled")).toBe(
       "false",
     );
+    wrapper
+      .findComponent({ name: "AppInput" })
+      .vm.$emit("update:modelValue", "Eval slice 2");
+    await wrapper.vm.$nextTick();
     const saveBtn = wrapper
       .findAll("button.app-button-stub")
       .find((b) => b.text().includes("Save"));
@@ -168,7 +172,7 @@ describe("PictureSetEditor - unlocked set", () => {
 
     expect(apiClient.patch).toHaveBeenCalledTimes(1);
     const [, body] = apiClient.patch.mock.calls[0];
-    expect(body).toMatchObject({ id: 7, name: "Eval slice", locked: false });
+    expect(body).toEqual({ id: 7, name: "Eval slice 2" });
   });
 
   it("loads multiple projects and PATCHes the complete edited selection", async () => {
