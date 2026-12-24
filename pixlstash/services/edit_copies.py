@@ -292,9 +292,11 @@ def sweep_edit_sessions(
             if newest >= cutoff:
                 continue
             if _holds_unimported_edit(entry.path):
-                logger.info(
+                logger.warning(
                     "Kept edit copy session %s past its age: it holds an edit "
-                    "that is not imported yet.",
+                    "that is not imported yet. It is imported when PixlStash "
+                    "starts with the edit's library open. Delete the folder if "
+                    "you do not want the edit.",
                     entry.path,
                 )
                 continue

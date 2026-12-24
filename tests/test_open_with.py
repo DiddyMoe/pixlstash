@@ -404,7 +404,9 @@ def test_the_sweep_keeps_a_session_an_import_or_a_save_touched(tmp_path):
     assert sorted(os.listdir(root)) == sorted([imported["session"], saved["session"]])
 
 
-def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(tmp_path):
+def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(
+    tmp_path, caplog
+):
     picture, image_root = _picture(tmp_path)
     root = str(tmp_path / "edit-copies")
     made = create_session(
@@ -430,6 +432,10 @@ def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(tmp_path)
     age()
     assert edit_copies.sweep_edit_sessions(root) == 0
     assert os.path.isfile(made["path"])
+    # Nothing else says so, and it stays for good if that library never opens.
+    assert [folder] == [
+        r.args[0] for r in caplog.records if r.levelname == "WARNING" and r.args
+    ]
 
     # Once the edit is imported, its old session goes as before.
     session = read_session(folder)
