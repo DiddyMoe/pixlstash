@@ -77,6 +77,7 @@ from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from sqlmodel import Session, select
 
 logger = get_logger(__name__)
@@ -1949,7 +1950,12 @@ def create_router(server) -> APIRouter:
                             else None
                         )
                         if raw_description is not None:
-                            pic.description = raw_description.strip() or None
+                            content = raw_description.strip()
+                            # An empty file the picture tracks is a cleared
+                            # description (a clear writes one), so it stays
+                            # cleared rather than NULL, "caption it again".
+                            tracked = pic.description_file == description_path
+                            pic.description = content or ("" if tracked else None)
                             pic.description_file = description_path
                             pic.description_file_mtime = get_sidecar_mtime(
                                 description_path
@@ -2037,6 +2043,7 @@ def create_router(server) -> APIRouter:
             enforce_pictures_not_locked(
                 session, picture_ids, "remove a reference folder"
             )
+            clear_links_to_source_pictures(session, picture_ids)
             for pic in pictures:
                 session.delete(pic)
             withdraw_deferred_claims(session, rf.folder)
