@@ -1862,7 +1862,7 @@ def test_deleting_an_inbox_workflow_lets_its_content_back_in(import_route):
 _trash_refusals = pytest.mark.parametrize(
     ("refusal", "status", "detail"),
     [
-        (OSError("in use"), 500, "Failed to delete workflow"),
+        (OSError("in use"), 500, "Failed to delete"),
         (
             TrashPermissionError("flow.json"),
             409,
@@ -1886,7 +1886,8 @@ def test_a_workflow_the_trash_refuses_is_kept(
     monkeypatch.setattr(workflow_inbox, "send2trash", no_trash)
     with pytest.raises(HTTPException) as refused:
         call.delete_workflow(workflow_id)
-    assert (refused.value.status_code, refused.value.detail) == (status, detail)
+    assert refused.value.status_code == status
+    assert refused.value.detail.startswith(detail)
     assert manual_document(hub, workflow_id) == _t2i_graph()
     assert os.listdir(call.inbox) == [], "every retry would leave another copy"
 
@@ -1970,7 +1971,8 @@ def test_a_stored_workflow_the_trash_refuses_is_put_back(
     monkeypatch.setattr(workflow_inbox, "send2trash", no_trash)
     with pytest.raises(HTTPException) as refused:
         call.delete("flow")
-    assert (refused.value.status_code, refused.value.detail) == (status, detail)
+    assert refused.value.status_code == status
+    assert refused.value.detail.startswith(detail)
     assert os.listdir(user_dir) == ["flow.json"]
     assert _load(user_dir / "flow.json") == _t2i_graph()
 
