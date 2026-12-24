@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -229,6 +230,40 @@ def test_patch_user_config():
         resp = client.patch("/users/me/config", json={"guide_welcome_seen": ""})
         assert resp.status_code == 200
         assert client.get("/users/me/config").json()["guide_welcome_seen"] is None
+
+        # Undesired tags (#4269): none by default, stored the way tags are
+        # stored, handed to the vault's tagger, and cleared by an empty list.
+        assert cfg["undesired_tags"] == []
+        assert server.vault._undesired_tags == []
+        resp = client.patch(
+            "/users/me/config",
+            json={
+                "undesired_tags": ["Male_Focus", " solo ", "male  focus", ""],
+            },
+        )
+        assert resp.status_code == 200
+        cfg = client.get("/users/me/config").json()
+        assert cfg["undesired_tags"] == ["male focus", "solo"]
+        assert server.vault._undesired_tags == ["male focus", "solo"]
+        # Too many tags, or one too long, is refused and the list is kept.
+        for bad in (
+            [f"test-{n}" for n in range(501)],
+            ["x" * 101],
+        ):
+            resp = client.patch("/users/me/config", json={"undesired_tags": bad})
+            assert resp.status_code == 400, len(bad)
+        assert client.get("/users/me/config").json()["undesired_tags"] == [
+            "male focus",
+            "solo",
+        ]
+        # A restart or a library switch hands the stored list to the vault.
+        server.vault.set_undesired_tags([])
+        server.apply_user_settings_to_vault(server.vault)
+        assert server.vault._undesired_tags == ["male focus", "solo"]
+        resp = client.patch("/users/me/config", json={"undesired_tags": []})
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["undesired_tags"] == []
+        assert server.vault._undesired_tags == []
     finally:
         server.close()
         temp_dir.cleanup()
@@ -462,7 +497,7 @@ def _fake_vault_for_smart_score_completion(remaining_after_batch: int):
     emitted_events = []
 
     class _DB:
-        unprocessable_images = SimpleNamespace(active_suppressed_ids=lambda: set())
+        unprocessable_images = SimpleNamespace(active_suppressed_ids=set)
 
         @staticmethod
         def run_immediate_read_task(fn, *args, **kwargs):
@@ -672,6 +707,24 @@ def test_patch_picture_with_tags_key_does_not_500():
         gc.collect()
 
 
+def test_a_saved_description_is_not_written_to_the_log(caplog):
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        with caplog.at_level(logging.DEBUG, logger="pixlstash.routes.pictures._crud"):
+            resp = client.patch(
+                f"/pictures/{pic_id}", json={"description": "a very private note"}
+            )
+        assert resp.status_code == 200, resp.text
+
+        assert "fields: ['description']" in caplog.text
+        assert "a very private note" not in caplog.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_get_all_tags_with_counts():
     temp_dir, client, server = _setup()
     try:
@@ -764,7 +817,7 @@ def test_picture_patches_run_off_the_loop_and_compare_with_the_last_write(
         def spy_run_task(func, *args, **kwargs):
             result = real_run_task(func, *args, **kwargs)
             qualname = getattr(func, "__qualname__", "")
-            if "patch_picture.<locals>.<lambda>" in qualname:
+            if "patch_picture.<locals>._read_picture" in qualname:
                 reads_on_loop.append(threading.get_ident() == loop_thread)
                 if not first_read.is_set():
                     first_read.set()
