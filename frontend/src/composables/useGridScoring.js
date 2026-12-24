@@ -821,8 +821,10 @@ export function useGridScoring({
       entries.map(([id, score]) => [String(id), Number(score)]),
     );
 
+    // The plain rows: this runs over the whole grid for every request of a
+    // large selection.
     const withScores = (images) =>
-      images.map((img) => {
+      rawRows(images).map((img) => {
         if (!img || img.id == null) return img;
         const key = String(img.id);
         if (!scoreMap.has(key)) return img;
@@ -1035,7 +1037,7 @@ export function useGridScoring({
     if (!keys.size || isReadOnly.value) return false;
     const mark = (values) => {
       const apply = (images) =>
-        images.map((img) => {
+        rawRows(images).map((img) => {
           const key = getPictureId(img?.id);
           return values.has(key)
             ? { ...img, favourite: values.get(key) }
