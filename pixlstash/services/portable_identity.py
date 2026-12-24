@@ -329,15 +329,15 @@ def sanitize_snapshot_archive(path: str) -> int:
     # archives. Accept only a regular file owned by this account, then make it
     # private through an O_NOFOLLOW descriptor before reading any bytes.
     original = _privatize_regular_file(path, original)
-    if original.st_size == 0:
-        # Nothing to clean, and SQLite would make a valid snapshot of an empty
-        # library from it.
-        return 0
     sidecars = [path + suffix for suffix in _SIDECARS if os.path.lexists(path + suffix)]
     if sidecars:
         raise PortableIdentityScrubError(
             f"Registered snapshot has unsafe SQLite sidecars: {', '.join(sidecars)}"
         )
+    if original.st_size == 0:
+        # Nothing to clean, and SQLite would make a valid snapshot of an empty
+        # library from it.
+        return 0
     parent = os.path.dirname(path)
     workdir = tempfile.mkdtemp(prefix=_SCRUB_PREFIX, dir=parent)
     os.chmod(workdir, 0o700)
