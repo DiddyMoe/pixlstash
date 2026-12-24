@@ -694,8 +694,9 @@ describe("a heart or rating the server refuses in the lightbox", () => {
     change("apply-favourite", { id: 1 }, true);
     await refuse(0);
     expect(restoreRating).not.toHaveBeenCalled();
+    // The last change. The one in between was never sent.
     await refuse(1);
-    await refuse(2);
+    expect(answers).toHaveLength(2);
     expect(restoreRating.mock.calls).toEqual([[1, "favourite", true, false]]);
   });
 

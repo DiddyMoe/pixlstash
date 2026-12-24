@@ -298,11 +298,13 @@ describe("hearting a large selection", () => {
     const h = makeHarness();
     h.allGridImages.value = [1, 2].map((id) => ({ id, favourite: true }));
     useFilterStore().favouriteOnlyFilter = true;
+    let again;
     setPicturesFavourite.mockImplementationOnce(async () => {
-      await h.scoring.setFavourite([2], true);
+      again = h.scoring.setFavourite([2], true);
       return { updated_ids: [1, 2] };
     });
     await h.scoring.setFavourite([1, 2], false);
+    await again;
     expect(h.allGridImages.value).toEqual([{ id: 2, favourite: true }]);
   });
 });
@@ -362,9 +364,9 @@ const RATING = {
 
 /**
  * Make the `changes` of `play(harness)` one after another, each at any moment,
- * while every request is stored or refused at any moment. The server stores in
- * the order the requests are sent. Answers the orders that end with something
- * else `shown` than the server holds.
+ * while every request is stored or refused at any moment. The server stores
+ * two requests that wait in either order. Answers the orders that end with
+ * something else `shown` than the server holds.
  */
 async function wrongOrders(id, { field, values, api, sentFor }, play) {
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -375,6 +377,7 @@ async function wrongOrders(id, { field, values, api, sentFor }, play) {
     const { requests, end } = holdRequests(api);
     const { changes, shown } = play(h);
     const steps = [];
+    let holds = values[0];
     changes.shift()();
     for (;;) {
       const waiting = requests.filter((r) => !("ok" in r));
@@ -389,13 +392,9 @@ async function wrongOrders(id, { field, values, api, sentFor }, play) {
       const request = waiting[pick >> 1];
       const ok = pick % 2 === 0;
       steps.push(`${requests.indexOf(request)} ${ok ? "stored" : "refused"}`);
+      if (ok) holds = sentFor(id, request.args) ?? holds;
       await end(request, ok);
     }
-    const stored = requests
-      .filter((r) => r.ok)
-      .map((r) => sentFor(id, r.args))
-      .filter((value) => value !== undefined);
-    const holds = stored.at(-1) ?? values[0];
     if (shown() !== holds) wrong.push(`${steps.join(", ")}: ${shown()}`);
   });
   return wrong;
@@ -412,7 +411,6 @@ describe("changing a picture again while a selection is sent", () => {
     ["stored after the selection is sent", 1001, [0, 2, 1], false],
     ["stored before its part is sent", 1001, [1, 0, 2], false],
     ["refused after the selection is", 1, ["0 refused", "1 refused"], false],
-    ["refused before the selection is", 1, ["1 refused", "0 refused"], false],
   ])("shows the stored heart when it is %s", async (_, id, order, heart) => {
     const h = makeHarness();
     h.allGridImages.value = [{ id, favourite: false }];
@@ -483,15 +481,96 @@ describe("changing a picture again while a selection is sent", () => {
     },
   );
 
-  it("keeps a picture in Favourites only while its new heart is sent", async () => {
+  it("sends the next rating of a picture when the first has its answer", async () => {
+    const h = makeHarness();
+    const { requests, end } = holdRequests(applyScores);
+    h.scoring.applyScore({ id: 1 }, 2);
+    h.scoring.applyScore({ id: 1 }, 3);
+    h.scoring.applyScore({ id: 2 }, 4);
+    const sent = () => requests.map((r) => r.args[0]);
+    expect(sent()).toEqual([{ 1: 2 }, { 2: 4 }]);
+    // The first one's echo.
+    h.skipNextWsRefresh.value = false;
+    await end(requests[0], true);
+    expect(sent()).toEqual([{ 1: 2 }, { 2: 4 }, { 1: 3 }]);
+    expect(h.skipNextWsRefresh.value).toBe(true);
+  });
+
+  it("skips no refresh for a rating that a newer one replaced", async () => {
+    const h = makeHarness();
+    const { requests, end } = holdRequests(applyScores);
+    for (const n of [2, 3, 4]) h.scoring.applyScore({ id: 1 }, n);
+    h.skipNextWsRefresh.value = false;
+    await end(requests[0], true);
+    h.skipNextWsRefresh.value = false;
+    await end(requests[1], true);
+    expect(requests.map((r) => r.args[0])).toEqual([{ 1: 2 }, { 1: 4 }]);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+  });
+
+  it.each([
+    ["keeps", "stored", [1, 2]],
+    ["empties", "refused", [2]],
+  ])(
+    "%s Favourites only when the new heart is %s",
+    async (_, answer, shown) => {
+      const h = makeHarness();
+      useFilterStore().favouriteOnlyFilter = true;
+      const { requests, end } = holdRequests(setPicturesFavourite);
+      h.scoring.setFavourite([1, 3], false);
+      h.scoring.setFavourite([1], true);
+      await end(requests[0], true);
+      expect(h.allGridImages.value.map((img) => img.id)).toEqual([1, 2]);
+      await end(requests[1], answer === "stored");
+      expect(h.allGridImages.value.map((img) => img.id)).toEqual(shown);
+    },
+  );
+
+  // The picture is in the first part, or alone in the second.
+  it.each([1, 1001])(
+    "shows picture %i in Favourites only when its stored heart says so",
+    async (id) => {
+      const hearts = { ...HEART, values: [true] };
+      const wrong = await wrongOrders(id, hearts, (h) => {
+        useFilterStore().favouriteOnlyFilter = true;
+        const isShown = () => h.allGridImages.value.length === 1;
+        const click = (on) => () =>
+          isShown() && h.scoring.setFavourite([id], on);
+        return {
+          changes: [
+            () => h.scoring.setFavourite(ids, false),
+            click(true),
+            click(false),
+          ],
+          shown: isShown,
+        };
+      });
+      expect(wrong).toEqual([]);
+    },
+  );
+
+  // An open stack shows members there that are no favourites.
+  it("keeps a picture in Favourites only when its first heart is refused", async () => {
     const h = makeHarness();
     useFilterStore().favouriteOnlyFilter = true;
+    setPicturesFavourite.mockRejectedValueOnce(new Error("refused"));
+    await h.scoring.setFavourite([2], true);
+    expect(h.hearts()).toEqual([true, false, true]);
+  });
+
+  it("keeps a picture in Favourites only when just its first heart is stored", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [{ id: 1001, favourite: false }];
+    useFilterStore().favouriteOnlyFilter = true;
     const { requests, end } = holdRequests(setPicturesFavourite);
-    h.scoring.setFavourite([1, 3], false);
-    h.scoring.setFavourite([1], true);
+    h.scoring.setFavourite([1001], true);
+    h.scoring.setFavourite(ids, false);
+    h.scoring.setFavourite([1001], true);
     await end(requests[0], true);
-    await end(requests[1], true);
-    expect(h.allGridImages.value.map((img) => img.id)).toEqual([1, 2]);
+    // The second heart, then the first part of the selection.
+    await end(requests[2], false);
+    await end(requests[1], false);
+    expect(h.allGridImages.value).toEqual([{ id: 1001, favourite: true }]);
   });
 
   it("puts a refused heart back on the hidden members of a stack", async () => {

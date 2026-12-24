@@ -63,25 +63,29 @@ function cutIntoParts(keys, cards) {
  * parts, which share one batch id and so are one undo. It stops at the first
  * request that fails.
  *
- * Requests can end in any order, and a card has to end on what the server
- * holds. So every picture with a change under way has an entry here: the value
- * the server holds, and the gestures not yet stored or refused for it, oldest
- * first. A gesture is its own `wanted` map.
+ * A card has to end on what the server holds. So every picture with a change
+ * under way has an entry here: the value the server holds (`held`), the one it
+ * held before all of this (`was`), and the gestures not yet stored or refused
+ * for it, oldest first (`open`). A gesture is its own `wanted` map.
  *
- * A part leaves out the pictures a newer gesture wants. The server would not
- * notice otherwise. It sees no change in the newer request and then stores the
- * older. If the newer one is refused, the older one sends the picture after all.
+ * The server can store two requests in either order. So a part waits while an
+ * older request with one of its pictures is under way (`sending`).
+ *
+ * A part leaves out the pictures a newer gesture wants. If the newer one is
+ * refused, the older one sends the picture after all.
  *
  * @param {() => Array<Object>} rows - the cards. A later row of a picture wins.
  * @returns {(wanted: Map<string, *>, options: Object) => Promise<{stored:
- *   number, refused: Map<string, *>, error: *}>} `wanted` is picture id to
- *   value. `refused` holds the pictures that were not stored and that no newer
- *   gesture wants, with the value to show instead: an older gesture's while one
- *   is open, else the stored one. `error` is what stopped the rest, or null.
+ *   number, refused: Map<string, *>, changed: string[], error: *}>} `wanted` is
+ *   picture id to value. `refused` holds the pictures that were not stored and
+ *   that no newer gesture wants, with the value to show instead: an older
+ *   gesture's while one is open, else the stored one. `changed` names those of
+ *   them that are done and have another stored value than before. `error` is
+ *   what stopped the rest, or null.
  *   Options: `heldBy(card)` is what the server holds before this, where `card`
  *   is undefined for a picture without one. `send(part, batchId)` makes one
- *   request. `onStored(part, isOpen)` gets the pictures of it that no newer
- *   gesture has stored since. `isOpen(key)` says whether one is still trying to.
+ *   request. `onStored(part, isOpen)` gets its pictures. `isOpen(key)` says
+ *   whether a newer gesture still wants one of them.
  */
 function createPartSender(rows) {
   const pictures = new Map();
@@ -90,7 +94,8 @@ function createPartSender(rows) {
     const cards = indexCardsById(rows());
     for (const key of wanted.keys()) {
       if (!pictures.has(key)) {
-        pictures.set(key, { held: heldBy(cards.get(key)), open: [] });
+        const held = heldBy(cards.get(key));
+        pictures.set(key, { held, was: held, open: [], sending: null });
       }
       pictures.get(key).open.push(wanted);
     }
@@ -107,32 +112,45 @@ function createPartSender(rows) {
     let error = null;
     try {
       for (const whole of cutIntoParts([...wanted.keys()], cards)) {
-        const part = whole.filter(isNewest);
+        const isBusy = (key) => pictures.get(key).sending;
+        let part = whole.filter(isNewest);
+        while (part.some(isBusy)) {
+          await isBusy(part.find(isBusy));
+          part = whole.filter(isNewest);
+        }
         if (!part.length) continue;
-        await send(part, batchId);
+        let done;
+        const sending = new Promise((resolve) => (done = resolve));
+        for (const key of part) pictures.get(key).sending = sending;
+        try {
+          await send(part, batchId);
+        } finally {
+          for (const key of part) pictures.get(key).sending = null;
+          done();
+        }
         stored += part.length;
-        // Not in the list any more: a newer gesture was stored first.
-        const current = part.filter((key) => placeOf(key) !== -1);
-        for (const key of current) {
+        for (const key of part) {
           pictures.get(key).held = wanted.get(key);
           close(key, 0, placeOf(key) + 1);
         }
-        if (current.length) onStored(current, (key) => pictures.has(key));
+        onStored(part, (key) => pictures.has(key));
       }
     } catch (e) {
       error = e;
     }
     const refused = new Map();
+    const changed = [];
     for (const key of wanted.keys()) {
       const place = placeOf(key);
       if (place === -1) continue;
-      const { held, open } = pictures.get(key);
+      const { held, was, open } = pictures.get(key);
       if (isNewest(key)) {
         refused.set(key, place ? open[place - 1].get(key) : held);
+        if (!place && held !== was) changed.push(key);
       }
       close(key, place, 1);
     }
-    return { stored, refused, error };
+    return { stored, refused, changed, error };
   };
 }
 
@@ -739,21 +757,23 @@ export function useGridScoring({
     const { previous, onRefused, ...drawing } = options;
     if (!Array.isArray(entries) || !entries.length) return;
 
-    // Score updates are applied locally below (including score-sort reordering),
-    // so the immediate WS gridVersion refresh would be redundant and can clear
-    // current multi-selection in some paths. Skip that next WS refresh.
-    skipNextWsRefresh.value = true;
-
     const scores = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),
     );
     const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
     const { refused, error } = await sendScores(scores, {
       heldBy: (card) => (previous === undefined ? card?.score : previous),
-      send: async (part) =>
+      send: async (part) => {
+        // Score updates are applied locally below (including score-sort
+        // reordering), so the immediate WS gridVersion refresh would be
+        // redundant and can clear current multi-selection in some paths. Skip
+        // that next WS refresh. Only now: a rating that is never sent, as a
+        // newer one replaced it, has no echo.
+        skipNextWsRefresh.value = true;
         dropSkipIfUnchanged(
           await applyScores(Object.fromEntries(entriesOf(part))),
-        ),
+        );
+      },
       onStored: (part) => drawScores(entriesOf(part), drawing),
     });
     if (refused.size) onRefused?.(refused);
@@ -863,9 +883,6 @@ export function useGridScoring({
       return false;
     }
     try {
-      // Suppress the WS-driven gridVersion reload that the score apply triggers;
-      // the score update is already applied locally by applyScoresByEntries.
-      skipNextWsRefresh.value = true;
       await applyScoresByEntries([[String(imageId), newScore]], {
         updateSort: false,
         emitRefreshSidebar: false,
@@ -998,6 +1015,10 @@ export function useGridScoring({
       }
       allGridImages.value = apply(allGridImages.value);
     };
+    // "Favourites only" is the one view an unfavourite throws a picture out of.
+    const dropUnhearted = (keysToDrop) => {
+      if (filterStore.favouriteOnlyFilter) removeImagesById?.(keysToDrop);
+    };
     const hearts = (part) => new Map(part.map((key) => [key, on]));
     const covers = [];
     const sending = sendHearts(hearts([...keys]), {
@@ -1015,19 +1036,17 @@ export function useGridScoring({
         const settled = part.filter((key) => !isOpen(key));
         // Again: the grid may have been fetched while the request waited.
         mark(hearts(settled));
-        // "Favourites only" is the one view an unfavourite throws a picture
-        // out of.
-        if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
-          removeImagesById(settled);
-        }
+        if (!on) dropUnhearted(settled);
       },
     });
     // Only now: sendHearts has read the stored hearts off the cards.
     mark(hearts([...keys]));
-    const { stored, refused, error } = await sending;
+    const { stored, refused, changed, error } = await sending;
     reportCoverChanges(covers);
     if (refused.size) {
       mark(refused);
+      // An unheart stored while this heart waited had left them in view.
+      dropUnhearted(changed.filter((key) => !refused.get(key)));
       onRefused?.(refused);
     }
     if (error) {
