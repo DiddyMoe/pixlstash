@@ -28,7 +28,6 @@ vi.mock("../../utils/apiClient", () => ({
     post: vi.fn().mockResolvedValue({ data: {} }),
   },
   isReadOnly: { value: false },
-  appendShareToken: vi.fn((url) => url),
 }));
 
 import { apiClient, appendShareToken } from "../../utils/apiClient";
@@ -231,7 +230,7 @@ describe("ReviewBinaryCard", () => {
 
   it("falls back to the batch read's thumbnail when the full image fails before the read lands", async () => {
     const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
-    expect(w.find(".rs-bin-img").attributes("src")).toBe("http://backend.test/pictures/10.jpg");
+    expect(w.find(".rs-bin-img").attributes("src")).toBe("/api/v1/pictures/10.jpg");
     await w.find(".rs-bin-img").trigger("error");
     await w.setProps({ thumbs: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } } });
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
@@ -264,7 +263,7 @@ describe("ReviewBinaryCard", () => {
       global: globalOpts,
     });
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
-      "http://backend.test/pictures/10.jpg?token=t",
+      "/api/v1/pictures/10.jpg?token=t",
     );
     expect(w.findAll(".rs-thumb-img")[0].attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/11.webp?token=t",
@@ -279,7 +278,7 @@ describe("ReviewBinaryCard", () => {
       global: globalOpts,
     });
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
-      "http://backend.test/pictures/10.jpg?token=t",
+      "/api/v1/pictures/10.jpg?token=t",
     );
     expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
       "http://backend.test/pictures/thumbnails/11.webp?v=b&token=t",
@@ -369,7 +368,7 @@ describe("ReviewPairCard", () => {
       global: globalOpts,
     });
     const [suspect, twin] = w.findAll(".rs-pair-img");
-    expect(suspect.attributes("src")).toBe("http://backend.test/pictures/20.jpg?token=t");
+    expect(suspect.attributes("src")).toBe("/api/v1/pictures/20.jpg?token=t");
     expect(twin.attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/21.webp?v=b&token=t",
     );

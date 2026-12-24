@@ -101,6 +101,7 @@
 // which picture id is which depends on the suggestion direction (same
 // convention as the old overlay and the store's pairSides()).
 import { computed, inject, reactive } from "vue";
+import { pictureMediaUrl } from "../../api/pictures";
 import { appendShareToken } from "../../utils/apiClient";
 import { pairSides } from "../../stores/useReviewSessionsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
@@ -178,7 +179,7 @@ const fellBack = reactive(new Set());
 
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
-  if (ext) return appendShareToken(`${backendUrl}/pictures/${id}.${ext}`);
+  if (ext) return pictureMediaUrl(id, ext);
   return thumbSrc(id);
 }
 
