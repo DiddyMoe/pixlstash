@@ -475,7 +475,8 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
 
     Every edit's result lands here, whichever path imports it: a filter, a
     ComfyUI run, or a watch folder that picks up a run's tagged file first.
-    Does not commit.
+    A picture may come from another stack, which gets a new cover if it lost
+    its own. Does not commit.
     """
     if not stack_id or not picture_ids:
         return
@@ -488,15 +489,19 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
         )
         return
     ids = list(picture_ids)
+    left: set[int] = set()
     for idx, pic_id in enumerate(ids):
         pic = session.get(Picture, pic_id)
         if pic is None:
             continue
+        if pic.stack_id not in (None, stack_id):
+            left.add(pic.stack_id)
         pic.stack_id = stack_id
         # Negative: ahead of every member; renumbered from 0 below.
         pic.stack_position = idx - len(ids)
         session.add(pic)
     session.flush()
     normalize_stack_positions(session, stack_id)
+    delete_emptied_stacks(session, left)
     stack.updated_at = datetime.now(timezone.utc)
     session.add(stack)

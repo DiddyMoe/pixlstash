@@ -134,3 +134,29 @@ def test_place_at_stack_front_leads_with_the_new_pictures_in_order(tmp_path):
         assert info[kept.id] == (2, False)
         assert info[loose.id] == (3, False)
         assert info[scrapped.id] == (4, True)
+
+
+def test_place_at_stack_front_leaves_the_stack_a_picture_came_from_a_cover(tmp_path):
+    with Session(_engine(tmp_path)) as session:
+        target = _new_stack(session)
+        source = _add_picture(session, target, 0)
+        old = _new_stack(session)
+        moved = _add_picture(session, old, 0)
+        second = _add_picture(session, old, 1)
+        third = _add_picture(session, old, 2)
+        emptied = _new_stack(session)
+        alone = _add_picture(session, emptied, 0)
+
+        place_at_stack_front(session, target, [moved.id, alone.id])
+        session.commit()
+
+        assert _positions(session, target) == {
+            moved.id: (0, False),
+            alone.id: (1, False),
+            source.id: (2, False),
+        }
+        assert _positions(session, old) == {
+            second.id: (0, False),
+            third.id: (1, False),
+        }
+        assert session.get(PictureStack, emptied) is None
