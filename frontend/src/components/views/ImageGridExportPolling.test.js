@@ -419,6 +419,62 @@ it("reports a folder export as done when Abort comes too late", async () => {
   folder.expectFinished(3);
 });
 
+// The server keeps a finished ZIP until all of it was sent.
+it("offers a ZIP whose download broke off again, without a new export", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValue(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  let downloads = 0;
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL && ++downloads === 1) {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    }
+    return answer(url, config);
+  });
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  expect(card().status).toBe("failed");
+  const [notice] = noticeStore.notices;
+  expect(notice.level).toBe("error");
+  expect(notice.text).toBe("The export is ready, but its download broke off.");
+  expect(notice.action.label).toBe("Download again");
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+
+  await advanceSeconds(3);
+  noticeStore.invokeAction(notice.id);
+  // The failed card's own timer runs out while the second download runs.
+  expect(card().status).toBe("completed");
+  expect(card().visible).toBe(true);
+  await flushPromises();
+
+  kinds[0].expectFinished();
+  expect(downloads).toBe(2);
+  expect(kinds[0].requests()).toHaveLength(1);
+  expect(noticeStore.notices).toEqual([]);
+});
+
+// The server has lost the export, so there is nothing to download again.
+it("offers no second download of a ZIP the server no longer has", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValue(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL) {
+      throw Object.assign(new Error("Request failed with status code 404"), {
+        response: { status: 404, data: { detail: "File not ready" } },
+      });
+    }
+    return answer(url, config);
+  });
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  const [notice] = noticeStore.notices;
+  expect(notice.text).toBe("Export failed. File not ready");
+  expect(notice.action).toBeNull();
+});
+
 // The result pill's "In text" switch narrows a text search in the grid only.
 // The ids go in the request body: one `id=` per picture in the URL can make
 // it longer than a proxy accepts (#3496).

@@ -10384,6 +10384,7 @@ async function exportCurrentViewToZip(options = {}) {
     .filter(Boolean)
     .join("&");
 
+  let downloadUrl = null;
   try {
     exportProgress.visible = true;
     exportProgress.status = "starting";
@@ -10404,7 +10405,6 @@ async function exportCurrentViewToZip(options = {}) {
     // ten minutes. A status request with no answer is sent again, since the
     // export runs on without the connection, and Abort or closing the grid
     // ends the loop while the server stays out of reach.
-    let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
         await endCancelledExport(taskId);
@@ -10449,31 +10449,67 @@ async function exportCurrentViewToZip(options = {}) {
       return;
     }
 
-    const { blob, filename } = await downloadExport(downloadUrl);
-
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => {
-      URL.revokeObjectURL(link.href);
-      document.body.removeChild(link);
-      exportProgress.visible = false;
-      exportProgress.status = "idle";
-      exportProgress.message = "";
-    }, 2000);
+    await saveExportZip(downloadUrl);
   } catch (e) {
-    exportProgress.status = "failed";
-    exportProgress.message = "Export failed";
-    console.error("ZIP export failed", e);
+    zipExportFailed(e, downloadUrl);
+  }
+}
+
+async function saveExportZip(downloadUrl) {
+  const { blob, filename } = await downloadExport(downloadUrl);
+
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(link.href);
+    document.body.removeChild(link);
+    exportProgress.visible = false;
+    exportProgress.status = "idle";
+    exportProgress.message = "";
+  }, 2000);
+}
+
+/**
+ * Report a ZIP export that ended without a file. The server keeps a finished
+ * ZIP until all of it was sent, so a download that broke off is offered again
+ * instead of a whole new export.
+ */
+function zipExportFailed(e, downloadUrl) {
+  exportProgress.status = "failed";
+  exportProgress.message = "Export failed";
+  console.error("ZIP export failed", e);
+  if (downloadUrl && noServerAnswer(e)) {
+    noticeStore.error("The export is ready, but its download broke off.", {
+      key: "export-zip",
+      action: {
+        label: "Download again",
+        handler: () => void downloadZipAgain(downloadUrl),
+      },
+    });
+  } else {
     noticeStore.error(`Export failed. ${errorDetail(e)}`, { key: "export-zip",
     });
-    setTimeout(() => {
-      exportProgress.visible = false;
-      exportProgress.status = "idle";
-      exportProgress.message = "";
-    }, 4000);
+  }
+  setTimeout(() => {
+    // "Download again" may have the card by now.
+    if (exportProgress.status !== "failed") return;
+    exportProgress.visible = false;
+    exportProgress.status = "idle";
+    exportProgress.message = "";
+  }, 4000);
+}
+
+async function downloadZipAgain(downloadUrl) {
+  exportProgress.visible = true;
+  exportProgress.status = "completed";
+  exportProgress.message = "Finalizing download...";
+  try {
+    await saveExportZip(downloadUrl);
+  } catch (e) {
+    zipExportFailed(e, downloadUrl);
   }
 }
 
