@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
-from sqlalchemy import delete, exists, func
+from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from starlette.background import BackgroundTask
@@ -45,6 +45,7 @@ from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
+    picture_fallback_project_id,
     picture_set_project_ids,
 )
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
@@ -496,9 +497,7 @@ def create_router(server) -> APIRouter:
                 for s in sets
             ]
 
-        return server.vault.db.run_task(
-            fetch, id_or_name, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, id_or_name)
 
     @router.get(
         "/projects/{id_or_name}",
@@ -529,9 +528,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Project not found")
             return project
 
-        return server.vault.db.run_task(
-            fetch, id_or_name, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, id_or_name)
 
     @router.put(
         "/projects/{project_id}",
@@ -662,6 +659,17 @@ def create_router(server) -> APIRouter:
                 session.add(picture_set)
 
             session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureProjectMember.picture_id).where(
+                            PictureProjectMember.project_id == pid
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
+            session.exec(
                 delete(PictureProjectMember).where(
                     PictureProjectMember.project_id == pid
                 )
@@ -674,12 +682,9 @@ def create_router(server) -> APIRouter:
                 # The picture's own memberships are gone for this project; fall
                 # back to any project it still belongs to, mirroring the
                 # reconciliation service's repoint rule.
-                picture.project_id = session.exec(
-                    select(PictureProjectMember.project_id)
-                    .where(PictureProjectMember.picture_id == picture.id)
-                    .order_by(PictureProjectMember.project_id.asc())
-                    .limit(1)
-                ).first()
+                picture.project_id = picture_fallback_project_id(
+                    session, int(picture.id)
+                )
                 session.add(picture)
 
             # Read before the commit, which expires every loaded set.
@@ -724,7 +729,11 @@ def create_router(server) -> APIRouter:
         # The delete has committed: a failed refresh is logged, not answered.
         if smart_set_ids:
             try:
-                refresh_smart_sets(server, smart_set_ids)
+                refresh_smart_sets(
+                    server,
+                    smart_set_ids,
+                    getattr(request.state, "origin_client_id", None),
+                )
             except Exception as exc:
                 logger.warning(
                     "Smart sets %s were not refreshed after project %s was deleted: %s",
@@ -1072,7 +1081,8 @@ def create_router(server) -> APIRouter:
             headers={
                 "Content-Disposition": content_disposition(
                     "attachment", f"{safe_filename}.zip"
-                )
+                ),
+                "X-Content-Type-Options": "nosniff",
             },
             background=BackgroundTask(buf.close),
         )
@@ -1106,9 +1116,7 @@ def create_router(server) -> APIRouter:
                 .order_by(ProjectAttachment.created_at)
             ).all()
 
-        return server.vault.db.run_task(
-            fetch, project_id, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, project_id)
 
     @router.post(
         "/projects/{project_id}/attachments",
@@ -1263,8 +1271,8 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Attachment not found")
             return attachment
 
-        attachment = server.vault.db.run_task(
-            fetch, project_id, attachment_id, priority=DBPriority.IMMEDIATE
+        attachment = server.vault.db.run_immediate_read_task(
+            fetch, project_id, attachment_id
         )
         try:
             full_path = _attachment_file(project_id, attachment.stored_path)
@@ -1278,6 +1286,7 @@ def create_router(server) -> APIRouter:
             full_path,
             filename=attachment.original_filename,
             media_type=attachment.mime_type or "application/octet-stream",
+            headers={"X-Content-Type-Options": "nosniff"},
         )
 
     @router.delete(
