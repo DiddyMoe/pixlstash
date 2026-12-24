@@ -826,7 +826,9 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
                         shutil.copystat(path, tmp_path)
                     else:
                         # To the group it is in now, the old file gave only what
-                        # it gave everyone.
+                        # it gave everyone. Its access list stays behind too:
+                        # with a list, the group bits cap what each user named
+                        # in it gets, so they cannot be cut for the group alone.
                         mode = stat.S_IMODE(os.stat(path).st_mode)
                         os.chmod(tmp_path, mode & ~0o070 | (mode & 0o007) << 3)
                 except OSError as exc:
