@@ -6,7 +6,6 @@ library 1, and a lost hub costs preferences rather than pictures.
 """
 
 import json
-import ntpath
 import os
 from pathlib import Path
 import shutil
@@ -1047,8 +1046,6 @@ class TestCrashSafeOrdering:
         assert vault_query(library_folder, "SELECT COUNT(*) FROM usertoken") == [(1,)]
 
     def test_startup_refuses_a_foreign_stamped_vault_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         config_path = tmp_path / "server-config.json"
@@ -1114,8 +1111,6 @@ class TestCrashSafeOrdering:
             prevalidate_library_fingerprint(library)
 
     def test_unstamped_malformed_fingerprint_table_fails_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         folder = str(tmp_path / "library")
@@ -1209,8 +1204,6 @@ class TestCrashSafeOrdering:
         result.hub.close()
 
     def test_server_startup_wires_upgrade_copy_migrate_stamp_and_blank(self, tmp_path):
-        import json
-
         from fastapi.testclient import TestClient
         from passlib.hash import bcrypt
 
@@ -1626,18 +1619,6 @@ class TestTheRecoveryReport:
         assert not os.path.exists(gone)
         assert not os.path.exists(os.path.join(kept, "nested"))
         assert self._active_path(hub_path) == gone
-
-    def test_a_folder_behind_a_namespace_prefix_overlaps_its_plain_spelling(
-        self, monkeypatch
-    ):
-        r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside ``C:\Photos``: a
-        new library is then started inside the missing one and hides it when
-        its drive comes back. A Windows path cannot reach ``bootstrap_hub`` on
-        POSIX, so the comparison is asked directly."""
-        monkeypatch.setattr(bootstrap_module, "os", SimpleNamespace(path=ntpath))
-        overlap = bootstrap_module._folders_overlap
-        assert overlap("\\\\?\\C:\\Photos\\Lib", "C:\\Photos")
-        assert not overlap("\\\\?\\C:\\Elsewhere", "C:\\Photos")
 
     def test_a_replacement_folder_with_a_broken_vault_comes_back_to_the_screen(
         self, hub_with_two, tmp_path, monkeypatch

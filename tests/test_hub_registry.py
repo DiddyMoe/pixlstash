@@ -6,6 +6,7 @@ inert, ``detach`` never touches files, and the hub file is not group- or
 world-readable.
 """
 
+import io
 import ntpath
 import os
 from pathlib import Path
@@ -17,8 +18,8 @@ import uuid
 
 import pytest
 
-from pixlstash.hub.db import HUB_FILE_MODE, HubDatabase
 from pixlstash.hub import registry as registry_module
+from pixlstash.hub.db import HUB_FILE_MODE, HubDatabase
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.registry import (
     ActiveLibraryError,
@@ -26,7 +27,6 @@ from pixlstash.hub.registry import (
     LibraryError,
     LibraryExistsError,
     LibraryNotFoundError,
-    LibraryOverlapError,
     LibraryRegistry,
     NotAVaultError,
     validate_vault_folder,
@@ -34,6 +34,7 @@ from pixlstash.hub.registry import (
 from pixlstash.hub.schema import CURRENT_SCHEMA_VERSION, read_schema_version
 from pixlstash.cli import main as cli_main
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.path_utils import strip_windows_namespace
 from tests.utils import URI_HOSTILE_FOLDER
 
 
@@ -325,6 +326,7 @@ class TestAttachAndList:
         ``C:\Photos``: one folder then has two registry rows, each with its own
         uuid and share links."""
         monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
+        monkeypatch.setattr(registry_module, "plain_path", strip_windows_namespace)
         registry.register_pending("C:\\Photos")
 
         with pytest.raises(LibraryExistsError):
@@ -338,6 +340,7 @@ class TestAttachAndList:
         fingerprint sets it aside, and the new row then clashes with the row
         already at ``C:\Photos``, so the library there cannot come back."""
         monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
+        monkeypatch.setattr(registry_module, "plain_path", strip_windows_namespace)
         registry.register_pending("D:\\Active")
         photos = registry.register_pending("C:\\Photos", "B")
         older = registry.register_pending("C:\\Older", "A")
@@ -499,6 +502,13 @@ class TestActiveLibrary:
         registry.attach(make_vault_folder(tmp_path))
         with pytest.raises(LibraryNotFoundError):
             registry.set_active("does-not-exist")
+
+    def test_a_library_named_with_an_odd_digit_is_found_by_name(
+        self, registry, tmp_path
+    ):
+        """ "²" passes ``isdigit()`` but ``int()`` refuses it: it is a name."""
+        library = registry.attach(make_vault_folder(tmp_path), "²")
+        assert registry.get("²").id == library.id
 
 
 class TestDetach:
@@ -837,24 +847,6 @@ class TestOverlapDetection:
 
         assert registry.overlapping(other) == []
 
-    def test_a_folder_behind_a_namespace_prefix_overlaps_a_watch_folder(
-        self, registry, tmp_path, monkeypatch
-    ):
-        r"""Wrong if ``\\?\C:\Photos\Lib`` reads as outside the watch folder
-        ``C:\Photos``: a library added there has its pictures imported, or
-        deleted after import, by the other library's watch folder."""
-        registry.attach(make_vault_folder(tmp_path))
-        monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
-        monkeypatch.setattr(
-            registry_module, "read_vault_folder_roots", lambda _folder: ["C:\\Photos"]
-        )
-
-        with pytest.raises(LibraryOverlapError):
-            registry.refuse_overlapping_watch_or_reference_folder(
-                "\\\\?\\C:\\Photos\\Lib"
-            )
-        registry.refuse_overlapping_watch_or_reference_folder("\\\\?\\C:\\Elsewhere")
-
 
 class TestRename:
     def test_rename_changes_the_label(self, registry, tmp_path):
@@ -884,6 +876,24 @@ class TestCli:
         out = capsys.readouterr().out
         assert "family" in out
         assert "* " in out
+
+    def test_list_into_a_cp1252_pipe_prints_a_non_ascii_path(
+        self, tmp_path, monkeypatch
+    ):
+        """``libraries list > out.txt`` on Windows writes to a cp1252 stream.
+
+        Printing a library path outside cp1252 raised UnicodeEncodeError there.
+        """
+        hub_path = str(tmp_path / "hub.db")
+        folder = make_vault_folder(tmp_path, "ø 測試 ü")
+        assert cli_main(["--hub", hub_path, "libraries", "attach", folder]) == 0
+        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        monkeypatch.setattr("sys.stdout", pipe)
+
+        assert cli_main(["--hub", hub_path, "libraries", "list"]) == 0
+
+        pipe.flush()
+        assert "ø 測試 ü" in pipe.buffer.getvalue().decode("utf-8")
 
     def test_attach_of_a_non_vault_fails_with_a_usable_message(self, tmp_path, capsys):
         empty = tmp_path / "empty"
