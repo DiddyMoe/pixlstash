@@ -22,22 +22,25 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     def _batch_size(self) -> int:
         return SourceFaceLikenessTask.BATCH_SIZE
 
-    def _fetch_candidates(self, session: Session, limit: int) -> list:
-        stmt = (
-            select(Picture)
+    @staticmethod
+    def candidate_filter() -> tuple:
+        """The eligible pictures, as WHERE terms; the Tasks row counts the
+        same ones."""
+        return (
             # ``> 0``, not ``IS NOT NULL``, which SQLite cannot look up in
             # ix_picture_source_picture_id. Picture ids are positive, so both
             # select the same rows.
-            .where(Picture.source_picture_id > 0)
-            .where(
-                sa_exists(
-                    select(Face.id).where(
-                        Face.picture_id == Picture.id,
-                        Face.features.is_not(None),
-                    )
+            Picture.source_picture_id > 0,
+            sa_exists(
+                select(Face.id).where(
+                    Face.picture_id == Picture.id,
+                    Face.features.is_not(None),
                 )
-            )
+            ),
         )
+
+    def _fetch_candidates(self, session: Session, limit: int) -> list:
+        stmt = select(Picture).where(*self.candidate_filter())
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be matched now.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
