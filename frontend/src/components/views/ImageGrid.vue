@@ -1226,7 +1226,8 @@
             reverseImageSearchPictureIds.length ||
             faceLikenessSearchFaceId ||
             faceSearchCharacter ||
-            setSuggestSet
+            setSuggestSet ||
+            linkShowsOneThing
               ? true
               : selectionStore.isAllPicturesActive
           "
@@ -1455,6 +1456,7 @@ import {
   isReadOnly,
   newOperationBatchId,
   onSessionReset,
+  sessionContext,
 } from "../../utils/apiClient";
 import {
   getPictureMetadata,
@@ -5443,6 +5445,12 @@ const searchResultsActive = computed(
     Boolean(faceLikenessSearchFaceId.value) ||
     Boolean(faceSearchCharacter.value) ||
     Boolean(setSuggestSet.value),
+);
+
+// A guest on a person or set link sees that one person or set on every page
+// (`useViewStore`), so there is nothing wider for "Search everything" to reach.
+const linkShowsOneThing = computed(() =>
+  ["character", "picture_set"].includes(sessionContext.value?.resource_type),
 );
 
 /**
