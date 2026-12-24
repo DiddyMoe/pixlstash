@@ -874,8 +874,13 @@ class TaggingWorkflow:
                 one, as in :meth:`active_plugin_name`.
         """
         image_count = max(1, int(image_count or 1))
+        use_wd14 = self._use_wd14
+        use_pixlstash_tagger = self._use_pixlstash_tagger
+        if engine_override is not None:
+            use_wd14 = engine_override == "wd14"
+            use_pixlstash_tagger = engine_override == "pixlstash_tagger"
         candidates = [256]
-        if self._use_wd14 or engine_override == "wd14":
+        if use_wd14:
             loaded = self._engine.wd14_service.is_loaded()
             # Only a loaded model knows its batch dimension (it says 1 before),
             # so until then assume it takes as many as the budget allows.
@@ -888,7 +893,7 @@ class TaggingWorkflow:
             candidates.append(
                 (0 if loaded else WD14_BASE_MB) + WD14_PER_ITEM_MB * wd14_batch
             )
-        if self._use_pixlstash_tagger or engine_override == "pixlstash_tagger":
+        if use_pixlstash_tagger:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )

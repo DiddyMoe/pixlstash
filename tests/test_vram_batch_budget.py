@@ -8,6 +8,7 @@ from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
     PIXLSTASH_TAGGER_CUDA_BASE_MB,
+    PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -180,21 +181,32 @@ class _StubTagPlugin:
         return self._mb_per_image * image_count
 
 
+# The tagger shares WD14's batch bound, which is one picture while WD14 is not loaded.
+_COLD_TAGGER_MB = PIXLSTASH_TAGGER_CUDA_BASE_MB + PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB
+
+
 @pytest.mark.parametrize(
-    "engine, cost_mb",
+    "configured, engine, cost_mb",
     [
-        ("wd14", WD14_BASE_MB + 4 * WD14_PER_ITEM_MB),
-        ("stub_tagger", 4000),
-        (None, 256),
+        ("pixlstash_tagger", "wd14", WD14_BASE_MB + 4 * WD14_PER_ITEM_MB),
+        ("pixlstash_tagger", "stub_tagger", 4000),
+        ("pixlstash_tagger", None, _COLD_TAGGER_MB),
+        ("wd14", "pixlstash_tagger", _COLD_TAGGER_MB),
+        ("wd14", None, WD14_BASE_MB + 4 * WD14_PER_ITEM_MB),
     ],
 )
 def test_a_retag_is_charged_for_the_tagger_it_was_asked_to_run(
-    monkeypatch, engine, cost_mb
+    monkeypatch, configured, engine, cost_mb
 ):
-    """A retag may name another tagger than the settings do."""
-    workflow = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
-    workflow._tagger_settings = {"active_tag_plugin": "pixlstash_tagger"}
+    """A retag may name another tagger than the settings do, and only that one runs."""
+    _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
+    workflow = _build_workflow_for_budget_tests(
+        use_wd14=configured == "wd14",
+        use_pixlstash_tagger=configured == "pixlstash_tagger",
+        tagger_settings={"active_tag_plugin": configured},
+    )
     workflow._engine.wd14_service.loaded = False
+    workflow._engine.pixlstash_tagger_service = workflow._engine.wd14_service
     task = TagTask(
         database=SimpleNamespace(),
         tagging_workflow=workflow,
