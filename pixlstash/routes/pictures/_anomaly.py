@@ -20,6 +20,7 @@ from fastapi import HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.services import picture_service
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
@@ -163,13 +164,21 @@ def register_routes(router, server):
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        file_path = server.vault.library_picture_path(rel_path)
+        # Before the cache: an answer cached from the owner's read through a
+        # link must not reach a request that may not read the file.
+        file_path = picture_path_for(server.vault, request, rel_path)
         if not file_path or not os.path.isfile(file_path):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             )
 
-        file_mtime_ns = os.stat(file_path).st_mtime_ns
+        # The file can go between the check above and either read below.
+        try:
+            file_mtime_ns = os.stat(file_path).st_mtime_ns
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic_id}"
+            ) from exc
         cached = _cache_get((pic_id, tag_key, int(service.version()), file_mtime_ns))
         if cached is not None:
             return {"picture_id": pic_id, "tag": tag_clean, **cached}
@@ -178,6 +187,10 @@ def register_routes(router, server):
             with Image.open(file_path) as pil_img:
                 # The review card lays the region over the picture as shown.
                 rgb_image = exif_transposed(pil_img).convert("RGB")
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic_id}"
+            ) from exc
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that
             # still carries anomaly tags). There is nothing to localise, so the
