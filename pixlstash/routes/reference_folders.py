@@ -7,7 +7,7 @@ import shutil
 import stat
 import sys
 import uuid
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -693,20 +693,37 @@ def create_router(server) -> APIRouter:
             )
         raise OSError(f"Could not remove {source} once it was copied.")
 
+    def _sidecars(record: dict, destination: str) -> list[tuple]:
+        """``(field, path, suffix)`` for each file that moves along when the
+        picture in *record* gets the path *destination*."""
+        source_path = record["source_path"]
+        recorded = {key: record.get(key) for key in ("tags_file", "description_file")}
+        others = xmp_sidecars(source_path, destination, recorded.values())
+        found = []
+        for key, sidecar in [*recorded.items(), *((None, path) for path in others)]:
+            if not sidecar or not os.path.isfile(sidecar):
+                continue
+            if not _is_within_path(sidecar, record["source_folder"]):
+                continue
+            suffix = _sidecar_suffix_for_move(source_path, sidecar)
+            if suffix:
+                found.append((key, sidecar, suffix))
+        return found
+
     def _move_to_free_name(
         source_path: str,
         destination_dir: str,
-        sidecar_suffixes: list[str],
+        sidecar_suffixes: Callable[[str], list[str]],
         unpublished: list | None = None,
     ) -> str:
         """Move *source_path* to the first free name in *destination_dir*.
 
         A name counts as free only when no file named after it with one of
-        *sidecar_suffixes* is there either. The next name is tried when
-        another writer took one between the check and the move. A copy that
-        a taken name refused, here or in the caller's *unpublished*, goes to
-        the next name, and is removed if none takes it while *source_path* is
-        still the file that was copied.
+        the suffixes that *sidecar_suffixes* gives for that path is there
+        either. The next name is tried when another writer took one between
+        the check and the move. A copy that a taken name refused, here or in
+        the caller's *unpublished*, goes to the next name, and is removed if
+        none takes it while *source_path* is still the file that was copied.
 
         Returns:
             The path the file now has.
@@ -729,7 +746,7 @@ def create_router(server) -> APIRouter:
                 collisions = [candidate]
                 collisions.extend(
                     _sidecar_sibling_path(candidate, suffix)
-                    for suffix in sidecar_suffixes
+                    for suffix in sidecar_suffixes(candidate)
                 )
                 if not any(os.path.exists(path) for path in collisions):
                     os.makedirs(os.path.dirname(candidate), exist_ok=True)
@@ -1612,37 +1629,15 @@ def create_router(server) -> APIRouter:
         try:
             for record in records:
                 source_path = record["source_path"]
-                source_sidecars = []
-                sidecar_suffixes = []
-                recorded = {
-                    key: record.get(key) for key in ("tags_file", "description_file")
-                }
-                others = xmp_sidecars(
-                    source_path,
-                    os.path.join(destination_dir, os.path.basename(source_path)),
-                    recorded.values(),
-                )
-                for key, sidecar in [
-                    *recorded.items(),
-                    *((None, path) for path in others),
-                ]:
-                    if not sidecar or not os.path.isfile(sidecar):
-                        continue
-                    if not _is_within_path(sidecar, record["source_folder"]):
-                        continue
-                    suffix = _sidecar_suffix_for_move(source_path, sidecar)
-                    if not suffix:
-                        continue
-                    source_sidecars.append((key, sidecar, suffix))
-                    sidecar_suffixes.append(suffix)
-
                 destination_path = _move_to_free_name(
-                    source_path, destination_dir, sidecar_suffixes
+                    source_path,
+                    destination_dir,
+                    lambda path: [suffix for _, _, suffix in _sidecars(record, path)],
                 )
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
-                for key, sidecar, suffix in source_sidecars:
+                for key, sidecar, suffix in _sidecars(record, destination_path):
                     destination_sidecar = _sidecar_sibling_path(
                         destination_path, suffix
                     )
@@ -1657,7 +1652,7 @@ def create_router(server) -> APIRouter:
                         destination_sidecar = _move_to_free_name(
                             sidecar,
                             os.path.dirname(destination_path),
-                            [],
+                            lambda path: [],
                             unpublished,
                         )
                     rollback_moves.append((destination_sidecar, sidecar))

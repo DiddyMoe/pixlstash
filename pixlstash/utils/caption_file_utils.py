@@ -353,6 +353,13 @@ def _has_namesake(path: str) -> bool:
     )
 
 
+def xmp_files_beside(image_path: str) -> list[str]:
+    """The XMP files that other photo programs keep for *image_path*:
+    ``photo.jpg.xmp`` and ``photo.xmp``, as far as they exist."""
+    names = (f"{image_path}.xmp", f"{os.path.splitext(image_path)[0]}.xmp")
+    return [path for path in names if os.path.isfile(path)]
+
+
 def xmp_sidecars(
     image_path: str, destination: str, recorded: Collection[str | None]
 ) -> list[str]:
@@ -361,10 +368,11 @@ def xmp_sidecars(
     ``photo.jpg.xmp`` always does. ``photo.xmp`` does not when *image_path* has a
     namesake such as ``photo.cr2``, because it may be about that file. It also
     stays when *destination* has one: moving the picture back would then leave
-    it there. A file in *recorded*, the picture's caption files, is left out.
+    it there. A file in *recorded*, such as the picture's caption files, is left
+    out.
     """
-    own, shared = f"{image_path}.xmp", f"{os.path.splitext(image_path)[0]}.xmp"
-    found = [path for path in (own, shared) if os.path.isfile(path)]
+    shared = f"{os.path.splitext(image_path)[0]}.xmp"
+    found = xmp_files_beside(image_path)
     if shared in found and (_has_namesake(image_path) or _has_namesake(destination)):
         found.remove(shared)
     return [path for path in found if path not in recorded]

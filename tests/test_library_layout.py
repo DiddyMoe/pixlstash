@@ -947,6 +947,104 @@ def test_a_move_and_its_undo_carry_the_xmp_files(library, raw_file_in):
             assert handle.read() == name
 
 
+@pytest.mark.parametrize("written", ["before the move", "after the move"])
+def test_undo_leaves_the_xmp_files_the_move_did_not_bring(library, written):
+    """An XMP file that was in the new folder first stays there. One that a photo
+    program writes beside the moved picture goes back with it."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    os.makedirs(new)
+
+    def write_xmp_files():
+        for name in ("0412.png.xmp", "0412.xmp"):
+            with open(os.path.join(new, name), "w") as handle:
+                handle.write(name)
+
+    if written == "before the move":
+        write_xmp_files()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+    before = capture_state_in_session(session, [library["picture_id"]])
+    engine.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, [library["picture_id"]])
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+    if written == "after the move":
+        write_xmp_files()
+
+    undo_in_session(session, operation.id, image_root=root)
+    session.commit()
+
+    xmp_files = ["0412.png.xmp", "0412.xmp"]
+    if written == "before the move":
+        assert sorted(os.listdir(new)) == xmp_files
+        assert os.listdir(old) == ["0412.png"]
+    else:
+        assert os.listdir(new) == []
+        assert sorted(os.listdir(old)) == ["0412.png", *xmp_files]
+
+
+def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(library):
+    """In the new folder ``0412.xmp`` could be about either picture."""
+    session, root = library["session"], library["root"]
+    folders = {
+        "0412.png": os.path.join(root, "2024 Shoots", "Mira", "2026-08"),
+        "0412.jpg": os.path.join(root, "Autumn", "Mira", "2026-08"),
+    }
+    os.makedirs(folders["0412.jpg"])
+    with open(os.path.join(folders["0412.jpg"], "0412.jpg"), "wb") as handle:
+        handle.write(b"pixels")
+    for name, folder in folders.items():
+        for xmp in (f"{name}.xmp", "0412.xmp"):
+            with open(os.path.join(folder, xmp), "w") as handle:
+                handle.write(name)
+    picture = Picture(
+        file_path="Autumn/Mira/2026-08/0412.jpg",
+        original_file_name="0412.jpg",
+        project_id=library["other_project_id"],
+    )
+    session.add_all([Project(name="Autumn"), picture])
+    session.commit()
+    session.add(
+        PictureProjectMember(
+            picture_id=picture.id, project_id=library["other_project_id"]
+        )
+    )
+    session.add(Face(picture_id=picture.id, character_id=library["person_id"]))
+    session.commit()
+    _swap_project(library)
+    ids = [library["picture_id"], picture.id]
+    plan, _ = engine.plan_moves(session, ids, root)
+
+    before = capture_state_in_session(session, ids)
+    engine.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, ids)
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    assert sorted(os.listdir(new)) == [
+        "0412.jpg",
+        "0412.jpg.xmp",
+        "0412.png",
+        "0412.png.xmp",
+    ]
+
+    undo_in_session(session, operation.id, image_root=root)
+    session.commit()
+
+    assert os.listdir(new) == []
+    for name, folder in folders.items():
+        assert sorted(os.listdir(folder)) == sorted([name, f"{name}.xmp", "0412.xmp"])
+        with open(os.path.join(folder, "0412.xmp")) as handle:
+            assert handle.read() == name
+
+
 def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
     """A file at one of the picture's render names may be a picture renamed
     there instead, and that one stays."""

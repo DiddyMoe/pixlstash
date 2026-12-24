@@ -53,6 +53,10 @@ RETENTION_S: float = 7 * 24 * 60 * 60
 REASON_LAYOUT = "layout"
 REASON_RENAME = "rename"
 
+#: Not a move: an XMP file that was already in the folder a picture moved to.
+#: Both paths name that file. An undo of the move leaves it there.
+REASON_XMP_STAYS = "xmp_stays"
+
 
 class PictureMove(LibraryScoped, table=True):
     """One file move PixlStash performed, waiting to be recognised as its own.
@@ -69,6 +73,7 @@ class PictureMove(LibraryScoped, table=True):
         moved_at: When the move was applied.
         reason: :data:`REASON_LAYOUT` for a picture the rule moved, or
             :data:`REASON_RENAME` for one carried along by a renamed folder.
+            :data:`REASON_XMP_STAYS` marks a file that did not move.
         consumed: Set once a scan has recognised this move as PixlStash's own.
             A consumed row is kept until it is pruned so the same pair is not
             re-claimed by a later, genuine owner move.

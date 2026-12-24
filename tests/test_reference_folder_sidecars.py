@@ -2519,18 +2519,28 @@ def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_
 
 def test_move_reference_picture_takes_its_xmp_files(server, tmp_path):
     """They keep the picture's name. One that may be about a raw file stays,
-    and one that holds the picture's tags is moved once."""
+    also when the picture only gets that file's name because its own is taken.
+    One that holds the picture's tags is moved once."""
     client = _login_client(server)
     source_dir = str(tmp_path / "source")
     dest_dir = str(tmp_path / "dest")
     source_folder_id = _make_folder(server, source_dir)
     dest_folder_id = _make_folder(server, dest_dir)
     _make_image(dest_dir, "cat.png")
-    for name in ("cat.png.xmp", "cat.xmp", "dog.xmp", "dog.cr2", "bird.xmp"):
+    _make_image(dest_dir, "fox.png")
+    _write(os.path.join(dest_dir, "fox_1.cr2"), "fox_1.cr2")
+    for name in (
+        "cat.png.xmp",
+        "cat.xmp",
+        "dog.xmp",
+        "dog.cr2",
+        "bird.xmp",
+        "fox.xmp",
+    ):
         _write(os.path.join(source_dir, name), name)
     ids = [
         _index_picture(server, source_folder_id, _make_image(source_dir, name))
-        for name in ("cat.png", "dog.png", "bird.png")
+        for name in ("cat.png", "dog.png", "bird.png", "fox.png")
     ]
     _set_picture_sidecars(
         server, ids[2], tags_file=os.path.join(source_dir, "bird.xmp")
@@ -2545,7 +2555,8 @@ def test_move_reference_picture_takes_its_xmp_files(server, tmp_path):
     assert _picture(server, ids[0]).file_path == os.path.join(dest_dir, "cat_1.png")
     assert _read(os.path.join(dest_dir, "cat_1.png.xmp")) == "cat.png.xmp"
     assert _read(os.path.join(dest_dir, "cat_1.xmp")) == "cat.xmp"
-    assert sorted(os.listdir(source_dir)) == ["dog.cr2", "dog.xmp"]
+    assert _picture(server, ids[3]).file_path == os.path.join(dest_dir, "fox_1.png")
+    assert sorted(os.listdir(source_dir)) == ["dog.cr2", "dog.xmp", "fox.xmp"]
     assert _picture(server, ids[2]).tags_file == os.path.join(dest_dir, "bird.xmp")
 
 

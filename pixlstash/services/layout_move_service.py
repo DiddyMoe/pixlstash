@@ -29,6 +29,7 @@ something we cannot see.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -52,13 +53,14 @@ from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import (
     REASON_LAYOUT,
     REASON_RENAME,
+    REASON_XMP_STAYS,
     RETENTION_S,
     PictureMove,
 )
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.caption_file_utils import xmp_sidecars
+from pixlstash.utils.caption_file_utils import xmp_files_beside, xmp_sidecars
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
@@ -492,7 +494,11 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
 
 
 def _sidecar_plan(
-    picture: Picture, source: str, destination: str, root: LayoutRoot
+    picture: Picture,
+    source: str,
+    destination: str,
+    root: LayoutRoot,
+    stays: Iterable[str] = (),
 ) -> list:
     """Return ``(field, source, destination)`` for each sidecar that travels.
 
@@ -509,8 +515,8 @@ def _sidecar_plan(
     sidecar inside the same root is carried: one pointed anywhere else is not
     this tree's to rearrange.
 
-    An XMP file of another photo program travels too. No row names it, so its
-    field is ``None``.
+    An XMP file of another photo program travels too, unless it is in *stays*.
+    No row names it, so its field is ``None``.
     """
     carried = []
     destination_dir = os.path.dirname(destination)
@@ -520,7 +526,7 @@ def _sidecar_plan(
         "tags_file": picture.tags_file,
         "description_file": picture.description_file,
     }
-    others = xmp_sidecars(source, destination, recorded.values())
+    others = xmp_sidecars(source, destination, [*recorded.values(), *stays])
     for attribute, sidecar in [*recorded.items(), *((None, path) for path in others)]:
         if not sidecar or not os.path.isfile(sidecar):
             continue
@@ -624,6 +630,7 @@ def move_planned_files(
     """
     done: list = applied if applied is not None else []
     landed: list = []
+    stems = Counter(os.path.splitext(move.destination_path)[0] for move in plan)
     for move in plan:
         if should_stop is not None and should_stop():
             logger.info(
@@ -633,6 +640,14 @@ def move_planned_files(
                 len(plan),
             )
             break
+        stem = os.path.splitext(move.destination_path)[0]
+        if stems[stem] > 1:
+            # ``xmp_sidecars`` saw no namesake there: it arrives with this plan.
+            move.sidecars = [
+                sidecar
+                for sidecar in move.sidecars
+                if sidecar[0] or sidecar[2] != f"{stem}.xmp"
+            ]
         carried = _move_one_file(move)
         if carried is None:
             continue
@@ -731,6 +746,17 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
         for attribute, _, destination in move.sidecars:
             if attribute and attribute in carried:
                 setattr(picture, attribute, destination)
+        brought = [destination for _, _, destination in move.sidecars]
+        for path in xmp_files_beside(move.destination_path):
+            if path not in brought:
+                session.add(
+                    PictureMove(
+                        picture_id=move.picture_id,
+                        old_path=path,
+                        new_path=path,
+                        reason=REASON_XMP_STAYS,
+                    )
+                )
         # The debounce stamp is spent either way: the question has been
         # asked and answered.
         picture.layout_check_due_at = None
@@ -1940,6 +1966,11 @@ def restore_location(
         )
         return False
 
+    stays = session.exec(
+        select(PictureMove.new_path)
+        .where(PictureMove.picture_id == picture_id)
+        .where(PictureMove.reason == REASON_XMP_STAYS)
+    ).all()
     move = PlannedMove(
         picture_id=picture_id,
         root=root,
@@ -1947,7 +1978,7 @@ def restore_location(
         destination_path=destination,
         stored_path=stored_form(destination, root),
         old_stored_path=picture.file_path,
-        sidecars=_sidecar_plan(picture, source, destination, root),
+        sidecars=_sidecar_plan(picture, source, destination, root, stays),
     )
     carried = _move_one_file(move)
     if carried is None:
