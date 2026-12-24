@@ -625,6 +625,11 @@ export function useGridScoring({
     }
 
     const result = await applyScores(scoresPayload);
+    // Nothing stored (locked, or already that score): no WS echo comes back to
+    // consume the skip, and it would eat the next real refresh.
+    if (!result?.updated_ids?.length && !result?.reset_triggered) {
+      skipNextWsRefresh.value = false;
+    }
 
     const locked = new Set((result?.skipped_locked ?? []).map(String));
     const entries = requested.filter(([id]) => !locked.has(String(id)));
@@ -634,11 +639,7 @@ export function useGridScoring({
         { key: "score-locked" },
       );
     }
-    if (!entries.length) {
-      // Nothing was stored, so no WS echo comes to consume the skip.
-      skipNextWsRefresh.value = false;
-      return entries;
-    }
+    if (!entries.length) return entries;
 
     const scoreMap = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),

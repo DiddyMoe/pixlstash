@@ -143,4 +143,15 @@ describe("a rating the server refuses", () => {
       "Nothing was rated; the picture is in a locked set.",
     );
   });
+
+  it("leaves the next live refresh alone when the others had that score already", async () => {
+    const h = makeHarness();
+    applyScores.mockResolvedValueOnce({ updated_ids: [1], skipped_locked: [2] });
+    await h.scoring.applyScoresByEntries([["1", 3], ["2", 3]]);
+    expect(h.skipNextWsRefresh.value).toBe(true);
+
+    applyScores.mockResolvedValueOnce({ updated_ids: [], skipped_locked: [2] });
+    await h.scoring.applyScoresByEntries([["1", 3], ["2", 3]]);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+  });
 });
