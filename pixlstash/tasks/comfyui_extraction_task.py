@@ -155,6 +155,12 @@ class ComfyUIExtractionTask(BaseTask):
                 )
                 break
             resolved = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if resolved is None and pic.file_path:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
 
             # Already extracted by a pre-B3 run: this visit is for the workflow
             # keys alone and must leave the ComfyUI columns exactly as they are.

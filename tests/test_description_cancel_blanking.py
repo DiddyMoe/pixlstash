@@ -188,6 +188,7 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
 
     class _FailingWorkflow:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             # Florence answers None for each file it cannot open.
@@ -648,6 +649,7 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
 
     class _NothingOpens:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             return {pic.id: None for pic in pictures}

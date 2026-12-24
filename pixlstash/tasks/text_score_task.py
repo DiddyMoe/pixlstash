@@ -49,7 +49,13 @@ class TextScoreTask(BaseTask):
 
         for pic in self._pictures:
             file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
-            img = ImageUtils.load_image_or_video(file_path) if file_path else None
+            if file_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
+            img = ImageUtils.load_image_or_video(file_path)
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.

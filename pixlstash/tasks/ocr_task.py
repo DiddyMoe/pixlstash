@@ -16,6 +16,7 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.service.scope_table import without_ids
 
@@ -43,9 +44,10 @@ class OcrTask(BaseTask):
 
     Every picture handed in gets ``ocr_text`` written, ``""`` when nothing was
     read or its file could not be opened, so it is not selected again. A picture
-    on an unplugged drive is held instead, and read once the drive is back. When
-    the reader returns nothing for the whole batch the task fails and writes
-    nothing: that is the model, not the pictures.
+    on an unplugged drive is held instead, and read once the drive is back. So is
+    one whose file is outside the library folders. When the reader returns
+    nothing for the whole batch the task fails and writes nothing: that is the
+    model, not the pictures.
 
     Args:
         database: Vault database instance.
@@ -115,7 +117,11 @@ class OcrTask(BaseTask):
                 continue
             path = self._resolve_source(pic.file_path, raise_if_unknown=True)
             if path is None:
-                # Stored as having no text, like a deleted file.
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                held.add(pic.id)
                 continue
             if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXTS:
                 continue

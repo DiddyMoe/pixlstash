@@ -527,11 +527,11 @@ def unmounted_vault(tmp_path_factory):
     "make_task",
     [
         lambda db, pic: ThumbnailGenerationTask(
-            db,
-            [pic],
-            lambda stored: ImageUtils.resolve_picture_path(db.image_root, stored),
+            db, [pic], resolve_source=joined_picture_path(db.image_root)
         ),
-        lambda db, pic: ColourSharesTask(db, [pic]),
+        lambda db, pic: ColourSharesTask(
+            db, [pic], resolve_source=joined_picture_path(db.image_root)
+        ),
         lambda db, pic: DrawnFaceTask(
             db, None, [pic], resolve_source=joined_picture_path(db.image_root)
         ),
@@ -562,6 +562,7 @@ class _NoCaptionWorkflow:
     """
 
     tagger_settings = {"active_description_plugin": "florence2"}
+    resolve_source = staticmethod(lambda stored: stored)
 
     def __init__(self, per_picture: bool):
         self._per_picture = per_picture

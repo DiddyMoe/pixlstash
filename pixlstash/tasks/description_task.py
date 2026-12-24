@@ -288,8 +288,9 @@ class DescriptionTask(BaseTask):
         # or a ``__description::`` sentinel, so an empty string is a permanent
         # exclusion. A cancel is not a failure: it says nothing about these
         # pictures, so leave them exactly as they were and let the finder pick
-        # them up on the next run. Nor is an unplugged drive: such a picture is
-        # held until its folder is back, and the finder leaves it out meanwhile.
+        # them up on the next run. Nor is an unplugged drive or a file outside
+        # the library folders: such a picture is held, and the finder leaves it
+        # out meanwhile.
         cancelled = self._cancel_event.is_set()
 
         if not batch_results:
@@ -303,7 +304,7 @@ class DescriptionTask(BaseTask):
                     picture_ids,
                 )
             for pic in pictures:
-                if self._hold_if_unreachable(pic):
+                if self._hold_if_unreadable(pic):
                     continue
                 pic.description = ""
                 descriptions_generated.append(pic)
@@ -313,9 +314,9 @@ class DescriptionTask(BaseTask):
             description = batch_results.get(pic.id)
             if description:
                 pic.description = description
-            elif cancelled or self._hold_if_unreachable(pic):
-                # Skipped by the cancel, never attempted, or on an unplugged
-                # drive. Persist nothing.
+            elif cancelled or self._hold_if_unreadable(pic):
+                # Skipped by the cancel, never attempted, on an unplugged drive
+                # or outside the library folders. Persist nothing.
                 continue
             else:
                 logger.error("Failed to generate description for picture %s", pic.id)
@@ -323,12 +324,17 @@ class DescriptionTask(BaseTask):
             descriptions_generated.append(pic)
         return descriptions_generated
 
-    def _hold_if_unreachable(self, pic: Picture) -> bool:
-        """Hold *pic* when its drive is unplugged; ``True`` if it is held.
+    def _hold_if_unreadable(self, pic: Picture) -> bool:
+        """Hold *pic* when its drive is unplugged or its file is outside the
+        library folders; ``True`` if its description must stay unset.
 
         Another stage may have held it first, so an existing hold counts too.
         """
         file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         if file_path is None:
             return False
-        return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
+        registry = self._db.unprocessable_images
+        if self._workflow.resolve_source(pic.file_path) is None:
+            registry.mark_outside_library(pic.id, file_path)
+            return True
+        return registry.hold_if_unreachable(pic.id, file_path)

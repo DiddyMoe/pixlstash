@@ -764,8 +764,7 @@ class FaceExtractionTask(BaseTask):
         # crops - O(chunks × images) wasted work and proportionally higher
         # peak GPU activation memory.
         _setup_start = time.time()
-        # A refused path is "", which is no image or video: the picture gets the
-        # no-face sentinel, as a file that cannot be read does.
+        # A refused path is "": the picture is held in the loop below.
         sources = [
             self._resolve_source(p.file_path, raise_if_unknown=True) or "" for p in pics
         ]
@@ -819,6 +818,12 @@ class FaceExtractionTask(BaseTask):
                 logger.warning(
                     "Skipping feature extraction for %s: missing picture id",
                     getattr(pic, "file_path", "<unknown>"),
+                )
+                continue
+            if not file_path and pic.file_path:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
                 )
                 continue
 

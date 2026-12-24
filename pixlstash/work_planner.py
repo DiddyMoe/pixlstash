@@ -235,6 +235,7 @@ class WorkPlanner:
             ),
             TaskType.COLOUR_SHARES: MissingColourSharesFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             TaskType.DEDUP_SCAN: DedupScanFinder(
                 database=database,

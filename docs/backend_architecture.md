@@ -3041,10 +3041,12 @@ and on the reads named in the list below:
   caption workflow's reads (a refused picture gets no caption), the LoRA
   list of a picture's workflow and the background tasks that read a
   picture's file (each finder hands its task the resolver as
-  `resolve_source`). A task that would pick a refused picture again on every
-  sweep holds it with `UnprocessableImageRegistry.mark_outside_library`,
-  pinned to the file like an undecodable one; the others store what they
-  store for a missing file. The original-file route keeps its own 503 for
+  `resolve_source`). A background task stores nothing for a refused picture: it
+  holds it with `UnprocessableImageRegistry.mark_outside_library`, pinned to
+  the file like an undecodable one. A picture can be refused only because a
+  server started without its folder settings, and a stored "nothing found" is
+  never looked at again, where a hold ends at the next start. The
+  original-file route keeps its own 503 for
   an unreadable list. Where `None` would be stored or marked, a task passes
   `raise_if_unknown=True`, so an unreadable list stores and marks nothing for
   a reference picture and leaves it pending. The caption workflow passes it

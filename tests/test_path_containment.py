@@ -61,6 +61,7 @@ from pixlstash.hub import registry as hub_registry
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
+from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
@@ -78,6 +79,7 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.text_score_task import TextScoreTask
+from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
@@ -1670,11 +1672,46 @@ class _TagWorkflow:
         return {}
 
 
-def _tasks_that_read(server, monkeypatch, stored: str, *, then=None) -> set[str]:
+def _stored_results(server, picture_id: int) -> dict:
+    """What the background tasks have stored for *picture_id*, by column or table."""
+
+    def read(session):
+        pic = session.get(Picture, picture_id)
+        return {
+            "orientation": pic.orientation,
+            "text_score": pic.text_score,
+            "ocr_text": pic.ocr_text,
+            "comfyui_models": pic.comfyui_models,
+            "colour_shares": pic.colour_shares,
+            "thumbnail_width": pic.thumbnail_width,
+            "quality": session.exec(
+                select(Quality).where(Quality.picture_id == picture_id)
+            ).all(),
+            "faces": session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all(),
+        }
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+_NOTHING_STORED = {
+    "orientation": None,
+    "text_score": None,
+    "ocr_text": None,
+    "comfyui_models": None,
+    "colour_shares": None,
+    "thumbnail_width": None,
+    "quality": [],
+    "faces": [],
+}
+
+
+def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str]:
     """Run each background task that reads a picture's file on one picture
     stored at *stored*, and return the names of those that opened the file or
-    passed its path to a model. *then*, if given, is called with the
-    picture's id after the runs, while its marks are still in place."""
+    passed its path to a model. *after*, if given, is called after each task
+    with its name, the picture's id and whether that task held the picture."""
     db = server.vault.db
     resolve = server.vault.library_picture_path
     target = os.path.normpath(stored)
@@ -1785,6 +1822,9 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, then=None) -> set[str]
             db, None, [(pid, stored)], resolve
         )._preload_images_task(),
         "likeness": lambda: MissingLikenessParametersFinder(db, resolve).find_task(),
+        # Before the thumbnail: this one opens the file only while there is none.
+        "colour_shares": lambda: ColourSharesTask(db, pics(), resolve)._run_task(),
+        "thumbnail": lambda: ThumbnailGenerationTask(db, pics(), resolve)._run_task(),
     }
     try:
         for name, run in runs.items():
@@ -1792,8 +1832,11 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, then=None) -> set[str]
             # A task that cannot list the library's folders fails its batch.
             with contextlib.suppress(LibraryRootsUnavailable):
                 run()
-        if then is not None:
-            then(pid)
+            held = pid in db.unprocessable_images.active_suppressed_ids()
+            # So that the next task has to hold the picture by itself.
+            db.unprocessable_images.discard(pid)
+            if after is not None:
+                after(name, pid, held)
     finally:
         # Picture ids come round again in this module's database.
         db.unprocessable_images.discard(pid)
@@ -1838,7 +1881,35 @@ def test_background_tasks_still_read_a_reference_folder_picture(
         "tag_backfill",
         "embedding",
         "likeness",
+        "colour_shares",
+        "thumbnail",
     }
+
+
+def test_each_background_task_holds_a_picture_stored_outside_the_library(
+    server, tmp_path, monkeypatch
+):
+    """A refused picture may only look refused: a folder can be missing from the
+    server's settings for one start. So each task holds the picture, and none
+    stores the final value it stores for a picture it cannot read. Detection
+    runs when a person asks for it, and the likeness finder waits for a quality
+    the picture never gets; neither has a sweep to hold the picture from."""
+    outside_file = tmp_path / "outside" / "held.png"
+    _write_distinct_png(outside_file)
+    holds = {}
+    seen = {}
+
+    def after(name, pid, held):
+        holds[name] = held
+        seen[name] = _stored_results(server, pid)
+
+    _tasks_that_read(server, monkeypatch, str(outside_file), after=after)
+
+    assert {name for name, held in holds.items() if not held} == {
+        "detection",
+        "likeness",
+    }
+    assert seen == dict.fromkeys(holds, _NOTHING_STORED)
 
 
 def test_an_unreadable_folder_list_leaves_a_reference_picture_unmarked_and_pending(
@@ -1857,40 +1928,18 @@ def test_an_unreadable_folder_list_leaves_a_reference_picture_unmarked_and_pendi
         raise LibraryRootsUnavailable("test: the folder list cannot be read")
 
     monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    held_by = set()
     seen = {}
 
-    def then(pid):
-        db = server.vault.db
-        seen["held"] = pid in db.unprocessable_images.active_suppressed_ids()
+    def after(name, pid, held):
+        if held:
+            held_by.add(name)
+        seen.update(_stored_results(server, pid))
 
-        def stored(session):
-            pic = session.get(Picture, pid)
-            return {
-                "orientation": pic.orientation,
-                "text_score": pic.text_score,
-                "ocr_text": pic.ocr_text,
-                "comfyui_models": pic.comfyui_models,
-                "quality": session.exec(
-                    select(Quality).where(Quality.picture_id == pid)
-                ).all(),
-                "faces": session.exec(select(Face).where(Face.picture_id == pid)).all(),
-            }
+    _tasks_that_read(server, monkeypatch, unlisted, after=after)
 
-        seen["stored"] = db.run_immediate_read_task(stored)
-
-    _tasks_that_read(server, monkeypatch, unlisted, then=then)
-
-    assert seen == {
-        "held": False,
-        "stored": {
-            "orientation": None,
-            "text_score": None,
-            "ocr_text": None,
-            "comfyui_models": None,
-            "quality": [],
-            "faces": [],
-        },
-    }
+    assert held_by == set()
+    assert seen == _NOTHING_STORED
 
 
 def test_an_unreadable_folder_list_leaves_likeness_parameters_pending(
@@ -2396,6 +2445,61 @@ def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
 
     assert read == [str(ok)]
     assert results == {1: "a caption", 2: None}
+
+
+def test_a_picture_outside_the_library_is_held_and_its_caption_stays_unset(
+    server, tmp_path
+):
+    """The workflow answers no caption for a picture outside the library, as it
+    does for one the model cannot read. Only the second gets the blank that
+    stops the sweep from asking again: the first is held."""
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    outside_file = tmp_path / "outside" / "caption.png"
+    _write_png(str(outside_file))
+    unread_file = tmp_path / "refs" / "caption-unread.png"
+    _write_png(str(unread_file))
+    unread = _add_picture(
+        server, str(unread_file), _add_reference_folder(server, str(tmp_path / "refs"))
+    )
+    refused = _add_picture(server, str(outside_file))
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            description_batch_size=lambda: 8,
+            generate_captions_batch=lambda paths, stop_event=None: {
+                path: None for path in paths
+            },
+        ),
+    )
+    db = server.vault.db
+    pictures = [
+        types.SimpleNamespace(id=pid, file_path=path, description=None)
+        for pid, path in (
+            (unread, str(unread_file)),
+            (refused, str(outside_file)),
+        )
+    ]
+
+    try:
+        DescriptionTask(
+            db,
+            DescriptionWorkflow(engine, server.vault.library_picture_path),
+            pictures,
+        ).run()
+        held = db.unprocessable_images.active_suppressed_ids() & {unread, refused}
+    finally:
+        db.unprocessable_images.discard(refused)
+
+    descriptions = db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).description for pid in (unread, refused)
+        }
+    )
+    assert descriptions == {unread: "", refused: None}
+    assert held == {refused}
 
 
 def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(

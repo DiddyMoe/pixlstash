@@ -33,6 +33,7 @@ from pixlstash.db_models.detection import Detection
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     opens_upright,
@@ -105,8 +106,10 @@ class OrientationTask(BaseTask):
                 continue
             file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
             if file_path is None:
-                # 1, as read_orientation reports for a file it cannot read.
-                updates.append((int(pic.id), 1))
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
                 continue
             # Held, not stored as 1, while its drive is unplugged: the finder
             # looks only for a NULL orientation. Another stage may have held it
