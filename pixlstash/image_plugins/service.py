@@ -25,7 +25,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.base import ImagePlugin
-from pixlstash.services import import_dedup_service, scrapheap_service
+from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -383,6 +383,10 @@ def _import_output_images(
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
     if scrapheaped_map:
+        # Not at the top of the file, as in comfyui_service: scrapheap_service
+        # leads back here through the workflow modules.
+        from pixlstash.services import scrapheap_service
+
         # An output identical to a picture in the Scrapheap brings it back, as
         # importing the same file does, instead of adding a second copy. A
         # match deleted forever before the restore ran is not restored, and

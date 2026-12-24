@@ -49,7 +49,7 @@ from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.comfyui_tenant import PeakSampler, comfyui_device
 from pixlstash.resources.ledger import ledger
-from pixlstash.services import import_dedup_service, scrapheap_service
+from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.scoring import match_faces_to_characters
@@ -1747,6 +1747,11 @@ def _import_comfyui_outputs(
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
     if scrapheaped_map:
+        # Not at the top of the file: scrapheap_service leads back here through
+        # the workflow modules, and a process that loads this module first would
+        # find it half loaded.
+        from pixlstash.services import scrapheap_service
+
         restored = set(
             scrapheap_service.restore_pictures(
                 server.vault, list({match.id for match in scrapheaped_map.values()})
