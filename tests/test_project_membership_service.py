@@ -599,3 +599,71 @@ def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(
     undone = client.post(f"{API_PREFIX}/operations/undo")
     assert undone.status_code == 200, undone.text
     assert joined() == set()
+
+
+def _waiting_picture(session, person, project, name):
+    """A picture in *project* that waits for a face to become *person*'s."""
+    picture = Picture(
+        file_path=f"{name}.jpg",
+        project_id=project.id,
+        pending_character_id=person.id,
+    )
+    session.add(picture)
+    session.flush()
+    session.add(PictureProjectMember(project_id=project.id, picture_id=picture.id))
+    return picture
+
+
+def test_a_picture_that_waits_for_its_faces_follows_the_person_to_another_project(
+    server,
+):
+    """Nothing looks at projects again once its face is found."""
+
+    def seed(session):
+        left, joined = Project(name="left"), Project(name="joined")
+        person = Character(name="moving")
+        session.add_all([left, joined, person])
+        session.flush()
+        set_character_projects(session, person, [left.id])
+        picture = _waiting_picture(session, person, left, "moving")
+        session.commit()
+        return person.id, picture.id, joined.id
+
+    person_id, picture_id, joined_id = _run(server, seed)
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+
+    moved = client.patch(
+        f"{API_PREFIX}/characters/{person_id}", json={"project_ids": [joined_id]}
+    )
+
+    assert moved.status_code == 200, moved.text
+    assert _run(server, _memberships, picture_id) == {joined_id}
+
+
+def test_a_picture_that_waits_for_its_faces_stays_in_the_persons_project(server):
+    """A set that leaves the project does not take the person's picture along."""
+
+    def scenario(session):
+        project = Project(name="kept")
+        person = Character(name="staying")
+        session.add_all([project, person])
+        session.flush()
+        set_character_projects(session, person, [project.id])
+        picture = _waiting_picture(session, person, project, "staying")
+        set_id = _make_anchor(session, "set", project.id, picture.id, "leaving")
+        reconcile_entity_projects_change(
+            session,
+            picture_ids=[picture.id],
+            ensure_project_ids=[],
+            remove_project_ids=[project.id],
+            exclude_set_id=set_id,
+        )
+        session.flush()
+        return _memberships(session, picture.id), project.id
+
+    memberships, project_id = _run(server, scenario)
+    assert memberships == {project_id}

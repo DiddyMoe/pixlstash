@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from PIL import Image
+from sqlalchemy import or_
 from sqlmodel import Session, select
 from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -19,6 +20,7 @@ from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
     Face,
+    Picture,
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
@@ -47,16 +49,25 @@ def picture_referenced_by_project(
     ``PictureSetProjectMember`` join tables rather than the scalar primary-project
     FK. Reading the FK here would drop a picture out of a project that one of its
     entities is still (secondarily) a member of.
+
+    A person the picture still waits for (``pending_character_id``, until its
+    faces are read) counts like one with a face in it.
     """
     char_query = (
         select(Character.id)
-        .join(Face, Face.character_id == Character.id)
         .join(
             CharacterProjectMember,
             CharacterProjectMember.character_id == Character.id,
         )
         .where(
-            Face.picture_id == picture_id,
+            or_(
+                Character.id.in_(
+                    select(Face.character_id).where(Face.picture_id == picture_id)
+                ),
+                Character.id.in_(
+                    select(Picture.pending_character_id).where(Picture.id == picture_id)
+                ),
+            ),
             CharacterProjectMember.project_id == project_id,
         )
     )
