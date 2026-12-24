@@ -342,7 +342,11 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
-  it("shows a cover that only now belongs in Favourites, once the ghosts end", async () => {
+  it.each([
+    ["once the ghosts end", false],
+    // Their tiles stay a second longer there (#4156).
+    ["once the ghosts are gone behind an open lightbox", true],
+  ])("shows a cover that only now belongs in Favourites, %s", async (_when, lightbox) => {
     const [cover, loose] = seededPictures();
     // Favourites lists the stack by its first favourite, here a copy.
     const copy = {
@@ -383,6 +387,15 @@ describe("the stack badge after a collapse and after its undo", () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
       expect(operationStore.ghostPictureIds).toEqual(COPY_IDS);
+
+      if (lightbox) {
+        wrapper.vm.lightboxOpen = true;
+        // The window has ended. The copy's tile is still in the grid.
+        await vi.advanceTimersByTimeAsync(2600);
+        expect(operationStore.ghostPictureIds).toEqual([]);
+        expect(cardFor(wrapper.vm, COVER_ID)).toBeUndefined();
+        expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
+      }
 
       // No receipt takes the ghosts in this test, so their window ends here.
       await vi.advanceTimersByTimeAsync(5000);

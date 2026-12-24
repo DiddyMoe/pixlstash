@@ -4797,7 +4797,7 @@ async function runKeepCoverOnly() {
     if (result?.covers_gaining_metadata) {
       void refreshStackFacets(result.cover_picture_ids, { ratings: true });
       coversToBringIn.push(...result.cover_picture_ids);
-      if (operationStore.ghostState !== GHOST_PENDING) bringInCovers();
+      if (!ghostsInGrid.value) bringInCovers();
     }
     keepCoverOnlyOpen.value = false;
     keepCoverOnlyPreview.value = null;
@@ -10160,8 +10160,15 @@ onUnmounted(() => clearTimeout(ghostCollapseTimer));
 // A filtered view can show a stack by one of its copies. After "Keep cover
 // only" the cover may have what the filter asks for, so it is read in through
 // the view's own listing. It waits for the copy's ghosted tile to go: with both
-// in the grid, the stack folds into one card that counts both.
+// in the grid, the stack folds into one card that counts both. Behind an open
+// lightbox the tile stays past its undo window, in `collapsingPictureIds`.
 let coversToBringIn = [];
+
+const ghostsInGrid = computed(
+  () =>
+    operationStore.ghostState === GHOST_PENDING ||
+    operationStore.collapsingPictureIds.length > 0,
+);
 
 function bringInCovers() {
   const ids = coversToBringIn;
@@ -10169,12 +10176,9 @@ function bringInCovers() {
   void insertGridImagesById(ids, { highlight: false });
 }
 
-watch(
-  () => operationStore.ghostState,
-  (state) => {
-    if (state !== GHOST_PENDING) bringInCovers();
-  },
-);
+watch(ghostsInGrid, (waiting) => {
+  if (!waiting) bringInCovers();
+});
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {
