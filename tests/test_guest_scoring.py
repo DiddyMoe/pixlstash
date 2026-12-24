@@ -38,6 +38,7 @@ from sqlmodel import select
 from pixlstash.auth import AuthService
 from pixlstash.db_models.guest_score import GuestScore
 from pixlstash.db_models.guest_session import GuestSession
+from pixlstash.routes import guest_scores
 from pixlstash.server import Server
 
 API = "/api/v1"
@@ -708,19 +709,31 @@ def test_scoring_waits_for_the_vault_off_the_event_loop():
             server.__exit__(None, None, None)
 
 
-def test_concurrent_new_guests_cannot_both_take_the_last_place():
+def test_concurrent_new_guests_cannot_both_take_the_last_place(monkeypatch):
     """Two new guests arriving together on one event loop: the second must see
     the first counted against the cap, even when the first has finished its
-    write but not yet returned. The recorder below holds the first guest
-    there until the second has been counted, or for a second if it cannot be."""
+    write but not yet returned. The scope check below holds the first guest
+    until the second has arrived, so that their writes overlap. The recorder
+    holds the first guest after its write until the second has been counted.
+    Each waits a second at most, for code where the second cannot come."""
     with tempfile.TemporaryDirectory() as tmp:
         server, _, read_token = _setup(tmp, guest_max_concurrent_sessions=1)
         try:
             auth = server.auth
             real_count = auth.count_active_guest_sessions
             real_record = auth.record_guest_activity
+            real_scope = guest_scores.fetch_scope_allowed_picture_ids
+            arrived = []
+            second_arrived = threading.Event()
             counted = []
             second_counted = threading.Event()
+
+            def spy_scope(*args):
+                arrived.append(args)
+                if len(arrived) == 2:
+                    second_arrived.set()
+                second_arrived.wait(timeout=1.0)
+                return real_scope(*args)
 
             def spy_count(token_public_id):
                 counted.append(token_public_id)
@@ -732,6 +745,9 @@ def test_concurrent_new_guests_cannot_both_take_the_last_place():
                 second_counted.wait(timeout=1.0)
                 real_record(session_id, token_public_id)
 
+            monkeypatch.setattr(
+                guest_scores, "fetch_scope_allowed_picture_ids", spy_scope
+            )
             auth.count_active_guest_sessions = spy_count
             auth.record_guest_activity = spy_record
 
