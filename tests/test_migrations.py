@@ -3301,8 +3301,8 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-def test_0176_adds_the_display_size_and_clears_every_video_thumbnail():
-    """0176 adds the two display size columns, and clears the thumbnail size
+def test_0174_adds_the_display_size_and_clears_every_video_thumbnail():
+    """0174 adds the two display size columns, and clears the thumbnail size
     and square crop of every video so the sweep renders it again in the shape
     it plays at and fills them; a still keeps its thumbnail."""
     with tempfile.TemporaryDirectory() as tmp:
