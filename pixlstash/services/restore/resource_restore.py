@@ -251,25 +251,34 @@ def _reference_set_fields(snap_session: Session, character: Character) -> dict |
     )
 
 
-def _restore_reference_set(session: Session, person_id: int, fields: dict) -> int:
+def _restore_reference_set(
+    session: Session, person_id: int, person_name: str, fields: dict
+) -> int:
     """Bring back a person's reference set when it was deleted with them.
 
     The person's row names it, so without it that row cannot be written. The id
     it had may belong to somebody else's set by now, so a live set is used only
-    if its name and description are the snapshot's and no other person has it.
+    if no other person has it, and it is the set this person has now or its name
+    and description are the snapshot's.
 
     Args:
         session: Live writer session.
         person_id: The person being restored.
+        person_name: Their name in the snapshot. A live person of another name
+            may be somebody else who was given the id.
         fields: The set's columns in the snapshot.
 
     Returns:
         The id the person's row has to name.
     """
     person = session.get(Character, person_id)
-    for set_id in (person and person.reference_picture_set_id, fields["id"]):
+    own_id = person.reference_picture_set_id if person else None
+    for set_id in (own_id, fields["id"]):
         live = session.get(PictureSet, set_id) if set_id is not None else None
-        if live is None or (live.name, live.description) != (
+        if live is None:
+            continue
+        is_own = set_id == own_id and person.name == person_name
+        if not is_own and (live.name, live.description) != (
             fields["name"],
             fields["description"],
         ):
@@ -1027,7 +1036,7 @@ class ResourceRestoreMixin:
                 reference_set = fields.pop(_REFERENCE_SET_KEY, None)
                 if reference_set is not None:
                     fields["reference_picture_set_id"] = _restore_reference_set(
-                        live_session, fields["id"], reference_set
+                        live_session, fields["id"], fields["name"], reference_set
                     )
                 live_session.merge(model(**fields))
                 restored += 1
@@ -1210,7 +1219,7 @@ class ResourceRestoreMixin:
             person = snap_rows["character"]
             if snap_rows["reference_set"] is not None:
                 person.reference_picture_set_id = _restore_reference_set(
-                    session, person.id, snap_rows["reference_set"]
+                    session, person.id, person.name, snap_rows["reference_set"]
                 )
             _merge(person)
 

@@ -1782,6 +1782,29 @@ def test_restored_person_renamed_since_keeps_their_reference_set(server):
     assert sets == [set_id]
 
 
+@pytest.mark.parametrize("live_name, kept", [("Ada", True), ("Bob", False)])
+def test_restored_person_and_a_set_described_anew(server, live_name, kept):
+    """A new description does not make a person's own set another one. A person
+    of another name may be somebody else who was given the old id."""
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _change(session):
+        session.get(Character, person_id).name = live_name
+        session.get(PictureSet, set_id).description = f"Best of {live_name}"
+        session.commit()
+
+    server.vault.db.run_task(_change)
+    server.vault.restore_service.restore_resource(cp.id, "character", person_id)
+
+    person, sets = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person_id), s.exec(select(PictureSet.id)).all())
+    )
+    assert person.name == "Ada"
+    assert (person.reference_picture_set_id == set_id) is kept
+    assert set(sets) == {set_id, person.reference_picture_set_id}
+
+
 def test_restore_two_deleted_people_of_a_deleted_project(server):
     """Adding the second reference set writes the first person as well, so the
     project they name has to be there by then."""
