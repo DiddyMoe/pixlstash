@@ -276,16 +276,22 @@ def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
 
 def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):
     a, b = tmp_path / "a.png", tmp_path / "b.png"
-
-    def head(path, side=swap.HEAD_SIDE, *, near):
-        if path == a:
-            raise ValueError("No face found")
-        return Image.new("RGB", (side, side))
-
-    monkeypatch.setattr(swap, "head_picture", head)
-    assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
+    face = [10.0, 10.0, 30.0, 30.0]
+    monkeypatch.setattr(
+        swap, "reference_face", lambda path, near: face if path == b else None
+    )
+    member = shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])
+    assert shoot._face_reference(member) == (b, face)
+    # A face the detector finds goes before a stored box it finds nothing in.
+    drawn = [40, 40, 60, 60]
+    member.face_boxes = {a: [drawn]}
+    assert shoot._face_reference(member) == (b, face)
+    # Only that picture (a box drawn by hand): the shoot goes on with the box.
+    member.reference_paths = [a]
+    assert shoot._face_reference(member) == (a, drawn)
+    member.face_boxes = {}
     with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
-        shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))
+        shoot._face_reference(member)
 
 
 def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_path):
@@ -300,19 +306,18 @@ def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_p
         SimpleNamespace(bbox=np.array([800.0, 200.0, 860.0, 260.0])),
     ]
     monkeypatch.setattr(swap, "face_app", lambda: SimpleNamespace(get=lambda a: faces))
-    head = swap.head_picture(path, near=[[768.0, 128.0, 896.0, 320.0]])
-    assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
+    own, biggest = [800.0, 200.0, 860.0, 260.0], [100.0, 100.0, 300.0, 300.0]
+    assert swap.reference_face(path, [[768.0, 128.0, 896.0, 320.0]]) == own
     # Shown twice (a character sheet), their first box missed: the next one.
-    head = swap.head_picture(
-        path, near=[[384.0, 384.0, 512.0, 512.0], [768.0, 128.0, 896.0, 320.0]]
-    )
-    assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
+    twice = [[384.0, 384.0, 512.0, 512.0], [768.0, 128.0, 896.0, 320.0]]
+    assert swap.reference_face(path, twice) == own
     # With no stored box (a thumbnail standing in), the biggest face.
-    head = swap.head_picture(path, near=None)
-    assert head.getpixel((head.width // 2, head.height // 2)) == (255, 0, 0)
+    assert swap.reference_face(path, None) == biggest
     # Their face was not detected (a box drawn by hand): no face, not a neighbour's.
-    with pytest.raises(ValueError):
-        swap.head_picture(path, near=[[384.0, 384.0, 512.0, 512.0]])
+    assert swap.reference_face(path, [[384.0, 384.0, 512.0, 512.0]]) is None
+    for face, colour in ((own, (0, 0, 255)), (biggest, (255, 0, 0))):
+        head = swap.head_picture(path, face)
+        assert head.getpixel((head.width // 2, head.height // 2)) == colour
 
 
 def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
@@ -326,7 +331,9 @@ def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
     monkeypatch.setattr(swap, "face_app", lambda: app)
 
     assert shoot.frame_of(path, None).size == (400, 300)
-    assert swap.head_picture(path, near=None).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
+    face = swap.reference_face(path, None)
+    assert face == [150.0, 100.0, 250.0, 200.0]
+    assert swap.head_picture(path, face).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
 
 
 def test_an_acronym_keeps_its_capitals_in_the_words():
