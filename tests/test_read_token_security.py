@@ -2958,7 +2958,7 @@ class TestResourceScopedReadTokenIsolation:
             with patch.object(
                 likeness_scoring,
                 "select_reference_faces_for_character",
-                lambda *_: [Face(features=features)],
+                lambda *_, **__: [Face(features=features)],
             ):
                 r = client.get(
                     f"{API}/pictures", params={**params, **grid}, headers=hdr
