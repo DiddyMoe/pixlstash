@@ -81,6 +81,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.export_utils import ExportUtils, safe_archive_stem
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.user_settings_utils import (
     apply_user_config_patch,
     validate_ai_toolkit_settings,
@@ -1933,7 +1934,7 @@ def create_router(server) -> APIRouter:
         if set_id is None:
             return None, character_id
 
-        owner = server.vault.db.run_task(owning_character_id, set_id)
+        owner = server.vault.db.run_immediate_read_task(owning_character_id, set_id)
         if character_id is not None and owner != character_id:
             raise HTTPException(
                 status_code=400,
@@ -2555,6 +2556,7 @@ def create_router(server) -> APIRouter:
             zip_path,
             media_type="application/zip",
             filename=f"{stem}_dataset.zip",
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(os.remove, zip_path),
         )
 
@@ -3036,13 +3038,15 @@ def create_router(server) -> APIRouter:
             server, set_id=set_id, character_id=character_id
         )
         scoped_set = (
-            server.vault.db.run_task(lambda session: session.get(PictureSet, set_id))
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(PictureSet, set_id)
+            )
             if set_id is not None
             else None
         )
         character = None
         if character_id is not None:
-            row = server.vault.db.run_task(
+            row = server.vault.db.run_immediate_read_task(
                 lambda session: session.get(Character, character_id)
             )
             if row is None:
@@ -3228,7 +3232,14 @@ def create_router(server) -> APIRouter:
                     Picture.stack_id,
                     Picture.stack_position,
                     Picture.created_at,
-                ).where(Picture.stack_id.in_(stacked), Picture.deleted.is_(False))
+                ).where(
+                    Picture.stack_id.in_(
+                        scope_id_subquery(
+                            session, stacked, name="_pixlstash_training_stacks"
+                        )
+                    ),
+                    Picture.deleted.is_(False),
+                )
             ).all()
             covers = {row.id for row in ExportUtils._deduplicate_stacks(members)}
             pictures = {
