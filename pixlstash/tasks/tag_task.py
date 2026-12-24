@@ -670,6 +670,8 @@ class TagTask(BaseTask):
         return {
             "changed_count": len(changed),
             "changed": changed,
+            # For the caption files, which are written after this task ends.
+            "reset_generation": self._reset_generation,
         }
 
     def estimated_vram_mb(self) -> int:

@@ -48,7 +48,10 @@ from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.service import caption_utils
-from pixlstash.utils.service.caption_utils import sync_picture_sidecar
+from pixlstash.utils.service.caption_utils import (
+    sync_picture_sidecar,
+    sync_picture_sidecars,
+)
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import authz_enforcing, remote_host_ops, wait_for_import_task
 
@@ -815,6 +818,59 @@ def test_the_taggers_answer_is_written_to_the_tags_file(env, tmp_path, owner_kin
         _run_model(server, TagTask, ids, {"cat": ["newer"]})
         assert _stored(server, ids["cat"])[0] == ["newer"]
         assert _beside(made.folder, "cat")[0] == ["new"], "sync is off"
+
+
+def test_a_retag_that_overtakes_a_file_write_keeps_the_file(env, monkeypatch):
+    """The tags were cleared again after a change to them was saved and before
+    its files were written, and the files were emptied. They wait for the next
+    answer, as after any retag."""
+    server = env["server"]
+    vault = server.vault
+    pictures = {"model": ["old"], "bulk": ["old"], "typed": ["old"]}
+    with _captioned(server, "overtaken", pictures) as made:
+        ids = made.ids
+
+        def retag(*names):
+            reset_pictures_tags(vault, [ids[name] for name in names])
+
+        # The tagger saved its answer.
+        retag("model")
+        _run_model(
+            server,
+            TagTask,
+            ids,
+            {"model": ["new"]},
+            meanwhile=lambda: retag("model"),
+        )
+        assert _stored(server, ids["model"])[0] == [TAG_PENDING_SENTINEL]
+        assert _beside(made.folder, "model")[0] == ["old"]
+
+        # A bulk change is being written out, one picture after the other.
+        _give(server, ids["bulk"], "old", "added")
+        _give(server, ids["typed"], "old", "added")
+        typed = os.path.join(made.folder, "typed_tags.txt")
+        _write(typed, "old, by hand", when=time.time() + 5)
+        read = vault.db.run_immediate_read_task
+
+        def read_then_retag(*args, **kwargs):
+            found = read(*args, **kwargs)
+            monkeypatch.undo()
+            retag("bulk", "typed")
+            return found
+
+        monkeypatch.setattr(vault.db, "run_immediate_read_task", read_then_retag)
+        sync_picture_sidecars(server, {ids["bulk"]: ["added"], ids["typed"]: ["added"]})
+        assert _stored(server, ids["bulk"])[0] == [TAG_PENDING_SENTINEL]
+        assert _beside(made.folder, "bulk")[0] == ["old"]
+        assert _stored(server, ids["typed"])[0] == [TAG_PENDING_SENTINEL]
+        assert _beside(made.folder, "typed")[0] == ["by hand", "old"]
+
+        _run_model(server, TagTask, ids, {name: ["newer"] for name in ids})
+        assert {name: _beside(made.folder, name)[0] for name in ids} == {
+            "model": ["newer"],
+            "bulk": ["newer"],
+            "typed": ["by hand", "newer", "old"],
+        }
 
 
 def test_the_captioners_answer_is_written_to_the_description_file(env):

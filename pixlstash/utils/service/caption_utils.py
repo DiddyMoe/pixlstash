@@ -279,7 +279,11 @@ def read_in_outside_description(server, pic_id: int) -> bool:
 
 
 def sync_picture_sidecar(
-    server, pic_id: int, *, edited_tags: Collection[str] = ()
+    server,
+    pic_id: int,
+    *,
+    edited_tags: Collection[str] = (),
+    reset_generation: int | None = None,
 ) -> list[dict]:
     """Write current tags and description back to their sidecar files.
 
@@ -315,6 +319,9 @@ def sync_picture_sidecar(
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
         edited_tags: The tags the caller added to or removed from the picture.
+        reset_generation: ``tag_resets.current()`` as it was when the caller
+            changed the tags. A picture cleared for the tagger since then has
+            lost that change, so its tags file waits. The default is "now".
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
@@ -325,6 +332,10 @@ def sync_picture_sidecar(
     from pixlstash.utils.service.smart_score_invalidation import (
         invalidate_on_anomaly_change,
     )
+
+    tag_resets = server.vault.db.tag_resets
+    if reset_generation is None:
+        reset_generation = tag_resets.current()
 
     def _read_tags(session: Session, _pic_id: int) -> tuple[list, list[dict]]:
         # Fetch tags via explicit query - avoids triggering the lazy relationship
@@ -352,9 +363,10 @@ def sync_picture_sidecar(
         dirty = False
 
         # A retag clears all tags, or only those of the face crops. A caller
-        # that edited tags has them written all the same.
-        tags_pending = not edited_tags and any(
-            is_tag_sentinel(row.tag) for row in tag_rows
+        # that edited tags has them written all the same, unless the retag
+        # came after that edit.
+        tags_pending = any(is_tag_sentinel(row.tag) for row in tag_rows) and (
+            not edited_tags or bool(tag_resets.reset_since([_pic_id], reset_generation))
         )
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
@@ -459,7 +471,12 @@ def sync_picture_sidecar(
         return []
 
 
-def sync_picture_sidecars(server, edited_tags: Mapping[int, Collection[str]]) -> None:
+def sync_picture_sidecars(
+    server,
+    edited_tags: Mapping[int, Collection[str]],
+    *,
+    reset_generation: int | None = None,
+) -> None:
     """Write the sidecars of every picture a bulk change touched.
 
     One read beside the writer leaves out the pictures whose owner syncs
@@ -472,10 +489,15 @@ def sync_picture_sidecars(server, edited_tags: Mapping[int, Collection[str]]) ->
         server: The Server instance providing vault/db access.
         edited_tags: The tags added to or removed from each picture, by
             picture id.
+        reset_generation: As for `sync_picture_sidecar`. The default, "now",
+            also covers a retag that lands while the files are being written.
     """
     from pixlstash.db_models import Picture
     from pixlstash.db_models.library_settings import LibrarySettings
     from pixlstash.db_models.reference_folder import ReferenceFolder
+
+    if reset_generation is None:
+        reset_generation = server.vault.db.tag_resets.current()
 
     def _synced_ids(session: Session) -> list[int]:
         synced_folders = set(
@@ -512,4 +534,9 @@ def sync_picture_sidecars(server, edited_tags: Mapping[int, Collection[str]]) ->
         )
         return
     for pic_id in synced_ids:
-        sync_picture_sidecar(server, pic_id, edited_tags=edited_tags[pic_id])
+        sync_picture_sidecar(
+            server,
+            pic_id,
+            edited_tags=edited_tags[pic_id],
+            reset_generation=reset_generation,
+        )

@@ -2420,11 +2420,17 @@ class Vault:
         if task.type == "PictureImportTask":
             task.release_library_lease()
 
-    def _write_caption_files(self, edited_tags: Mapping[int, Collection[str]]):
+    def _write_caption_files(
+        self,
+        edited_tags: Mapping[int, Collection[str]],
+        reset_generation: int | None = None,
+    ):
         """Write the caption files of the pictures a model just answered for.
 
         Args:
             edited_tags: The tags the model gave each picture, by picture id.
+            reset_generation: The tag reset the answers were made after. A
+                picture reset since then waits for its next answer.
         """
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -2432,7 +2438,9 @@ class Vault:
             self._path_mapper if self._path_mapper is not None else PathMapper()
         )
         sync_picture_sidecars(
-            SimpleNamespace(vault=self, path_mapper=effective_mapper), edited_tags
+            SimpleNamespace(vault=self, path_mapper=effective_mapper),
+            edited_tags,
+            reset_generation=reset_generation,
         )
 
     def _on_task_completed(self, task, error):
@@ -2641,7 +2649,10 @@ class Vault:
             return
 
         if task.type == "TagTask":
-            self._write_caption_files({pic_id: tags for _, pic_id, _, tags in changed})
+            self._write_caption_files(
+                {pic_id: tags for _, pic_id, _, tags in changed},
+                result.get("reset_generation"),
+            )
             self._notify_worker_ids_processed(TaskType.TAGGER, changed)
             picture_ids = [pic_id for _, pic_id, _, _ in changed]
             if picture_ids:

@@ -7232,7 +7232,9 @@ and updates `file_path` on the existing row instead.
   gives the other members, caption tags an import puts on a known picture, and
   folder names taken as tags. Tags or a description a model has yet to fill in
   (a pending sentinel) are not written: the file keeps the old text until the
-  answer is stored, and for good if none comes. A picture's recorded
+  answer is stored, and for good if none comes. A retag that lands after a
+  change but before its file is written holds the file back the same way
+  (`tag_resets`). A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
   never recorded, or a recorded one whose mtime changed since it was read or
   written (`changed_since_recorded`: edited outside PixlStash), is left for
