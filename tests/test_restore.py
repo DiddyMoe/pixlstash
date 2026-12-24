@@ -773,6 +773,30 @@ def test_full_restore_drops_a_missing_source_picture(server):
     assert kept is not None and kept.source_picture_id is None
 
 
+def test_filling_the_likeness_frontier_reads_only_picture_ids(server):
+    """A restore fills it for every picture at once; whole rows would hold each
+    picture's embeddings in memory."""
+    picture = _add_picture(server, filename="frontier.jpg")
+
+    def fill(session):
+        statements: list[str] = []
+        connection = session.connection()
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(connection, "before_cursor_execute", record)
+        PictureLikenessFrontier.ensure_all(session)
+        filled = session.exec(select(PictureLikenessFrontier.picture_id_a)).all()
+        return statements, filled
+
+    statements, filled = server.vault.db.run_task(fill)
+
+    assert filled == [picture.id]
+    assert statements
+    assert [s for s in statements if "embedding" in s] == []
+
+
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     """A locked set's membership cannot change, so restore keeps the row of a
     picture it holds though the file is missing; a loose one is still dropped."""
