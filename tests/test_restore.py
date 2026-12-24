@@ -1695,10 +1695,11 @@ def test_restore_picture_whose_stack_or_source_was_removed_since(server):
     restored = [_get_picture(server, pic.id) for pic in pics]
     assert [p.description for p in restored] == ["orig"] * 3
     # A live stack is restored; a removed one leaves the picture where it is.
+    # The live stack had no cover at 7 and 4, so it is put in order.
     assert [(p.stack_id, p.stack_position) for p in restored] == [
         (None, None),
-        (live_stack, 7),
-        (live_stack, 4),
+        (live_stack, 1),
+        (live_stack, 0),
     ]
     assert restored[2].source_picture_id is None
 
