@@ -134,6 +134,7 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import has_icloud_placeholder
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -1546,6 +1547,9 @@ def file_location_is_unreachable(
     now, is therefore unreachable too. Mounts below the image root are not
     recorded.
 
+    A file iCloud Drive moved off this computer is unreachable as well (see
+    :func:`~pixlstash.utils.media_files.has_icloud_placeholder`).
+
     Args:
         file_path: Absolute path the file should be at.
         roots: The library folders: the image root and
@@ -1568,6 +1572,13 @@ def file_location_is_unreachable(
             "treating the file as unreachable, not deleted",
             file_path,
             away,
+        )
+        return True
+    if has_icloud_placeholder(target):
+        logger.debug(
+            "%s is in iCloud and not on this computer; treating the file as "
+            "unreachable, not deleted",
+            file_path,
         )
         return True
     try:
@@ -1752,7 +1763,8 @@ def remove_picture_files(
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
                 "path=%s (its library folder, or a link target's folder, is "
-                "missing or empty, or a folder on its path cannot be read - "
+                "missing or empty, a folder on its path cannot be read, or it "
+                "is only in iCloud - "
                 "unplugged drive, network share or permissions?) "
                 "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
