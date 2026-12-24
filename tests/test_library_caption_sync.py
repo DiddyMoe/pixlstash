@@ -926,7 +926,7 @@ def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
                 session.flush()
             for position, pic_id in enumerate(ids.values()):
                 pic = session.get(Picture, pic_id)
-                pic.pixel_sha = f"same-pixels-{where}"
+                pic.pixel_sha, pic.size_bytes = f"same-pixels-{where}", 80
                 if stack is not None:
                     pic.stack_id, pic.stack_position = stack.id, position
             session.commit()
