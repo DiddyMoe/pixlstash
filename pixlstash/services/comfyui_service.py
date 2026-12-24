@@ -11,6 +11,7 @@ exception to the origin-aware event envelope; its contract is documented on the
 function itself and in ``docs/backend_architecture.md`` §15. Preserve it exactly.
 """
 
+import errno
 import functools
 import ipaddress
 import json
@@ -19,6 +20,7 @@ import ntpath
 import os
 import posixpath
 import re
+import sys
 import threading
 import time
 import uuid
@@ -115,6 +117,12 @@ VHS_FILES_KEY = "gifs"
 # with ``allow_redirects=False``: a redirect followed takes the environment's
 # proxy again.
 NO_PROXY = {"http": None, "https": None, "all": None}
+
+MAC_LOCAL_NETWORK_ADVICE = (
+    "macOS 15 and later may be blocking PixlStash. Allow it in System Settings, "
+    "Privacy & Security, Local Network, and try again. If that is not it, check "
+    "that the other computer is on and ComfyUI is running."
+)
 
 # How many followed prompts' endings are kept for GET /workflows/runs/{id}.
 MAX_RUN_OUTCOMES = 500
@@ -2913,6 +2921,25 @@ def comfyui_listens_on_network(argv) -> bool | None:
     return False
 
 
+def mac_local_network_advice(exc: BaseException) -> str | None:
+    """What to do when macOS may have refused the connection behind *exc*.
+
+    From macOS 15 an app without the Local Network permission gets
+    ``EHOSTUNREACH`` for another computer on the network, also while the question
+    is still on screen. A computer that is off gives the same error, so the text
+    only says "may". ``None`` for any other error or platform.
+    """
+    if sys.platform != "darwin":
+        return None
+    # requests and urllib3 each wrap the socket's own error.
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OSError) and cause.errno == errno.EHOSTUNREACH:
+            return MAC_LOCAL_NETWORK_ADVICE
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
 def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
     """Whether ComfyUI answers at *url*, asked from this server.
 
@@ -2963,10 +2990,11 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
         return result
     except requests.RequestException as exc:
         logger.info("ComfyUI probe of %s: %s", base, exc)
-        result["detail"] = (
-            f"Nothing answered at {where}. Check that ComfyUI is running and "
-            "that the port matches the one in its console."
+        advice = mac_local_network_advice(exc) or (
+            "Check that ComfyUI is running and that the port matches the one in "
+            "its console."
         )
+        result["detail"] = f"Nothing answered at {where}. {advice}"
         return result
     try:
         stats = response.json() if response.status_code == 200 else None

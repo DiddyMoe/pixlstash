@@ -5,7 +5,9 @@ reported as *unchecked*, never as passing and never as missing, because a
 spurious "missing model" blocks a run that would have worked.
 """
 
+import errno
 import json
+import sys
 
 import pytest
 import requests
@@ -3344,6 +3346,24 @@ def test_an_object_info_timeout_is_not_said_as_unreachable(monkeypatch, failure,
     )
     with pytest.raises(RuntimeError, match=said):
         fetch_object_info("http://c")
+
+
+def test_an_unreachable_object_info_names_the_mac_setting_that_can_block_it(
+    monkeypatch,
+):
+    """The same permission stops every request to ComfyUI, not only the
+    address check."""
+
+    def refused(*args, **kwargs):
+        raise OSError(errno.EHOSTUNREACH, "No route to host")
+
+    monkeypatch.setattr("urllib3.util.connection.create_connection", refused)
+    for platform, named in (("darwin", True), ("linux", False)):
+        monkeypatch.setattr(sys, "platform", platform)
+        with pytest.raises(RuntimeError, match="Could not reach ComfyUI at") as failed:
+            fetch_object_info("http://192.0.2.21:8188")
+        said = "System Settings, Privacy & Security, Local Network" in str(failed.value)
+        assert said is named, str(failed.value)
 
 
 def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(
