@@ -408,6 +408,18 @@ describe("useUpdatesSocket: faces moved in another window", () => {
       () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
     ],
     ["a project", () => (useProjectStore().projectViewMode = "project")],
+    // `/set/3?project=none`: a set's page has no person chosen.
+    [
+      'a set\'s "Not in a project" pictures',
+      () => {
+        Object.assign(useSelectionStore(), {
+          selectedCharacter: null,
+          selectedSet: 3,
+          selectedSetIds: [3],
+        });
+        useProjectStore().projectViewMode = "project";
+      },
+    ],
     [
       "the likeness to a person",
       () => (useSortStore().selectedSort = "CHARACTER_LIKENESS"),
@@ -427,6 +439,27 @@ describe("useUpdatesSocket: faces moved in another window", () => {
     expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
   });
 
+  // The filmstrip stays as it was opened, and closing it reads the grid again.
+  it("leave the refresh to the close of an open lightbox", () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    const isLightboxOpen = vi.fn(() => true);
+    connect({
+      gridContainer: ref({ isLightboxOpen, markLightboxDeferredRefresh }),
+    });
+    useSelectionStore().selectedCharacter = 42;
+    // A rename moves no picture, so it asks for no read.
+    receive({ ...moved, picture_ids: [] });
+    expect(markLightboxDeferredRefresh).not.toHaveBeenCalled();
+    receive(moved);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+
+    isLightboxOpen.mockReturnValue(false);
+    receive(moved);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
   it("offer none where faces do not decide the view, or nobody moved one", () => {
     connect();
     const selection = useSelectionStore();
@@ -434,6 +467,12 @@ describe("useUpdatesSocket: faces moved in another window", () => {
       selection.selectedCharacter = selected;
       receive(moved);
     }
+    // The Scrapheap is listed whole, also with a project still chosen.
+    selection.selectedCharacter = "SCRAPHEAP";
+    useProjectStore().projectViewMode = "project";
+    receive(moved);
+    useProjectStore().projectViewMode = "global";
+    selection.selectedCharacter = null;
     // A set's page leaves the filter out, and "In no set" asks for no person.
     useFilterStore().noCharacterFilter = true;
     receive(moved);
@@ -1014,12 +1053,12 @@ describe("vramOomNotice names the process holding the card", () => {
 
 describe("the view-changed pill while the tagger runs", () => {
   /** Mount the composable and hand back its API plus the stores it drives. */
-  function mountApi() {
+  function mountApi(gridContainer = ref(null)) {
     let api = null;
     host = mount({
       setup() {
         api = useUpdatesSocket({
-          gridContainer: ref(null),
+          gridContainer,
           refreshSidebar: vi.fn(),
           refreshSidebarPicturesDebounced: vi.fn(),
         });
@@ -1043,6 +1082,21 @@ describe("the view-changed pill while the tagger runs", () => {
     await host.vm.$nextTick();
     expect(tasksStore.taggingActive).toBe(false);
     expect([...wsStore.sortChangedExternalIds].sort()).toEqual([1, 2, 3]);
+  });
+
+  it("leaves the held ids to the close of a lightbox open when it ends", async () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    const { api, wsStore, tasksStore } = mountApi(
+      ref({ isLightboxOpen: () => true, markLightboxDeferredRefresh }),
+    );
+    tasksStore.workerSnapshots = { TagTask: { active: true, total: 800 } };
+    await host.vm.$nextTick();
+    api.onFlagSortChanged([1, 2]);
+
+    tasksStore.workerSnapshots = { TagTask: { active: false, total: 800 } };
+    await host.vm.$nextTick();
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
   });
 
   it("raises the pill at once for a tag edit made in another window", async () => {

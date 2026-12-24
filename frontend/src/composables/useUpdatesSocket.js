@@ -597,7 +597,7 @@ export function useUpdatesSocket({
           facesDecideTheView()
         ) {
           // Moved by hand: offered at once, also while the tagger runs.
-          wsStore.addSortChangedExternalIds(payload.picture_ids);
+          offerRefresh(payload.picture_ids);
         }
         // A sheet's panels join their person only once face extraction has
         // read them, after the Studio's own re-read: its cast card follows.
@@ -966,6 +966,17 @@ export function useUpdatesSocket({
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
 
+  /** Raise the pill, or leave the change to the lightbox's close: no pill
+   *  under an open one, as in useGridRealtimeSync. */
+  function offerRefresh(ids) {
+    if (!ids?.length) return;
+    if (gridApi.isLightboxOpen()) {
+      gridApi.markLightboxDeferredRefresh();
+      return;
+    }
+    wsStore.addSortChangedExternalIds(ids);
+  }
+
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the
    *  pass ended) or is about to stop being observable (this composable is
@@ -975,7 +986,7 @@ export function useUpdatesSocket({
     if (!heldSortChangedIds.size) return;
     const ids = Array.from(heldSortChangedIds);
     heldSortChangedIds.clear();
-    wsStore.addSortChangedExternalIds(ids);
+    offerRefresh(ids);
   }
 
   /** Whether faces moved between people can change what the grid shows. */
@@ -983,20 +994,17 @@ export function useUpdatesSocket({
     // Measured against the faces the chosen person holds, in every view.
     if (sortStore.selectedSort === "CHARACTER_LIKENESS") return true;
     const current = selectionStore.selectedCharacter;
-    if (
-      current == null ||
-      selectionStore.selectedSet ||
-      String(current) === SCRAPHEAP_PICTURES_ID
-    ) {
-      return false;
-    }
+    // Listed whole, with no person and no project.
+    if (String(current) === SCRAPHEAP_PICTURES_ID) return false;
+    // A picture given to a person joins that person's projects, so it can
+    // enter or leave any view a project narrows, a set's too.
+    if (projectStore.projectViewMode === "project") return true;
+    if (current == null || selectionStore.selectedSet) return false;
     // One person, several, or Unassigned.
     if (String(current) !== ALL_PICTURES_ID) return true;
     return !!(
       filterStore.noCharacterFilter ||
-      selectionStore.selectedFolderFilter?.inbox ||
-      // A picture given to a person joins that person's projects.
-      projectStore.projectViewMode === "project"
+      selectionStore.selectedFolderFilter?.inbox
     );
   }
 
