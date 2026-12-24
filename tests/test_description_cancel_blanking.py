@@ -710,6 +710,7 @@ def test_a_description_a_person_writes_while_the_batch_runs_is_kept(
 
     class _EditedMidBatchWorkflow:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             def write(session):

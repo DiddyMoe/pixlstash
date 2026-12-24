@@ -1760,6 +1760,7 @@ def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str
                 format=None,
                 width=None,
                 height=None,
+                orientation=None,
                 description=None,
             )
         ]
