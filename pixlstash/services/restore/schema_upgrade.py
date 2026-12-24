@@ -29,6 +29,7 @@ from sqlalchemy.engine import URL
 
 from pixlstash import schema_compat
 from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
@@ -522,6 +523,10 @@ class SchemaUpgradeMixin:
         its file kept, have no live row to follow, and their old path is in no
         folder any more.
 
+        One deleted forever keeps its old path. The restore matches the
+        permanent-deletion ledger after this, and for a row without a content
+        hash that path is all the ledger can know it by.
+
         Args:
             connection: Open transaction on the scratch copy.
             pictures: The copy's picture rows by id.
@@ -541,9 +546,15 @@ class SchemaUpgradeMixin:
             for folder_id, home in homes.items()
             if folders[folder_id]["folder"] != home
         }
+        if not places:
+            return 0
+        deleted_paths, _ = self._load_deleted_file_index()
         table, moved = Picture.__table__, 0
         for pid, snap in pictures.items():
-            if snap["reference_folder_id"] not in places:
+            if (
+                snap["reference_folder_id"] not in places
+                or DeletedFileLog.hash_path(snap["file_path"]) in deleted_paths
+            ):
                 continue
             old, new = places[snap["reference_folder_id"]]
             changed = {
