@@ -10,11 +10,13 @@ import { StartStoppedError } from './ServerProcess';
  */
 export class ServerLane {
   private tail: Promise<void> = Promise.resolve();
-  /** Counts launches and quits; a turn with a lower number has been replaced. */
+  /** Goes up with every launch and on a quit; a turn with a lower number has been replaced. */
   private newest = 0;
   /** The number of the turn under way, null between turns. */
   private current: number | null = null;
   private lastLaunch: { number: number; outcome: Promise<void> } | null = null;
+  /** The app is quitting: no turn may begin any more. */
+  private closed = false;
 
   /** @param endStart Stops the server the turn under way is starting. */
   constructor(private readonly endStart: () => void) {}
@@ -40,6 +42,9 @@ export class ServerLane {
   run(job: () => Promise<void>): Promise<void> {
     const number = this.newest;
     const turn = this.tail.then(async () => {
+      // The app exits as soon as its server is gone, so file work that begins now
+      // could be cut off half way.
+      if (this.closed) throw new StartStoppedError();
       this.current = number;
       try {
         await job();
@@ -57,8 +62,17 @@ export class ServerLane {
     });
   }
 
-  /** End every start asked for so far. A quit calls this on its own. */
-  cancelStarts(): void {
+  /**
+   * For a quit: end the start under way and begin no other turn, whether it is
+   * waiting already or asked for later. A turn whose job has begun keeps running.
+   */
+  close(): void {
+    this.closed = true;
+    this.cancelStarts();
+  }
+
+  /** End every start asked for so far. */
+  private cancelStarts(): void {
     this.newest += 1;
     if (this.current !== null) this.endStart();
   }

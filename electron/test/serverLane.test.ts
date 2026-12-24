@@ -57,13 +57,44 @@ it('lets other work wait for the start before it, and runs on after a failure', 
   assert.deepEqual(log, ['launch starts', 'move']);
 });
 
-it('ends every start on a quit, with nothing to take their place', async () => {
-  const { serverLane, log, job } = lane();
+it('still does the file work of a launch that a newer one replaces', async () => {
+  const { serverLane, log, job, finish } = lane();
   const running = serverLane.launch(job('first'));
   await tick();
-  const waiting = serverLane.run(job('second'));
-  serverLane.cancelStarts();
-  await assert.rejects(running, StartStoppedError);
-  await assert.rejects(waiting, StartStoppedError);
+  const removed = serverLane.launch(async () => {
+    log.push('remove the pack');
+    await job('second')();
+  });
+  const newest = serverLane.launch(job('third'));
+  await tick();
+  finish();
+  await Promise.all([running, removed, newest]);
+  assert.deepEqual(log, ['first starts', 'remove the pack', 'third starts', 'third is up']);
+});
+
+it('ends the start under way on a quit, and begins no other turn', async () => {
+  const { serverLane, log, job } = lane();
+  const fileWork = (name: string) => async () => void log.push(name);
+  const running = serverLane.launch(job('first'));
+  await tick();
+  const waiting = [serverLane.run(fileWork('move')), serverLane.launch(fileWork('remove'))];
+  serverLane.close();
+  const later = [serverLane.run(fileWork('late move')), serverLane.launch(fileWork('late install'))];
+  for (const turn of [running, ...waiting, ...later]) await assert.rejects(turn, StartStoppedError);
   assert.deepEqual(log, ['first starts']);
+});
+
+it('lets the file work under way on a quit come to its end', async () => {
+  const { serverLane, log } = lane();
+  let copied: () => void = () => undefined;
+  const moving = serverLane.run(async () => {
+    log.push('move starts');
+    await new Promise<void>((resolve) => (copied = resolve));
+    log.push('move is done');
+  });
+  await tick();
+  serverLane.close();
+  copied();
+  await moving;
+  assert.deepEqual(log, ['move starts', 'move is done']);
 });

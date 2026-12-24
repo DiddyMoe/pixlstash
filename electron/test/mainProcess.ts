@@ -46,6 +46,9 @@ export const loaded: string[] = [];
 export const quits: true[] = [];
 /** What the window does with a page of the app; a test may make it slow or fail. */
 export const page = { load: async (): Promise<void> => undefined };
+/** The folder that is picked in a folder dialog. */
+export const folderDialog = { picked: '' };
+const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
 let mainWindow: FakeWindow;
 let menu: { label?: string; enabled?: boolean; click?: () => void }[] = [];
 
@@ -106,7 +109,16 @@ const electron: Record<string, unknown> = {
   },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }), createEmpty: () => ({}) },
   screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1280, height: 860 } }) },
-  dialog: { showErrorBox: (title: string, text: string) => void errorBoxes.push(`${title}: ${text}`) },
+  dialog: {
+    showErrorBox: (title: string, text: string) => void errorBoxes.push(`${title}: ${text}`),
+    showOpenDialog: async () => ({ canceled: false, filePaths: [folderDialog.picked] }),
+  },
+  ipcMain: {
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) =>
+      void handlers.set(channel, handler),
+    on: () => undefined,
+    removeHandler: (channel: string) => void handlers.delete(channel),
+  },
   session: {
     defaultSession: {
       on: () => undefined,
@@ -161,6 +173,13 @@ export function enableServerItem(): { enabled?: boolean; click: () => void } {
   const item = menu.find((entry) => entry.label === 'Enable server');
   assert.ok(item?.click, 'the tray has no "Enable server" item');
   return { enabled: item.enabled, click: item.click };
+}
+
+/** Call the main process from the page in the window, as the preload script does. */
+export async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
+  const handler = handlers.get(channel);
+  assert.ok(handler, `nothing handles ${channel}`);
+  return handler({ senderFrame: { url: loaded.at(-1) } }, ...args);
 }
 
 /** Close the window and open it again, as a click on the macOS dock icon does. */

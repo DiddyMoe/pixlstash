@@ -2651,7 +2651,7 @@ if (cliArgs !== null) {
     quitting = true;
     tray?.destroy();
     tray = null;
-    serverLane.cancelStarts();
+    serverLane.close();
     // Confirm the backend's process tree is gone BEFORE Electron exits. On
     // Windows the bundled python isn't reaped when we die, so a fire-and-forget
     // stop can orphan it holding resources\python locked - which then wedges the
