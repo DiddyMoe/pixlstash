@@ -1288,7 +1288,10 @@ def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, pat
     fails the files go too, or the library scan indexes them as pictures; a
     file the scan indexed first is the scan's picture and stays."""
     srv, client = owner_server
-    real = ImageUtils.create_picture_from_bytes
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
     written: list[str] = []
     scanned: list[int] = []
 
@@ -1316,9 +1319,7 @@ def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, pat
         real_insert(session, pictures)
         raise RuntimeError("test-insert-failure")
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(write_and_index_the_first)
-    )
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(write_and_index_the_first))
     monkeypatch.setattr(
         import_dedup_service, "insert_or_adopt_in_session", insert_then_fail
     )
