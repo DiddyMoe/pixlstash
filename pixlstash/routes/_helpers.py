@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from PIL import Image
 from sqlmodel import Session, select
+from sqlmodel.sql.expression import SelectOfScalar
 from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.routing import compile_path
@@ -24,81 +25,62 @@ from pixlstash.db_models import (
 )
 
 
-def picture_referenced_by_project(
+def projects_referencing_pictures(
     session: Session,
-    picture_id: int,
-    project_id: int,
+    picture_ids: SelectOfScalar[int],
     *,
     exclude_character_id: int | None = None,
     exclude_set_id: int | None = None,
-) -> bool:
-    """Return True if a character or picture set still assigned to ``project_id``
-    references ``picture_id``.
+) -> set[int]:
+    """The projects of every character and picture set that references one of
+    ``picture_ids``, a ``SELECT`` of picture ids.
 
     Used when a character or picture set is moved out of a project to decide
-    whether the picture's membership in the old project must be retained
+    whether a picture's membership in the old project must be retained
     (another entity still anchors it there) or can be removed.  The entity being
     moved is excluded from the check via ``exclude_character_id`` /
     ``exclude_set_id`` so it does not count as a reason to keep the picture.
 
-    Since issue #125 an entity may belong to several projects, so "still assigned
-    to ``project_id``" is read from the ``CharacterProjectMember`` /
-    ``PictureSetProjectMember`` join tables rather than the scalar primary-project
-    FK. Reading the FK here would drop a picture out of a project that one of its
-    entities is still (secondarily) a member of.
+    Since issue #125 an entity may belong to several projects, so its projects
+    are read from the ``CharacterProjectMember`` / ``PictureSetProjectMember``
+    join tables rather than the scalar primary-project FK. Reading the FK here
+    would drop a picture out of a project that one of its entities is still
+    (secondarily) a member of.
 
-    A person the picture still waits for (``pending_character_id``, until its
-    faces are read) counts like one with a face in it. All members of a stack
-    have the same projects, so what references one member counts for every one.
+    A person a picture still waits for (``pending_character_id``, until its
+    faces are read) counts like one with a face in it.
+
+    The ids stay in SQL, so a stack of any size binds no parameter per picture,
+    and no project is named, so SQLite starts from the pictures' few people and
+    sets and not from everyone in a project.
     """
-    picture = session.get(Picture, picture_id)
-    waits_for = {picture_id: picture.pending_character_id}
-    if picture.stack_id is not None:
-        # Deleted members are skipped here, not in the WHERE: SQLite may take the
-        # index on ``deleted`` for it and read the whole library.
-        members = session.exec(
-            select(Picture.id, Picture.pending_character_id, Picture.deleted).where(
-                Picture.stack_id == picture.stack_id
-            )
-        ).all()
-        waits_for.update(
-            {m.id: m.pending_character_id for m in members if not m.deleted}
-        )
-
-    # The pictures' few people and sets first: in one query with the project,
-    # SQLite reads every person or set of the project instead.
-    character_ids = set(waits_for.values())
-    character_ids.update(
-        session.exec(
-            select(Face.character_id).where(Face.picture_id.in_(waits_for))
-        ).all()
+    people = (
+        select(Face.character_id)
+        .where(Face.picture_id.in_(picture_ids))
+        .union(select(Picture.pending_character_id).where(Picture.id.in_(picture_ids)))
     )
-    character_ids -= {None, exclude_character_id}
-    if character_ids:
-        char_query = select(CharacterProjectMember.character_id).where(
-            CharacterProjectMember.character_id.in_(character_ids),
-            CharacterProjectMember.project_id == project_id,
+    of_people = select(CharacterProjectMember.project_id).where(
+        CharacterProjectMember.character_id.in_(people)
+    )
+    if exclude_character_id is not None:
+        of_people = of_people.where(
+            CharacterProjectMember.character_id != exclude_character_id
         )
-        if session.exec(char_query).first() is not None:
-            return True
 
-    set_ids = set(
-        session.exec(
+    of_sets = select(PictureSetProjectMember.project_id).where(
+        PictureSetProjectMember.set_id.in_(
             select(PictureSetMember.set_id).where(
-                PictureSetMember.picture_id.in_(waits_for)
+                PictureSetMember.picture_id.in_(picture_ids)
             )
-        ).all()
-    )
-    set_ids.discard(exclude_set_id)
-    if set_ids:
-        set_query = select(PictureSetProjectMember.set_id).where(
-            PictureSetProjectMember.set_id.in_(set_ids),
-            PictureSetProjectMember.project_id == project_id,
         )
-        if session.exec(set_query).first() is not None:
-            return True
+    )
+    if exclude_set_id is not None:
+        of_sets = of_sets.where(PictureSetProjectMember.set_id != exclude_set_id)
 
-    return False
+    return {
+        *session.exec(of_people.distinct()).all(),
+        *session.exec(of_sets.distinct()).all(),
+    }
 
 
 def require_hub(

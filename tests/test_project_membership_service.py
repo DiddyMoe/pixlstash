@@ -28,6 +28,7 @@ import tempfile
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -50,7 +51,11 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
 )
-from tests.utils import API_PREFIX, quiesce_background_work
+from tests.utils import (
+    API_PREFIX,
+    quiesce_background_work,
+    sqlite_variable_limit,
+)
 
 
 @pytest.fixture
@@ -89,7 +94,7 @@ def _make_anchor(session, kind, project_id, pic_id, name, face_index=0):
     Since issue #125 the assignment is written in both representations - the
     scalar primary-project FK *and* the membership join row - via
     ``set_character_projects`` / ``set_picture_set_projects``, because
-    ``picture_referenced_by_project`` now reads the join. A fixture that only set
+    ``projects_referencing_pictures`` now reads the join. A fixture that only set
     the FK would leave the anchor invisible and silently weaken every
     reference-aware retention assertion below.
 
@@ -703,3 +708,123 @@ def test_a_picture_that_waits_for_its_faces_stays_in_the_persons_project(server)
 
     memberships, project_id = _run(server, scenario)
     assert memberships == [{project_id}, {project_id}]
+
+
+def _stacks_in_a_leaving_set(server, sizes):
+    """Stacks of *sizes* pictures in one project, all in one picture set.
+
+    Returns the ids: ``(project_id, set_id, [[picture_id, …], …])``.
+    """
+
+    def seed(session):
+        project = Project(name="large")
+        leaving = PictureSet(name="leaving")
+        session.add_all([project, leaving])
+        session.flush()
+        set_picture_set_projects(session, leaving, [project.id])
+        stacks = []
+        for size in sizes:
+            stack = PictureStack(name="large")
+            session.add(stack)
+            session.flush()
+            pictures = [
+                Picture(
+                    file_path=f"large_{stack.id}_{position}.jpg",
+                    project_id=project.id,
+                    stack_id=stack.id,
+                    stack_position=position,
+                )
+                for position in range(size)
+            ]
+            session.add_all(pictures)
+            session.flush()
+            stacks.append([picture.id for picture in pictures])
+        for picture_id in (pid for stack in stacks for pid in stack):
+            session.add(PictureSetMember(set_id=leaving.id, picture_id=picture_id))
+            session.add(
+                PictureProjectMember(project_id=project.id, picture_id=picture_id)
+            )
+        session.commit()
+        return project.id, leaving.id, stacks
+
+    return _run(server, seed)
+
+
+def _take_set_out(session, project_id, set_id, picture_ids):
+    """Reconcile *picture_ids* after their set left the project, and return the
+    ones still in it."""
+    reconcile_entity_projects_change(
+        session,
+        picture_ids=picture_ids,
+        ensure_project_ids=[],
+        remove_project_ids=[project_id],
+        exclude_set_id=set_id,
+    )
+    session.commit()
+    return {pid for pid in picture_ids if project_id in _memberships(session, pid)}
+
+
+def test_a_large_stack_with_many_people_and_sets_follows_its_set_out(server):
+    """More pictures, people and sets in one stack than SQLite takes variables
+    in one statement."""
+    quiesce_background_work(server)
+    project_id, set_id, [picture_ids] = _stacks_in_a_leaving_set(server, [120])
+
+    def add_people_and_sets(session):
+        for picture_id in picture_ids:
+            for kind in ("character", "set"):
+                _make_anchor(session, kind, None, picture_id, f"{kind}-{picture_id}")
+        session.commit()
+
+    _run(server, add_people_and_sets)
+
+    with sqlite_variable_limit(server, 100):
+        kept = _run(server, _take_set_out, project_id, set_id, picture_ids)
+
+    assert kept == set()
+
+
+def test_what_keeps_a_stack_in_a_project_is_read_once_for_all_its_pictures(server):
+    """Once per picture made a stack of two thousand take half a minute."""
+    quiesce_background_work(server)
+    project_id, set_id, stacks = _stacks_in_a_leaving_set(server, [6, 4])
+    kept_stack, left_stack = stacks
+
+    def anchor_one_picture(session):
+        _make_anchor(session, "character", project_id, kept_stack[3], "staying")
+        session.commit()
+
+    _run(server, anchor_one_picture)
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        kept = _run(
+            server, _take_set_out, project_id, set_id, [*kept_stack, *left_stack]
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert kept == set(kept_stack)
+    assert len([sql for sql in statements if "FROM face" in sql]) == len(stacks)
+
+
+def test_a_deleted_picture_of_a_stack_keeps_only_itself_in_a_project(server):
+    """What holds it does not hold the pictures the grid still shows."""
+    quiesce_background_work(server)
+    project_id, set_id, [picture_ids] = _stacks_in_a_leaving_set(server, [3])
+
+    def delete_and_anchor_last(session):
+        session.get(Picture, picture_ids[-1]).deleted = True
+        _make_anchor(session, "set", project_id, picture_ids[-1], "staying")
+        session.commit()
+
+    _run(server, delete_and_anchor_last)
+
+    kept = _run(server, _take_set_out, project_id, set_id, picture_ids)
+
+    assert kept == {picture_ids[-1]}
