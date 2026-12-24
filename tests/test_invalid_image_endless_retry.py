@@ -853,6 +853,7 @@ def test_a_file_another_program_holds_is_left_for_a_later_sweep(
             format="jpg",
             width=64,
             height=64,
+            orientation=None,
             description=None,
         )
         limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
@@ -885,6 +886,7 @@ def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, sto
             format="jpg",
             width=64,
             height=64,
+            orientation=None,
             description=None,
         )
         registry = vault.db.unprocessable_images
