@@ -7475,6 +7475,11 @@ watch(
   (change) => {
     const ids = change?.ids ?? [];
     if (!ids.length) return;
+    // A read of these cards that is still under way may answer with the values
+    // from before this change, so it may no longer write them.
+    for (const id of ids) {
+      latestCardRefresh.set(getPictureId(id), ++cardRefreshSeq);
+    }
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
@@ -7778,8 +7783,9 @@ function invalidateThumbnailIndex(index) {
   );
 }
 
-// The newest read started for each card. Reads of one card can finish out of
-// order (two undos in a row each re-read it), so only the latest one may write.
+// The newest read started for each card, or the undo or redo that made older
+// reads of it out of date. Reads of one card can finish out of order (two undos
+// in a row each re-read it), so only the latest one may write.
 let cardRefreshSeq = 0;
 const latestCardRefresh = new Map();
 
@@ -7812,7 +7818,6 @@ async function refreshGridImage(imageId, options = {}) {
     force: options?.force === true,
   });
   if (latestCardRefresh.get(dId) !== seq) return;
-  latestCardRefresh.delete(dId);
   // Find the card again: a refetch that landed during the read rebuilt the
   // grid, so the old index may hold another picture, or this one may be gone.
   const idx = findCard();
@@ -7901,7 +7906,7 @@ const STACK_FACET_CHUNK = 200;
  * @param {boolean} [options.ratings] - also take `score` and `favourite` of the
  *   pictures read. Only for pictures this tab just changed on the server: a
  *   star given just before any other read may not be saved yet. A star or heart
- *   given during the read stays.
+ *   given during the read stays, and so does the result of a newer card read.
  * @returns {Promise<void>}
  */
 async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
@@ -7916,6 +7921,7 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
 
   const countByStackId = new Map();
   const ratingByPictureId = new Map();
+  const seq = ++cardRefreshSeq;
   // The rows as the read found them, to tell a rating given during the read
   // from one the read is meant to replace (as in refreshGridImage).
   const rowsBefore = new Map(
@@ -7970,7 +7976,8 @@ async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
       patch.stackCount = count;
     }
     const id = getPictureId(img?.id);
-    const rating = ratingByPictureId.get(id) ?? {};
+    const outdated = latestCardRefresh.get(id) > seq;
+    const rating = (!outdated && ratingByPictureId.get(id)) || {};
     for (const key of Object.keys(rating)) {
       if (rating[key] !== img[key] && img[key] === rowsBefore.get(id)?.[key]) {
         patch[key] = rating[key];

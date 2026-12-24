@@ -376,6 +376,119 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  /** Collapse the seeded stack; the cover takes over a heart and five stars. */
+  async function collapse(wrapper) {
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: COPY_IDS,
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+  }
+
+  /** Undo that collapse in this tab. The server's rows are as before it. */
+  async function undoCollapse(changedIds = [COVER_ID]) {
+    const operationStore = useOperationStore();
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes(`/pictures/${COVER_ID}/metadata`)) {
+        return Promise.resolve({
+          data: { id: COVER_ID, score: 3, favourite: false },
+        });
+      }
+      if (u.includes("/pictures/count"))
+        return Promise.resolve({ data: { count: 2 } });
+      if (u.includes("/pictures/stream"))
+        return Promise.resolve({ data: { pictures: seededPictures() } });
+      return Promise.resolve({ data: [] });
+    });
+    const operation = {
+      id: 9,
+      op_type: "stack.keep_cover_only",
+      target_type: "picture",
+      target_ids: [COVER_ID, ...COPY_IDS],
+      status: "undone",
+    };
+    apiPost.mockResolvedValue({
+      data: {
+        operations: [operation],
+        picture_ids: [...changedIds, ...COPY_IDS],
+        restored_picture_ids: COPY_IDS,
+      },
+    });
+    operationStore.canUndo = true;
+    operationStore.nextUndo = operation;
+    expect(await operationStore.undo()).not.toBeNull();
+  }
+
+  it("takes the heart and stars off the cover again on undo", async () => {
+    const wrapper = await mountGrid();
+    const [row] = stackRow(1);
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes("/pictures?")
+          ? [{ ...row, score: 5, favourite: true }]
+          : [],
+      }),
+    );
+    await collapse(wrapper);
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true),
+    );
+
+    await undoCollapse();
+
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+        score: 3,
+        favourite: false,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["the card", [COVER_ID]],
+    // Above 50 changed pictures the undo reads the whole grid again.
+    ["the whole grid", [COVER_ID, ...Array.from({ length: 50 }, (_, i) => 1000 + i)]],
+  ])(
+    "ignores a read of the covers that answers after the undo read %s",
+    async (_what, changedIds) => {
+      const wrapper = await mountGrid();
+      let answerRead;
+      apiGet.mockImplementation((url) =>
+        String(url ?? "").includes("/pictures?")
+          ? new Promise((resolve) => {
+              answerRead = resolve;
+            })
+          : Promise.resolve({ data: [] }),
+      );
+      await collapse(wrapper);
+      expect(answerRead).toBeTypeOf("function");
+
+      apiGet.mockClear();
+      await undoCollapse(changedIds);
+      await vi.waitFor(() =>
+        expect(gridQueryCount() > 0).toBe(changedIds.length > 50),
+      );
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+      const [row] = stackRow(1);
+      answerRead({ data: [{ ...row, score: 5, favourite: true }] });
+      // The badge shows that the late answer has landed.
+      await vi.waitFor(() =>
+        expect(getStackBadgeCount(cardFor(wrapper.vm, COVER_ID))).toBe(1),
+      );
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(3);
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBeFalsy();
+      wrapper.unmount();
+    },
+  );
+
   it("does not touch the grid at all when the count has not moved", async () => {
     const wrapper = await mountGrid();
     apiGet.mockClear();
