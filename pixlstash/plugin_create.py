@@ -288,13 +288,32 @@ def _has_fork_remote(directory: Path) -> bool:
     return "origin" in remotes and "upstream" in remotes
 
 
+def freshest_main(directory: Path) -> str | None:
+    """Return the main a pull request from *directory* is compared with.
+
+    ``upstream`` first, because a fork's own ``main`` is the copy that goes
+    stale. None when the checkout has neither.
+    """
+    for base in ("upstream/main", "origin/main"):
+        if (
+            subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+                cwd=directory,
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            return base
+    return None
+
+
 def start_branch(directory: Path, branch: str) -> None:
     """Create *branch* off the freshest main the checkout can see.
 
     Branching off ``HEAD`` would be right for a clone made a second ago and
     wrong for the reused checkout that made last month's plugin, where it
-    quietly bases the pull request on a stale main. ``upstream`` first, because
-    a fork's own ``main`` is the copy that goes stale.
+    quietly bases the pull request on a stale main.
     """
     # Checked before branching rather than left to git, because reusing a
     # checkout is a supported gesture and this is what it hits on the second
@@ -315,19 +334,8 @@ def start_branch(directory: Path, branch: str) -> None:
             "--branch to use another name."
         )
     subprocess.run(["git", "fetch", "--all", "--quiet"], cwd=directory, check=False)
-    for base in ("upstream/main", "origin/main"):
-        if (
-            subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
-                cwd=directory,
-                capture_output=True,
-                check=False,
-            ).returncode
-            == 0
-        ):
-            _run(["git", "switch", "-c", branch, base], cwd=directory)
-            return
-    _run(["git", "switch", "-c", branch], cwd=directory)
+    base = freshest_main(directory)
+    _run(["git", "switch", "-c", branch, *([base] if base else [])], cwd=directory)
 
 
 def git_identity(directory: Path) -> str | None:
@@ -1123,24 +1131,20 @@ def commit(submission: Submission, message: str) -> None:
     # Nothing new to commit is normal after a push that failed, or a commit
     # made by hand. It is only wrong when the branch does not carry the plugin,
     # and a clone of one branch has no main to tell that by.
-    mains = _run(
-        ["git", "for-each-ref", "--format=%(refname)", "refs/remotes/*/main"],
-        cwd=submission.checkout,
-    ).split()
-    if not mains:
+    main = freshest_main(submission.checkout)
+    if main is None:
         raise PluginError(
             f"nothing to commit in {relative}, and there is no main here to "
             f"compare {submission.branch} with. Get it with "
             "`git fetch origin main:refs/remotes/origin/main`, then try again."
         )
     if not _run(
-        ["git", "rev-list", "--max-count=1", "HEAD", "--not", *mains]
-        + ["--", relative],
+        ["git", "rev-list", "--max-count=1", "HEAD", "--not", main, "--", relative],
         cwd=submission.checkout,
     ).strip():
         raise PluginError(
             f"nothing to commit in {relative}: {submission.branch} has no "
-            "change to it that is not on main already."
+            f"change to it that is not on {main} already."
         )
 
 

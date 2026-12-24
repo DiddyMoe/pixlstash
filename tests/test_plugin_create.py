@@ -1258,6 +1258,30 @@ def test_committing_nothing_says_so_rather_than_making_an_empty_commit(
         plugin_create.commit(submission, "Add edge_glow")
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_plugin_that_only_the_forks_own_main_has_is_still_submitted(git_checkout):
+    """The pull request goes to upstream, so upstream's main is what counts."""
+
+    def git(*arguments: str) -> None:
+        subprocess.run(["git", *arguments], cwd=git_checkout, check=True)
+
+    git("update-ref", "refs/remotes/upstream/main", "HEAD")
+    git("switch", "-q", "-c", "add-edge_glow")
+    folder = git_checkout / "plugins" / "image" / "edge_glow"
+    folder.mkdir(parents=True)
+    (folder / "edge_glow.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "plugins/image/edge_glow")
+    git("commit", "-q", "-m", "Add edge_glow")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    submission = plugin_create.find_submission(git_checkout)
+    plugin_create.commit(submission, "Add edge_glow")
+
+    git("update-ref", "refs/remotes/upstream/main", "HEAD")
+    with pytest.raises(PluginError, match="not on upstream/main already"):
+        plugin_create.commit(submission, "Add edge_glow")
+
+
 def test_missing_tools_reports_what_this_interpreter_really_lacks(tmp_path):
     """Run against a real interpreter, since the point is not trusting exit codes."""
     submission = plugin_create.Submission(
