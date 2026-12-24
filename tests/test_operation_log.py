@@ -819,6 +819,26 @@ def test_summaries_count_one_picture_or_many_in_plain_words(client, server):
     assert summary("stacks.create") == "Stacked 2 pictures"
 
 
+def test_project_summaries_say_what_happened_in_plain_words(client, server):
+    """The undo notice once read "Changed project membership (add)"."""
+    one, two = _upload(client), _upload(client)
+    created = client.post(f"{API}/projects", json={"name": "plain-words"})
+    project_id = created.json()["id"]
+
+    def summary_of(project, mode, *ids):
+        response = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": ids, "project_id": project, "mode": mode},
+        )
+        assert response.status_code == 200, response.text
+        return _operations(server, op_type="pictures.project")[0]["summary"]
+
+    assert summary_of(project_id, "add", one, two) == "Added 2 pictures to a project"
+    assert summary_of(project_id, "remove", one) == "Removed 1 picture from a project"
+    assert summary_of(project_id, "set", one) == "Added 1 picture to a project"
+    assert summary_of(None, "set", one, two) == "Removed 2 pictures from all projects"
+
+
 def test_set_membership_is_recorded_and_undone(client, server):
     """The membership facet, end to end through the real endpoints."""
     picture_id = _upload(client)

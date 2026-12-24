@@ -360,6 +360,16 @@ def _rotate_summary(direction: str):
     return build
 
 
+def _project_summary(mode: str, project_id: int | None, count: int) -> str:
+    """Say what a project change did. ``set`` with a project adds, as ``add``."""
+    phrase = operation_log_service.pictures_phrase(count)
+    if project_id is None:
+        return f"Removed {phrase} from all projects"
+    if mode == "remove":
+        return f"Removed {phrase} from a project"
+    return f"Added {phrase} to a project"
+
+
 def _parse_scrapheap_ids(payload: dict | None) -> list[int] | None:
     """Parse the scrapheap id selection from a request body.
 
@@ -685,8 +695,7 @@ def register_routes(router, server):
                 op_type="pictures.project",
                 picture_ids=picture_ids,
                 expand_stacks=True,
-                summary=f"Changed project membership ({mode}) for "
-                f"{operation_log_service.pictures_phrase(len(picture_ids))}",
+                summary=_project_summary(mode, project_id_value, len(picture_ids)),
                 **operation_log_service.request_context(request),
             )
         )
