@@ -546,14 +546,27 @@ def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(
         project = Project(name="waiting")
         person = Character(name="waiting")
         stack = PictureStack(name="waiting")
+        reviewed = PictureStack(name="reviewed")
         names = ("read", "waiting", "stacked", "stacked_no_face", "no_face")
+        names += ("named", "beside_named")
         pictures = {name: Picture(file_path=f"{name}.jpg") for name in names}
-        session.add_all([project, person, stack, *pictures.values()])
+        session.add_all([project, person, stack, reviewed, *pictures.values()])
         session.flush()
         set_character_projects(session, person, [project.id])
         for position, name in enumerate(("stacked", "stacked_no_face")):
             pictures[name].stack_id = stack.id
             pictures[name].stack_position = position
+        for position, name in enumerate(("named", "beside_named")):
+            pictures[name].stack_id = reviewed.id
+            pictures[name].stack_position = position
+        named_face = Face(
+            picture_id=pictures["named"].id,
+            frame_index=0,
+            face_index=0,
+            character_id=person.id,
+            bbox=[0, 0, 10, 10],
+        )
+        session.add(named_face)
         session.add(
             Face(
                 picture_id=pictures["read"].id,
@@ -567,9 +580,10 @@ def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(
                 Face(picture_id=pictures[name].id, frame_index=0, face_index=-1)
             )
         session.commit()
-        return project.id, person.id, {name: pictures[name].id for name in names}
+        ids = {name: pictures[name].id for name in names}
+        return project.id, person.id, named_face.id, ids
 
-    project_id, person_id, ids = _run(server, seed)
+    project_id, person_id, named_face_id, ids = _run(server, seed)
 
     def joined():
         return {
@@ -599,6 +613,16 @@ def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(
     undone = client.post(f"{API_PREFIX}/operations/undo")
     assert undone.status_code == 200, undone.text
     assert joined() == set()
+
+    # The named face is the person's already; the picture beside it waits.
+    reviewed = client.post(
+        f"{API_PREFIX}/characters/{person_id}/faces",
+        json={
+            "face_assignments": [{"picture_id": ids["named"], "face_id": named_face_id}]
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    assert joined() == {"named", "beside_named"}
 
 
 def _waiting_picture(session, person, project, name):
@@ -645,25 +669,37 @@ def test_a_picture_that_waits_for_its_faces_follows_the_person_to_another_projec
 
 
 def test_a_picture_that_waits_for_its_faces_stays_in_the_persons_project(server):
-    """A set that leaves the project does not take the person's picture along."""
+    """A set that leaves the project does not take the person's picture along,
+    nor the picture without a face that is stacked with it."""
 
     def scenario(session):
         project = Project(name="kept")
         person = Character(name="staying")
-        session.add_all([project, person])
+        stack = PictureStack(name="staying")
+        session.add_all([project, person, stack])
         session.flush()
         set_character_projects(session, person, [project.id])
         picture = _waiting_picture(session, person, project, "staying")
+        beside = Picture(file_path="beside.jpg", project_id=project.id)
+        session.add(beside)
+        session.flush()
+        session.add(PictureProjectMember(project_id=project.id, picture_id=beside.id))
+        session.add(Face(picture_id=beside.id, frame_index=0, face_index=-1))
+        for position, member in enumerate((picture, beside)):
+            member.stack_id = stack.id
+            member.stack_position = position
         set_id = _make_anchor(session, "set", project.id, picture.id, "leaving")
+        session.add(PictureSetMember(set_id=set_id, picture_id=beside.id))
+        session.flush()
         reconcile_entity_projects_change(
             session,
-            picture_ids=[picture.id],
+            picture_ids=[picture.id, beside.id],
             ensure_project_ids=[],
             remove_project_ids=[project.id],
             exclude_set_id=set_id,
         )
         session.flush()
-        return _memberships(session, picture.id), project.id
+        return [_memberships(session, p.id) for p in (picture, beside)], project.id
 
     memberships, project_id = _run(server, scenario)
-    assert memberships == {project_id}
+    assert memberships == [{project_id}, {project_id}]

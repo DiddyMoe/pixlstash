@@ -7,7 +7,6 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from PIL import Image
-from sqlalchemy import or_
 from sqlmodel import Session, select
 from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -17,11 +16,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
-    Character,
     CharacterProjectMember,
     Face,
     Picture,
-    PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
 )
@@ -51,47 +48,55 @@ def picture_referenced_by_project(
     entities is still (secondarily) a member of.
 
     A person the picture still waits for (``pending_character_id``, until its
-    faces are read) counts like one with a face in it.
+    faces are read) counts like one with a face in it. All members of a stack
+    have the same projects, so what references one member counts for every one.
     """
-    char_query = (
-        select(Character.id)
-        .join(
-            CharacterProjectMember,
-            CharacterProjectMember.character_id == Character.id,
+    picture = session.get(Picture, picture_id)
+    waits_for = {picture_id: picture.pending_character_id}
+    if picture.stack_id is not None:
+        # Deleted members are skipped here, not in the WHERE: SQLite may take the
+        # index on ``deleted`` for it and read the whole library.
+        members = session.exec(
+            select(Picture.id, Picture.pending_character_id, Picture.deleted).where(
+                Picture.stack_id == picture.stack_id
+            )
+        ).all()
+        waits_for.update(
+            {m.id: m.pending_character_id for m in members if not m.deleted}
         )
-        .where(
-            or_(
-                Character.id.in_(
-                    select(Face.character_id).where(Face.picture_id == picture_id)
-                ),
-                Character.id.in_(
-                    select(Picture.pending_character_id).where(Picture.id == picture_id)
-                ),
-            ),
+
+    # The pictures' few people and sets first: in one query with the project,
+    # SQLite reads every person or set of the project instead.
+    character_ids = set(waits_for.values())
+    character_ids.update(
+        session.exec(
+            select(Face.character_id).where(Face.picture_id.in_(waits_for))
+        ).all()
+    )
+    character_ids -= {None, exclude_character_id}
+    if character_ids:
+        char_query = select(CharacterProjectMember.character_id).where(
+            CharacterProjectMember.character_id.in_(character_ids),
             CharacterProjectMember.project_id == project_id,
         )
-    )
-    if exclude_character_id is not None:
-        char_query = char_query.where(Character.id != exclude_character_id)
-    if session.exec(char_query).first() is not None:
-        return True
+        if session.exec(char_query).first() is not None:
+            return True
 
-    set_query = (
-        select(PictureSet.id)
-        .join(PictureSetMember, PictureSetMember.set_id == PictureSet.id)
-        .join(
-            PictureSetProjectMember,
-            PictureSetProjectMember.set_id == PictureSet.id,
-        )
-        .where(
-            PictureSetMember.picture_id == picture_id,
+    set_ids = set(
+        session.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id.in_(waits_for)
+            )
+        ).all()
+    )
+    set_ids.discard(exclude_set_id)
+    if set_ids:
+        set_query = select(PictureSetProjectMember.set_id).where(
+            PictureSetProjectMember.set_id.in_(set_ids),
             PictureSetProjectMember.project_id == project_id,
         )
-    )
-    if exclude_set_id is not None:
-        set_query = set_query.where(PictureSet.id != exclude_set_id)
-    if session.exec(set_query).first() is not None:
-        return True
+        if session.exec(set_query).first() is not None:
+            return True
 
     return False
 

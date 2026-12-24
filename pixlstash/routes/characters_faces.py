@@ -442,13 +442,8 @@ def create_router(server) -> APIRouter:
                 # onto the person does: nothing joins them once a face is found.
                 joined = {int(face.picture_id) for face in unique_faces}
                 joined.update(waiting_picture_ids)
-                # A stack moves as a unit, its members without a face too.
-                joined.update(
-                    set(expand_picture_ids_to_stacks(session, joined)).intersection(
-                        selection_picture_ids
-                    )
-                )
-                assigned_picture_ids = sorted(joined)
+                # A stack moves as a unit, its members without a new face too.
+                assigned_picture_ids = expand_picture_ids_to_stacks(session, joined)
                 project_ids = character_project_ids(session, character_id)
                 if assigned_picture_ids and project_ids:
                     reconcile_entity_projects_change(
