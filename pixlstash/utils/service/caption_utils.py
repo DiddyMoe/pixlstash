@@ -8,7 +8,11 @@ from collections.abc import Collection, Mapping
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.tag import description_caption_content, is_tag_sentinel
+from pixlstash.db_models.tag import (
+    description_caption_content,
+    is_description_sentinel,
+    is_tag_sentinel,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
@@ -298,6 +302,9 @@ def sync_picture_sidecar(
       picture, every other tag follows the file.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
+    - While a model has yet to fill in a cleared kind, its file is left alone.
+      The task that stores the answer writes it; if none comes, the file
+      still holds the old text rather than nothing.
 
     A reference picture follows its folder's toggles and suffixes; a managed
     picture follows the library's own (`LibrarySettings`). Early-exits when
@@ -343,9 +350,14 @@ def sync_picture_sidecar(
 
         dirty = False
 
+        # A retag clears all tags, or only those of the face crops. A caller
+        # that edited tags has them written all the same.
+        tags_pending = not edited_tags and any(
+            is_tag_sentinel(row.tag) for row in tag_rows
+        )
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
-        if rf.sync_tags:
+        if rf.sync_tags and not tags_pending:
             recorded = recorded_sidecar(image_path, pic_db.tags_file)
             if (
                 edited_tags
@@ -416,7 +428,7 @@ def sync_picture_sidecar(
                 pic_db.tags_file_mtime = new_mtime
                 dirty = True
 
-        if rf.sync_descriptions:
+        if rf.sync_descriptions and not is_description_sentinel(pic_db.description):
             description = description_caption_content(pic_db.description)
             target = writeback_target(
                 image_path,

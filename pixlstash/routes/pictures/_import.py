@@ -60,6 +60,7 @@ from pixlstash.db_models.project import Project
 from pixlstash.services.library_settings_service import caption_read_plan
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -1015,13 +1016,13 @@ def register_routes(router, server):
                         replace_ids: set[int],
                     ):
                         if not mapping:
-                            return []
+                            return {}
                         pics = session.exec(
                             select(Picture)
                             .where(Picture.id.in_(list(mapping.keys())))
                             .where(Picture.deleted.is_(False))
                         ).all()
-                        changed_ids = []
+                        edited_tags = {}
                         replaced_ids = []
                         with invalidate_on_anomaly_change(
                             session,
@@ -1093,18 +1094,30 @@ def register_routes(router, server):
                                         )
                                         changed = True
                                 if changed:
-                                    changed_ids.append(pic.id)
+                                    edited_tags[pic.id] = (
+                                        tag_values | existing_values
+                                        if pic.id in replace_ids
+                                        else tag_values
+                                    )
                         session.commit()
                         vault.db.tag_resets.mark_reset(replaced_ids)
-                        return changed_ids
+                        return edited_tags
 
-                    tagged_ids = vault.db.run_task(
+                    edited_tags = vault.db.run_task(
                         apply_sidecar_tags,
                         picture_id_sidecar_tags,
                         duplicate_picture_id_set,
                     )
-                    if tagged_ids:
-                        vault.notify(EventType.CHANGED_TAGS, tagged_ids)
+                    if edited_tags:
+                        vault.notify(EventType.CHANGED_TAGS, list(edited_tags))
+                        # The vault this import runs on, not the server's
+                        # current one: they differ after a library switch.
+                        sync_picture_sidecars(
+                            SimpleNamespace(
+                                vault=vault, path_mapper=server.path_mapper
+                            ),
+                            edited_tags,
+                        )
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")

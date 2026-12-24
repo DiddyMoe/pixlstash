@@ -7225,7 +7225,14 @@ and updates `file_path` on the existing row instead.
   replaces them; in a reference folder, which reads on first indexing, a new
   file still replaces them, #1361), an unset suffix is detected over the walked
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
-  managed picture's edits back by the same settings. A picture's recorded
+  managed picture's edits back by the same settings.
+  What PixlStash changes itself goes through `sync_picture_sidecars` after its
+  commit: the answers of the tagger and the captioner, once per completed batch
+  (`Vault._write_caption_files`), the tags a stack verdict or keep-cover-only
+  gives the other members, caption tags an import puts on a known picture, and
+  folder names taken as tags. Tags or a description a model has yet to fill in
+  (a pending sentinel) are not written: the file keeps the old text until the
+  answer is stored, and for good if none comes. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
   never recorded, or a recorded one whose mtime changed since it was read or
   written (`changed_since_recorded`: edited outside PixlStash), is left for

@@ -7,16 +7,20 @@ reconcile pass, ``sync_picture_sidecar``'s write-back, and a settings route
 that mirrors ``PATCH /reference-folders/{folder_id}``.
 """
 
+import itertools
 import json
 import os
 import tempfile
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Picture, PictureStack, Tag
+from pixlstash.db_models.dedup import DedupGroup, DedupGroupMember
 from pixlstash.db_models.folder_mapping_commit import (
     STATE_DEFERRED,
     FolderMappingCommit,
@@ -25,17 +29,28 @@ from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
+from pixlstash.services import dedup_tier_service
+from pixlstash.services.dedup_tier_service import TierPolicy
+from pixlstash.services.folder_structure_commit_service import (
+    Assignment,
+    apply_local_mapping,
+    apply_mapping,
+)
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
     get_caption_sync,
     seed_caption_suffixes,
 )
+from pixlstash.services.tag_prediction_service import reset_pictures_tags
 from pixlstash.tasks import TaskType
+from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.service import caption_utils
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import authz_enforcing, remote_host_ops
+from tests.utils import authz_enforcing, remote_host_ops, wait_for_import_task
 
 API = "/api/v1"
 _CAPTIONS = f"{API}/server-config/captions"
@@ -44,7 +59,10 @@ _CONFLICTING_FINDERS = (
     TaskType.REFERENCE_FOLDER_SCAN,
     TaskType.MISSING_FILE_PURGE,
     TaskType.TAGGER,
+    TaskType.DESCRIPTION,
 )
+# Green and blue of the pictures `_captioned` makes: no two are alike.
+_shades = itertools.product(range(256), repeat=2)
 
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
 
@@ -520,3 +538,387 @@ def test_a_reference_folder_cannot_be_given_one_suffix_for_both(env):
             },
         )
         assert made.status_code == 400 and "share a suffix" in made.text
+
+
+@contextmanager
+def _captioned(server, where, pictures):
+    """Pictures in *where* whose caption files PixlStash wrote, with sync on.
+
+    *where* is a folder in the library, or the absolute path of a reference
+    folder. *pictures* maps a name to its tags. Yields the folder, the ids by
+    name and a scan of that folder.
+    """
+    db = server.vault.db
+    folder = os.path.join(server.vault.image_root, where)
+    for name in pictures:
+        _make_image(os.path.join(folder, f"{name}.png"), (200, *next(_shades)))
+    folder_id = None
+    if os.path.isabs(where):
+
+        def add_folder(session: Session):
+            row = ReferenceFolder(folder=where, last_scanned=time.time())
+            session.add(row)
+            session.commit()
+            return row.id
+
+        folder_id = db.run_task(add_folder)
+
+    def scan():
+        if folder_id is None:
+            return _run_root_scan(server)
+        return ReferenceFolderScanTask(
+            database=db, folder_id=folder_id, folder_path=where, resolved_path=where
+        )._run_task()
+
+    def set_sync(on):
+        fields = dict(
+            sync_tags=on,
+            sync_descriptions=on,
+            tags_suffix="_tags.txt",
+            description_suffix="_caption.txt",
+        )
+        if folder_id is None:
+            return _set_sync(server, **fields)
+
+        def write(session: Session):
+            row = session.get(ReferenceFolder, folder_id)
+            for name, value in fields.items():
+                setattr(row, name, value)
+            session.commit()
+
+        return db.run_task(write)
+
+    set_sync(False)
+    scan()
+    ids = {}
+    for name, tags in pictures.items():
+        stored = os.path.join(where, f"{name}.png")
+        ids[name] = _picture(server, stored)[0]
+        _give(server, ids[name], *tags, description="An old text.")
+    set_sync(True)
+    try:
+        for name, tags in pictures.items():
+            sync_picture_sidecar(server, ids[name])
+            assert _beside(folder, name) == (sorted(tags), "An old text.")
+        yield SimpleNamespace(folder=folder, ids=ids, scan=scan, set_sync=set_sync)
+    finally:
+        set_sync(False)
+        if folder_id is not None:
+
+            def drop(session: Session):
+                for pic_id in ids.values():
+                    session.delete(session.get(Picture, pic_id))
+                session.delete(session.get(ReferenceFolder, folder_id))
+                session.commit()
+
+            db.run_task(drop)
+
+
+def _beside(folder, name):
+    """What the caption files of picture *name* say: sorted tags, description."""
+    with open(os.path.join(folder, f"{name}_tags.txt"), encoding="utf-8") as fh:
+        tags = sorted(tag.strip() for tag in fh.read().split(",") if tag.strip())
+    with open(os.path.join(folder, f"{name}_caption.txt"), encoding="utf-8") as fh:
+        return tags, fh.read().strip()
+
+
+def _stored(server, pic_id):
+    """What the database says of a picture: sorted tags, description."""
+
+    def read(session: Session):
+        tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic_id)).all()
+        return sorted(tags), session.get(Picture, pic_id).description
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+class _Models:
+    """Stands in for the tagger and the captioner. Answers by picture name."""
+
+    is_pixlstash_tagger_enabled = False
+    tagger_settings = {"active_description_plugin": "florence2"}
+
+    def __init__(self, answers):
+        self._answers = {f"{name}.png": answer for name, answer in answers.items()}
+
+    def active_plugin_name(self, engine_override=None):
+        return "acme_tagger"
+
+    def active_model_version(self, engine_override=None):
+        return "acme_tagger:v1"
+
+    def full_pass_input(self, image, engine_override=None):
+        return None
+
+    def pixlstash_tagger_image_size_quality_crop(self):
+        return 32
+
+    def whole_face_crop(self):
+        return False
+
+    def tag_quality_crops(self, items, **_kwargs):
+        return {}
+
+    def tag_images(self, image_paths, **_kwargs):
+        return {
+            path: list(self._answers[os.path.basename(path)]) for path in image_paths
+        }
+
+    def generate_batch(self, pictures, **_kwargs):
+        return {
+            pic.id: self._answers[os.path.basename(pic.file_path)] for pic in pictures
+        }
+
+    def estimate_vram_mb(self, count, plugin_name=None):
+        return 0
+
+
+def _run_model(server, task_class, ids, answers):
+    """Run one tagger or captioner batch and its completion, as the runner does."""
+
+    def read(session: Session):
+        rows = [session.get(Picture, ids[name]) for name in answers]
+        return [
+            SimpleNamespace(
+                id=pic.id, file_path=pic.file_path, description=pic.description
+            )
+            for pic in rows
+        ]
+
+    pictures = server.vault.db.run_immediate_read_task(read)
+    task = task_class(server.vault.db, _Models(answers), pictures)
+    task.run()
+    assert task.status == TaskStatus.COMPLETED, task.error
+    server.vault._on_task_completed(task, None)
+
+
+def test_an_edit_leaves_the_file_a_model_will_rewrite(env):
+    """A retag clears the tags at once and the tagger fills them in later, and
+    a new description works the same way. An edit of the other kind in between
+    wrote the cleared one out as an empty file. A retag of the face crops
+    clears only their tags, so that file lost those. A person who removes the
+    last tag still empties the file."""
+    server, owner = env["server"], env["owner"]
+    pictures = {
+        "retag": ["old"],
+        "crops": ["face", "old"],
+        "recaption": ["old"],
+        "bare": ["old"],
+    }
+    with _captioned(server, "pending", pictures) as made:
+        ids = made.ids
+        reset_pictures_tags(server.vault, [ids["retag"]])
+        edited = owner.patch(
+            f"{API}/pictures/{ids['retag']}", json={"description": "A new text."}
+        )
+        assert edited.status_code == 200, edited.text
+        assert _beside(made.folder, "retag") == (["old"], "A new text.")
+
+        _give(server, ids["crops"], "old", TAG_PENDING_SENTINEL)
+        edited = owner.patch(
+            f"{API}/pictures/{ids['crops']}", json={"description": "A new text."}
+        )
+        assert edited.status_code == 200, edited.text
+        assert _beside(made.folder, "crops") == (["face", "old"], "A new text.")
+
+        server.vault.reset_descriptions([ids["recaption"]])
+        edited = owner.post(
+            f"{API}/pictures/{ids['recaption']}/tags", json={"tag": "added"}
+        )
+        assert edited.status_code == 200, edited.text
+        assert _beside(made.folder, "recaption") == (
+            ["added", "old"],
+            "An old text.",
+        )
+
+        _give(server, ids["bare"], "old", TAG_PENDING_SENTINEL)
+        edited = owner.post(
+            f"{API}/pictures/tags/bulk_remove",
+            json={"picture_ids": [ids["bare"]], "tag": "old"},
+        )
+        assert edited.status_code == 200, edited.text
+        assert _beside(made.folder, "bare")[0] == []
+
+
+@pytest.mark.parametrize("owner_kind", ["library", "reference folder"])
+def test_the_taggers_answer_is_written_to_the_tags_file(env, tmp_path, owner_kind):
+    """A retag changed the tags and the file kept the old ones. The file is
+    written once the tagger has saved, and a scan then changes nothing. Tags
+    typed into the file meanwhile are kept beside the tagger's."""
+    server = env["server"]
+    where = "retag" if owner_kind == "library" else str(tmp_path)
+    pictures = {"cat": ["old"], "typed": ["old"], "nothing": ["old"]}
+    with _captioned(server, where, pictures) as made:
+        ids = made.ids
+        reset_pictures_tags(server.vault, list(ids.values()))
+        made.scan()
+        assert _stored(server, ids["cat"])[0] == [TAG_PENDING_SENTINEL]
+        assert _beside(made.folder, "cat")[0] == ["old"], "kept until the answer"
+
+        _write(
+            os.path.join(made.folder, "typed_tags.txt"),
+            "old, by hand",
+            when=time.time() + 5,
+        )
+        answers = {"cat": ["new"], "typed": ["new"], "nothing": []}
+        _run_model(server, TagTask, ids, answers)
+        expected = {
+            "cat": ["new"],
+            "typed": ["by hand", "new", "old"],
+            "nothing": [],
+        }
+        assert {n: _beside(made.folder, n)[0] for n in ids} == expected
+        made.scan()
+        assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected
+
+        made.set_sync(False)
+        reset_pictures_tags(server.vault, [ids["cat"]])
+        _run_model(server, TagTask, ids, {"cat": ["newer"]})
+        assert _stored(server, ids["cat"])[0] == ["newer"]
+        assert _beside(made.folder, "cat")[0] == ["new"], "sync is off"
+
+
+def test_the_captioners_answer_is_written_to_the_description_file(env):
+    """The same for a new description. A file edited meanwhile is left as it
+    is, and the scan reads it in."""
+    server = env["server"]
+    pictures = {"cat": ["kept"], "typed": ["kept"], "nothing": ["kept"]}
+    with _captioned(server, "recaption", pictures) as made:
+        ids = made.ids
+        server.vault.reset_descriptions(list(ids.values()))
+        made.scan()
+        assert _stored(server, ids["cat"])[1].startswith("__description::")
+        assert _beside(made.folder, "cat")[1] == "An old text."
+
+        _write(
+            os.path.join(made.folder, "typed_caption.txt"),
+            "Typed by hand.",
+            when=time.time() + 5,
+        )
+        answers = {"cat": "A new text.", "typed": "A new text.", "nothing": ""}
+        _run_model(server, DescriptionTask, ids, answers)
+        expected = {"cat": "A new text.", "typed": "Typed by hand.", "nothing": ""}
+        assert {n: _beside(made.folder, n)[1] for n in ids} == expected
+        made.scan()
+        assert {n: _stored(server, i)[1] for n, i in ids.items()} == expected
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/dedup/verdicts/stack",
+        "/dedup/verdicts/batch",
+        "/dedup/auto-stack",
+        "/stacks/keep-cover-only",
+    ],
+)
+def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
+    """Stacking gives every member the tags of the others, and no member's
+    file got them. A tag typed into one member's file is kept."""
+    server, owner = env["server"], env["owner"]
+    db = server.vault.db
+    where = route.strip("/").replace("/", "-")
+    pictures = {"one": ["one"], "two": ["two"], "typed": ["three"]}
+    with _captioned(server, where, pictures) as made:
+        ids = made.ids
+
+        def pair_up(session: Session):
+            stack = None
+            if route.startswith("/stacks"):
+                stack = PictureStack(name=None)
+                session.add(stack)
+                session.flush()
+            for position, pic_id in enumerate(ids.values()):
+                pic = session.get(Picture, pic_id)
+                pic.pixel_sha = f"same-pixels-{where}"
+                if stack is not None:
+                    pic.stack_id, pic.stack_position = stack.id, position
+            session.commit()
+            return stack and stack.id
+
+        stack_id = db.run_task(pair_up)
+        if stack_id is None:
+            db.run_task(dedup_tier_service.run_scan_now_in_session, TierPolicy(), None)
+            signature = db.run_immediate_read_task(
+                lambda session: session.exec(
+                    select(DedupGroup.signature)
+                    .join(DedupGroupMember, DedupGroupMember.group_id == DedupGroup.id)
+                    .where(DedupGroupMember.picture_id == ids["one"])
+                ).one()
+            )
+            body = {
+                "/dedup/verdicts/stack": {"signature": signature},
+                "/dedup/verdicts/batch": {
+                    "actions": [{"verdict": "stacked", "signature": signature}]
+                },
+                "/dedup/auto-stack": {"dry_run": False},
+            }[route]
+        else:
+            body = {"stack_ids": [stack_id]}
+        _write(
+            os.path.join(made.folder, "typed_tags.txt"),
+            "three, by hand",
+            when=time.time() + 5,
+        )
+
+        done = owner.post(f"{API}{route}", json=body)
+        assert done.status_code == 200, done.text
+        assert "gained_tags" not in done.text, "for the caption files only"
+        shared = ["one", "three", "two"]
+        expected = {
+            "one": shared,
+            "two": shared,
+            "typed": sorted([*shared, "by hand"]),
+        }
+        assert {n: _beside(made.folder, n)[0] for n in ids} == expected
+        assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected
+
+
+def test_caption_tags_imported_onto_a_known_picture_reach_its_file(env):
+    """An import with a caption file for a picture the library already has
+    replaces that picture's tags. Its own file kept the old ones. A tag typed
+    into that file is kept, and the replaced tag does not come back from it."""
+    server, owner = env["server"], env["owner"]
+    with _captioned(server, "known", {"cat": ["old"]}) as made:
+        _write(
+            os.path.join(made.folder, "cat_tags.txt"),
+            "old, by hand",
+            when=time.time() + 5,
+        )
+        with open(os.path.join(made.folder, "cat.png"), "rb") as fh:
+            image = fh.read()
+        sent = owner.post(
+            f"{API}/pictures/import",
+            files=[
+                ("file", ("again.png", image, "image/png")),
+                ("file", ("again_tags.txt", b"new, other", "text/plain")),
+            ],
+        )
+        assert sent.status_code == 200, sent.text
+        status = wait_for_import_task(owner, sent.json()["task_id"])
+        assert status["status"] == "completed" and status["duplicate_count"] == 1
+        expected = ["by hand", "new", "other"]
+        assert _stored(server, made.ids["cat"])[0] == expected
+        assert _beside(made.folder, "cat")[0] == expected
+
+
+@pytest.mark.parametrize("owner_kind", ["library", "reference folder"])
+def test_a_folder_name_taken_as_a_tag_is_written_to_the_file(env, tmp_path, owner_kind):
+    """The import can turn a folder's name into a tag. A picture that already
+    had a caption file kept it without that tag."""
+    server = env["server"]
+    in_library = owner_kind == "library"
+    root = server.vault.image_root if in_library else str(tmp_path)
+    where = "mapped" if in_library else os.path.join(root, "mapped")
+    with _captioned(server, where, {"cat": ["own"]}) as made:
+        cat = made.ids["cat"]
+        folder_tag = [Assignment(relative_path="mapped", kind="tag")]
+        if in_library:
+            apply_local_mapping(server, [cat], folder_tag, root)
+        else:
+            folder_id = server.vault.db.run_immediate_read_task(
+                lambda session: session.get(Picture, cat).reference_folder_id
+            )
+            apply_mapping(server, folder_id, folder_tag, root)
+        assert _stored(server, cat)[0] == ["mapped", "own"]
+        assert _beside(made.folder, "cat")[0] == ["mapped", "own"]
