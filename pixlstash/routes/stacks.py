@@ -1839,6 +1839,7 @@ def create_router(server) -> APIRouter:
                     "consented in the dialog, before anything moved"
                 )
 
+        reset_generation = server.vault.db.tag_resets.current()
         try:
             result = keep_cover_only_service.keep_cover_only(
                 server.vault,
@@ -1856,7 +1857,10 @@ def create_router(server) -> APIRouter:
             logger.info("[keep-cover-only] refused: %s", exc)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         background_tasks.add_task(
-            sync_picture_sidecars, server, result.pop("gained_tags")
+            sync_picture_sidecars,
+            server,
+            result.pop("gained_tags"),
+            reset_generation=reset_generation,
         )
         if recipes is not None:
             result["ghost_retention"] = server.vault.ghost_retention

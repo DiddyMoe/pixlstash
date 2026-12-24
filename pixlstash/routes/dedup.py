@@ -2277,6 +2277,7 @@ def create_router(server) -> APIRouter:
         # request_context. Precedence: an explicit body batch_id wins over the
         # ambient header; the service mints srv- when both are absent.
         header_batch_id = context.pop("batch_id", None)
+        reset_generation = server.vault.db.tag_resets.current()
         try:
             result = dedup_verdict_service.apply_stack_verdict(
                 server.vault,
@@ -2289,7 +2290,12 @@ def create_router(server) -> APIRouter:
         except DedupVerdictError as exc:
             logger.info("[dedup] stack verdict rejected: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        background_tasks.add_task(sync_picture_sidecars, server, result.gained_tags)
+        background_tasks.add_task(
+            sync_picture_sidecars,
+            server,
+            result.gained_tags,
+            reset_generation=reset_generation,
+        )
         return result.as_dict()
 
     @router.post(
@@ -2354,6 +2360,7 @@ def create_router(server) -> APIRouter:
             }
             for action in payload.actions
         ]
+        reset_generation = server.vault.db.tag_resets.current()
         try:
             report = dedup_verdict_service.apply_verdict_batch(
                 server.vault,
@@ -2365,7 +2372,10 @@ def create_router(server) -> APIRouter:
             logger.info("[dedup] verdict batch rejected: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         background_tasks.add_task(
-            sync_picture_sidecars, server, report.pop("gained_tags")
+            sync_picture_sidecars,
+            server,
+            report.pop("gained_tags"),
+            reset_generation=reset_generation,
         )
         return report
 
@@ -2437,6 +2447,7 @@ def create_router(server) -> APIRouter:
         # Body batch_id wins over the ambient gesture header (see
         # post_stack_verdict); the service mints srv- when both are absent.
         header_batch_id = context.pop("batch_id", None)
+        reset_generation = server.vault.db.tag_resets.current()
         report = dedup_verdict_service.bulk_auto_stack(
             server.vault,
             scope,
@@ -2448,7 +2459,10 @@ def create_router(server) -> APIRouter:
         )
         if not request_model.dry_run:
             background_tasks.add_task(
-                sync_picture_sidecars, server, report.pop("gained_tags")
+                sync_picture_sidecars,
+                server,
+                report.pop("gained_tags"),
+                reset_generation=reset_generation,
             )
         return report
 

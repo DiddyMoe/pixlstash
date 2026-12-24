@@ -28,8 +28,11 @@ from pixlstash.db_models.folder_mapping_commit import (
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.routes import dedup as dedup_routes
+from pixlstash.routes import stacks as stack_routes
+from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.server import Server
-from pixlstash.services import dedup_tier_service
+from pixlstash.services import dedup_tier_service, folder_structure_commit_service
 from pixlstash.services.dedup_tier_service import TierPolicy
 from pixlstash.services.folder_structure_commit_service import (
     Assignment,
@@ -898,59 +901,91 @@ def test_the_captioners_answer_is_written_to_the_description_file(env):
         assert {n: _stored(server, i)[1] for n, i in ids.items()} == expected
 
 
-@pytest.mark.parametrize(
-    "route",
-    [
-        "/dedup/verdicts/stack",
-        "/dedup/verdicts/batch",
-        "/dedup/auto-stack",
-        "/stacks/keep-cover-only",
-    ],
+_STACK_ROUTES = (
+    "/dedup/verdicts/stack",
+    "/dedup/verdicts/batch",
+    "/dedup/auto-stack",
+    "/stacks/keep-cover-only",
 )
+
+
+def _stackable(server, route, ids):
+    """Make pictures *ids* ready for *route* to stack. Returns the request body."""
+    db = server.vault.db
+
+    def pair_up(session: Session):
+        stack = None
+        if route.startswith("/stacks"):
+            stack = PictureStack(name=None)
+            session.add(stack)
+            session.flush()
+        for position, pic_id in enumerate(ids.values()):
+            pic = session.get(Picture, pic_id)
+            pic.pixel_sha, pic.size_bytes = f"same-pixels-{min(ids.values())}", 80
+            if stack is not None:
+                pic.stack_id, pic.stack_position = stack.id, position
+        session.commit()
+        return stack and stack.id
+
+    stack_id = db.run_task(pair_up)
+    if stack_id is not None:
+        return {"stack_ids": [stack_id]}
+    db.run_task(dedup_tier_service.run_scan_now_in_session, TierPolicy(), None)
+    signature = db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(DedupGroup.signature)
+            .join(DedupGroupMember, DedupGroupMember.group_id == DedupGroup.id)
+            .where(DedupGroupMember.picture_id == min(ids.values()))
+        ).one()
+    )
+    return {
+        "/dedup/verdicts/stack": {"signature": signature},
+        "/dedup/verdicts/batch": {
+            "actions": [{"verdict": "stacked", "signature": signature}]
+        },
+        "/dedup/auto-stack": {"dry_run": False},
+    }[route]
+
+
+def _import_again(owner, folder, name, tags):
+    """Import a copy of picture *name* with a caption file that says *tags*."""
+    with open(os.path.join(folder, f"{name}.png"), "rb") as fh:
+        image = fh.read()
+    sent = owner.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("again.png", image, "image/png")),
+            ("file", ("again_tags.txt", tags.encode(), "text/plain")),
+        ],
+    )
+    assert sent.status_code == 200, sent.text
+    status = wait_for_import_task(owner, sent.json()["task_id"])
+    assert status["status"] == "completed" and status["duplicate_count"] == 1
+
+
+def _tag_by_folder(server, ids, root):
+    """Turn the name of the folder "mapped" under *root* into a tag."""
+    folder_tag = [Assignment(relative_path="mapped", kind="tag")]
+    folder_id = server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, min(ids.values())).reference_folder_id
+    )
+    if folder_id is None:
+        apply_local_mapping(server, list(ids.values()), folder_tag, root)
+    else:
+        apply_mapping(server, folder_id, folder_tag, root)
+
+
+@pytest.mark.parametrize("route", _STACK_ROUTES)
 def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
     """Stacking gives every member the tags of the others, and no member's
     file got them. A tag typed into one member's file is kept, and that member
     goes on waiting for the tagger."""
     server, owner = env["server"], env["owner"]
-    db = server.vault.db
     where = route.strip("/").replace("/", "-")
     pictures = {"one": ["one"], "two": ["two"], "typed": ["three"]}
     with _captioned(server, where, pictures) as made:
         ids = made.ids
-
-        def pair_up(session: Session):
-            stack = None
-            if route.startswith("/stacks"):
-                stack = PictureStack(name=None)
-                session.add(stack)
-                session.flush()
-            for position, pic_id in enumerate(ids.values()):
-                pic = session.get(Picture, pic_id)
-                pic.pixel_sha, pic.size_bytes = f"same-pixels-{where}", 80
-                if stack is not None:
-                    pic.stack_id, pic.stack_position = stack.id, position
-            session.commit()
-            return stack and stack.id
-
-        stack_id = db.run_task(pair_up)
-        if stack_id is None:
-            db.run_task(dedup_tier_service.run_scan_now_in_session, TierPolicy(), None)
-            signature = db.run_immediate_read_task(
-                lambda session: session.exec(
-                    select(DedupGroup.signature)
-                    .join(DedupGroupMember, DedupGroupMember.group_id == DedupGroup.id)
-                    .where(DedupGroupMember.picture_id == ids["one"])
-                ).one()
-            )
-            body = {
-                "/dedup/verdicts/stack": {"signature": signature},
-                "/dedup/verdicts/batch": {
-                    "actions": [{"verdict": "stacked", "signature": signature}]
-                },
-                "/dedup/auto-stack": {"dry_run": False},
-            }[route]
-        else:
-            body = {"stack_ids": [stack_id]}
+        body = _stackable(server, route, ids)
         _give(server, ids["typed"], "three", TAG_PENDING_SENTINEL)
         _write(
             os.path.join(made.folder, "typed_tags.txt"),
@@ -984,22 +1019,11 @@ def test_caption_tags_imported_onto_a_known_picture_reach_its_file(env):
             "old, by hand",
             when=time.time() + 5,
         )
-        with open(os.path.join(made.folder, "cat.png"), "rb") as fh:
-            image = fh.read()
         _set_sync(server, tagger_adds_to_captions=True)
         try:
-            sent = owner.post(
-                f"{API}/pictures/import",
-                files=[
-                    ("file", ("again.png", image, "image/png")),
-                    ("file", ("again_tags.txt", b"new, other", "text/plain")),
-                ],
-            )
-            assert sent.status_code == 200, sent.text
-            status = wait_for_import_task(owner, sent.json()["task_id"])
+            _import_again(owner, made.folder, "cat", "new, other")
         finally:
             _set_sync(server, tagger_adds_to_captions=False)
-        assert status["status"] == "completed" and status["duplicate_count"] == 1
         expected = ["by hand", "new", "other"]
         assert _beside(made.folder, "cat")[0] == expected
         assert _stored(server, made.ids["cat"])[0] == [TAG_PENDING_SENTINEL, *expected]
@@ -1022,15 +1046,51 @@ def test_a_folder_name_taken_as_a_tag_is_written_to_the_file(env, tmp_path, owne
             "own, by hand",
             when=time.time() + 5,
         )
-        folder_tag = [Assignment(relative_path="mapped", kind="tag")]
-        if in_library:
-            apply_local_mapping(server, list(ids.values()), folder_tag, root)
-        else:
-            folder_id = server.vault.db.run_immediate_read_task(
-                lambda session: session.get(Picture, ids["cat"]).reference_folder_id
-            )
-            apply_mapping(server, folder_id, folder_tag, root)
+        _tag_by_folder(server, ids, root)
         expected = {"cat": ["mapped", "own"], "typed": ["by hand", "mapped", "own"]}
         assert {n: _beside(made.folder, n)[0] for n in ids} == expected
         expected["typed"] = [TAG_PENDING_SENTINEL, *expected["typed"]]
         assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected
+
+
+@pytest.mark.parametrize(
+    "change", [*_STACK_ROUTES, "import", "folder of the library", "reference folder"]
+)
+def test_a_retag_right_after_a_change_keeps_the_files(
+    env, tmp_path, monkeypatch, change
+):
+    """A stack, an import and a folder's name as a tag are saved first, and the
+    files are written after that. A retag in between cleared the tags, and the
+    files were emptied. They wait for the tagger, as after any retag."""
+    server, owner = env["server"], env["owner"]
+    writer = {
+        "/stacks/keep-cover-only": stack_routes,
+        "import": import_routes,
+        "folder of the library": folder_structure_commit_service,
+        "reference folder": folder_structure_commit_service,
+    }.get(change, dedup_routes)
+    base = tmp_path if change == "reference folder" else change.strip("/")
+    retagged = []
+
+    def retag_first(files_of, edited_tags, **kwargs):
+        retagged.extend(reset_pictures_tags(server.vault, list(edited_tags)))
+        sync_picture_sidecars(files_of, edited_tags, **kwargs)
+
+    where = os.path.join(base, "mapped")
+    with _captioned(server, where, {"one": ["one"], "two": ["two"]}) as made:
+        ids = made.ids
+        monkeypatch.setattr(writer, "sync_picture_sidecars", retag_first)
+        if change in _STACK_ROUTES:
+            body = _stackable(server, change, ids)
+            done = owner.post(f"{API}{change}", json=body)
+            assert done.status_code == 200, done.text
+        elif change == "import":
+            _import_again(owner, made.folder, "one", "new, other")
+        else:
+            _tag_by_folder(server, ids, os.path.dirname(made.folder))
+        assert ids["one"] in retagged
+        assert _stored(server, ids["one"])[0] == [TAG_PENDING_SENTINEL]
+        assert {n: _beside(made.folder, n)[0] for n in ids} == {
+            "one": ["one"],
+            "two": ["two"],
+        }

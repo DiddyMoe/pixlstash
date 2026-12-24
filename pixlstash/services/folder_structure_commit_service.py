@@ -1495,9 +1495,10 @@ def apply_mapping(
         session.commit()
         return result
 
+    reset_generation = server.vault.db.tag_resets.current()
     result = server.vault.db.run_task(commit, priority=DBPriority.IMMEDIATE)
     resolve_pending_people_with_faces(server, linked_ids)
-    sync_picture_sidecars(server, added_tags)
+    sync_picture_sidecars(server, added_tags, reset_generation=reset_generation)
     return result
 
 
@@ -1546,9 +1547,10 @@ def apply_local_mapping(
         session.commit()
         return result
 
+    reset_generation = server.vault.db.tag_resets.current()
     result = server.vault.db.run_task(commit, priority=DBPriority.IMMEDIATE)
     resolve_pending_people_with_faces(server, picture_ids)
-    sync_picture_sidecars(server, added_tags)
+    sync_picture_sidecars(server, added_tags, reset_generation=reset_generation)
     return result
 
 

@@ -1016,7 +1016,7 @@ def register_routes(router, server):
                         replace_ids: set[int],
                     ):
                         if not mapping:
-                            return {}
+                            return {}, None
                         pics = session.exec(
                             select(Picture)
                             .where(Picture.id.in_(list(mapping.keys())))
@@ -1101,9 +1101,11 @@ def register_routes(router, server):
                                     )
                         session.commit()
                         vault.db.tag_resets.mark_reset(replaced_ids)
-                        return edited_tags
+                        # Past this import's own reset: only a later one
+                        # holds the caption files back.
+                        return edited_tags, vault.db.tag_resets.current()
 
-                    edited_tags = vault.db.run_task(
+                    edited_tags, reset_generation = vault.db.run_task(
                         apply_sidecar_tags,
                         picture_id_sidecar_tags,
                         duplicate_picture_id_set,
@@ -1117,6 +1119,7 @@ def register_routes(router, server):
                                 vault=vault, path_mapper=server.path_mapper
                             ),
                             edited_tags,
+                            reset_generation=reset_generation,
                         )
 
                 if all_imported_ids:

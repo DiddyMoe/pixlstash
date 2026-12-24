@@ -321,7 +321,8 @@ def sync_picture_sidecar(
         edited_tags: The tags the caller added to or removed from the picture.
         reset_generation: ``tag_resets.current()`` as it was when the caller
             changed the tags. A picture cleared for the tagger since then has
-            lost that change, so its tags file waits. The default is "now".
+            lost that change, so its tags file waits. Read it before the change,
+            or after a reset of the caller's own. The default is "now".
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
