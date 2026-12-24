@@ -1388,6 +1388,46 @@ def test_restore_resource_brings_all_scores_back_when_none_are_left(server):
         assert _predictions(server, pic_id) == rows
 
 
+@pytest.mark.parametrize("labelled", [False, True])
+def test_restore_resource_brings_scores_back_that_a_retag_clears_meanwhile(
+    server, monkeypatch, labelled
+):
+    """A retag can clear the scores while the restore waits for its turn to
+    write. It keeps a row a person labelled, which is no reason to leave the
+    others out: with any row there, the backfill never scores the picture."""
+    _create_file(server, "retagged.jpg")
+    pic = _add_picture(server, filename="retagged.jpg")
+
+    def _setup(session):
+        _add_scored_tags(
+            session, pic.id, {"watermark": 0.9, "noise": 0.2}, applied=("watermark",)
+        )
+        if labelled:
+            record_human_label(session, pic.id, "watermark", POS)
+        session.commit()
+
+    server.vault.db.run_task(_setup)
+    at_snapshot = _predictions(server, pic.id)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    run_task = server.vault.db.run_task
+    left = []
+
+    def _retag_first(func, *args, **kwargs):
+        if func.__name__ == "_check_deps_and_upsert":
+            reset_pictures_tags(server.vault, [pic.id])
+            left.append(set(_predictions(server, pic.id)))
+        return run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", _retag_first)
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+
+    assert not report.errors, f"restore errors: {report.errors}"
+    assert left == [{"watermark"} if labelled else set()]
+    assert _predictions(server, pic.id) == at_snapshot
+    assert _tags(server, pic.id) == {"watermark"}
+
+
 def test_restore_resource_keeps_a_smart_score_only_for_the_snapshots_tag_state(server):
     """The snapshot's smart score comes back with its labels. It is recomputed
     when a newer tagger has changed a score it was computed from."""

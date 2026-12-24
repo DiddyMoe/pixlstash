@@ -690,9 +690,6 @@ class ResourceRestoreMixin:
                     resource_id,
                     valid_picture_ids,
                 )
-                snap_rows["tag_predictions"] = self._collect_tag_predictions(
-                    snap_session, valid_picture_ids
-                )
                 # The tag state the snapshot's smart scores were computed from.
                 snap_rows["anomaly_state"] = anomaly_state_signature(
                     snap_session, valid_picture_ids
@@ -740,6 +737,9 @@ class ResourceRestoreMixin:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
                 self._restore_parent_rows(session, candidate_parents, missing)
+            snap_rows["tag_predictions"] = self._collect_tag_predictions(
+                session, abs_snapshot, valid_picture_ids
+            )
             return self._upsert_rows(session, snap_rows, valid_picture_ids), unshare
 
         upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
@@ -1158,57 +1158,64 @@ class ResourceRestoreMixin:
 
         return rows
 
+    @staticmethod
     def _collect_tag_predictions(
-        self, snap_session: Session, picture_ids: list[int]
+        session: Session, abs_snapshot: str, picture_ids: list[int]
     ) -> list[dict]:
         """Collect the snapshot's prediction rows a restore has to put back.
 
         These are the rows a person has decided about. A picture that has no
-        score left in the live library gets all of its rows: the backfill skips
-        a picture that has any, so with only the decided ones back it would
-        never score the others again.
+        other score left in the live library gets all of its rows: the backfill
+        skips a picture that has any, so with only the decided ones back it
+        would never score the others again. Call it in the write that applies
+        the rows, before the live labels change: a retag that comes first
+        clears scores.
 
         Args:
-            snap_session: Read session on the snapshot.
+            session: Live writer session.
+            abs_snapshot: Absolute path to the upgraded snapshot.
             picture_ids: Pictures being restored.
 
         Returns:
             Column values per row, without the ones the database assigns.
         """
-
-        def _scored(session: Session) -> set[int]:
-            return {
-                pid
-                for chunk in chunked(picture_ids)
-                for pid in session.exec(
-                    select(TagPrediction.picture_id)
-                    .where(
-                        TagPrediction.picture_id.in_(chunk),
-                        TagPrediction.model_version != MANUAL_MODEL_VERSION,
-                    )
-                    .distinct()
-                ).all()
-            }
-
-        scored = self._vault.db.run_immediate_read_task(_scored)
-        unscored = [pid for pid in picture_ids if pid not in scored]
         decided = or_(
             TagPrediction.label_source.is_not(None),
             TagPrediction.model_version == MANUAL_MODEL_VERSION,
         )
+        scored = {
+            pid
+            for chunk in chunked(picture_ids)
+            for pid in session.exec(
+                select(TagPrediction.picture_id)
+                .where(TagPrediction.picture_id.in_(chunk), not_(decided))
+                .distinct()
+            ).all()
+        }
+        unscored = [pid for pid in picture_ids if pid not in scored]
         columns = [
             column
             for column in TagPrediction.__table__.columns
             if column.name not in ("id", "library_id")
         ]
-        return [
-            dict(row)
-            for ids, wanted in ((picture_ids, decided), (unscored, not_(decided)))
-            for chunk in chunked(ids)
-            for row in snap_session.execute(
-                sa_select(*columns).where(TagPrediction.picture_id.in_(chunk), wanted)
-            ).mappings()
-        ]
+        snap_engine = snapshot_engine(abs_snapshot)
+        try:
+            with Session(snap_engine) as snap_session:
+                return [
+                    dict(row)
+                    for ids, wanted in (
+                        (picture_ids, decided),
+                        (unscored, not_(decided)),
+                    )
+                    for chunk in chunked(ids)
+                    for row in snap_session.execute(
+                        sa_select(*columns).where(
+                            TagPrediction.picture_id.in_(chunk), wanted
+                        )
+                    ).mappings()
+                ]
+        finally:
+            snap_engine.dispose()
 
     def _upsert_rows(
         self, session: Session, snap_rows: dict, valid_picture_ids: list[int]
