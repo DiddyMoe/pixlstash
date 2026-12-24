@@ -478,6 +478,30 @@ describe("changing a picture again while a selection is sent", () => {
     expect(useNoticeStore().notices).toEqual([]);
   });
 
+  // The old login's request can stay unanswered for a minute.
+  it.each([
+    ["heart", HEART],
+    ["rating", RATING],
+  ])("keeps a %s apart from one of the session before", async (_, f) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const open = (value) => {
+      const h = makeHarness();
+      h.allGridImages.value = [{ id: 1, [f.field]: value }];
+      return h;
+    };
+    const { requests, end } = holdRequests(f.api);
+    f.picture(open(f.values[0]), 1, f.values[1]);
+    notifySessionReset("login");
+
+    // Another login changed the picture meanwhile.
+    const h = open(f.values[3]);
+    f.picture(h, 1, f.values[2]);
+    expect(requests).toHaveLength(2);
+    await end(requests[0], true);
+    await end(requests[1], false);
+    expect(h.allGridImages.value[0][f.field]).toBe(f.values[3]);
+  });
+
   // The Lightbox draws a rating at once too, on a copy of its own, and puts it
   // back where the refused value still shows (`restoreRating`).
   it.each([

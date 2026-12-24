@@ -760,6 +760,43 @@ describe("useOperationStore - undo and redo", () => {
     expect(store.receipt).toMatchObject({ mode: "undone", operationId: 11 });
   });
 
+  it("waits for a rating that started while it waited for another", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    const [first, meanwhile, last] = [deferred(), deferred(), deferred()];
+    store.holdUndoFor(first.promise);
+    const undoing = store.undo();
+    store.holdUndoFor(meanwhile.promise);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).not.toHaveBeenCalled();
+
+    // This one starts while the history is read again.
+    const history = deferred();
+    listOperations.mockReturnValueOnce(history.promise);
+    meanwhile.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    store.holdUndoFor(last.promise);
+    history.resolve([op({ id: 10 })]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).not.toHaveBeenCalled();
+
+    last.resolve();
+    await undoing;
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait for a rating of the session before", async () => {
+    const store = await primed([op({ id: 10 })]);
+    store.holdUndoFor(new Promise(() => {}));
+    transitionSession();
+    await store.refresh();
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    store.undo();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+  });
+
   it("sends no undo when the session ended while it waited", async () => {
     const store = await primed([op({ id: 10 })]);
     const rating = deferred();

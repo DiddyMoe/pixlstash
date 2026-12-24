@@ -465,9 +465,12 @@ export const useOperationStore = defineStore("operation", () => {
   }
 
   async function waitForSends() {
-    await Promise.allSettled(openSends);
-    // Without this the receipt would name the step before the one just sent.
-    await refresh({ narrate: false });
+    // Again, as another change can start meanwhile.
+    while (openSends.size) {
+      await Promise.allSettled(openSends);
+      // Without this the receipt would name the step before the one just sent.
+      await refresh({ narrate: false });
+    }
   }
 
   function beginRequest() {
@@ -1682,6 +1685,7 @@ export const useOperationStore = defineStore("operation", () => {
     sessionEpoch += 1;
     for (const request of activeRequests) request.controller.abort();
     activeRequests.clear();
+    openSends.clear();
     inFlight = false;
     refetchQueued = false;
     queuedNarrate = false;

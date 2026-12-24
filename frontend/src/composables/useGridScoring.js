@@ -81,7 +81,8 @@ function cutIntoParts(keys, cards) {
  * refused, the older one sends the picture after all.
  *
  * It also stops when the session ends, as the next request would go out under
- * the next login. It does not stop when the grid closes: opening another view
+ * the next login. The entries end with it, so the next login waits for none of
+ * them. It does not stop when the grid closes: opening another view
  * closes the grid, and the rest of the selection still has to be saved. An
  * undo waits until the last part has its answer.
  *
@@ -100,9 +101,10 @@ function cutIntoParts(keys, cards) {
  *   whether a newer gesture still wants one of them.
  */
 function createPartSender() {
-  const pictures = new Map();
+  let ofSession = new Map();
 
   async function sendInParts(wanted, { rows, heldBy, send, onStored }) {
+    const pictures = ofSession;
     const cards = indexCardsById(rows);
     for (const key of wanted.keys()) {
       if (!pictures.has(key)) {
@@ -125,6 +127,7 @@ function createPartSender() {
     let cancelled = false;
     const unregister = onSessionReset(() => {
       cancelled = true;
+      ofSession = new Map();
     });
     try {
       for (const whole of cutIntoParts([...wanted.keys()], cards)) {
