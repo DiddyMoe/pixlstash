@@ -1565,39 +1565,44 @@ export const useOperationStore = defineStore("operation", () => {
    */
   async function undoTo(operationId) {
     if (isReadOnly.value || busy.value || operationId == null) return 0;
-    const stack = past.value;
-    const stopAt = stack.findIndex((op) => op?.id === operationId);
-    if (stopAt === -1) return 0;
-    const targets = stack.slice(0, stopAt + 1);
-    const oldest = targets[targets.length - 1];
-    const steps = targets.length;
-    const pending = targets
-      .map((op) => op?.id)
-      .filter((id) => id != null)
-      .sort((a, b) => b - a);
+    const stepsTo = () => {
+      const stopAt = past.value.findIndex((op) => op?.id === operationId);
+      return past.value.slice(0, stopAt + 1);
+    };
+    if (!stepsTo().length) return 0;
 
     busy.value = true;
     const request = beginRequest();
     let reverted = 0;
     const results = [];
-    // One POST per step: a 20-step walk on a slow link would otherwise look
-    // like the app froze, with the popover shut and both buttons greyed until
-    // a receipt appeared from nowhere. Say what is happening while it happens.
-    const progressKey = steps > 1 ? "operation-undo-progress" : null;
-    if (progressKey) {
-      try {
-        useNoticeStore().push({
-          level: "info",
-          text: `Undoing ${steps} steps…`,
-          key: progressKey,
-        });
-      } catch (e) {
-        console.warn("useOperationStore: could not report undo progress", e);
-      }
-    }
+    let progressKey = null;
     try {
       if (openSends.size) await waitForSends();
       if (!requestIsCurrent(request)) return reverted;
+      // Read after the wait: a change stored meanwhile is the newest step, and
+      // the server refuses a step while a newer one is not undone.
+      const targets = stepsTo();
+      const oldest = targets[targets.length - 1];
+      const steps = targets.length;
+      const pending = targets
+        .map((op) => op?.id)
+        .filter((id) => id != null)
+        .sort((a, b) => b - a);
+      // One POST per step: a 20-step walk on a slow link would otherwise look
+      // like the app froze, with the popover shut and both buttons greyed until
+      // a receipt appeared from nowhere. Say what is happening while it happens.
+      if (steps > 1) {
+        progressKey = "operation-undo-progress";
+        try {
+          useNoticeStore().push({
+            level: "info",
+            text: `Undoing ${steps} steps…`,
+            key: progressKey,
+          });
+        } catch (e) {
+          console.warn("useOperationStore: could not report undo progress", e);
+        }
+      }
       while (pending.length) {
         const id = pending.shift();
         const result = await undoOperation(id, {

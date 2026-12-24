@@ -525,6 +525,38 @@ describe("changing a picture again while a selection is sent", () => {
     expect(wrong).toEqual([]);
   });
 
+  it.each([
+    ["heart", HEART],
+    ["rating", RATING],
+  ])(
+    "gives the lightbox the stored %s when the selection went past it",
+    async (_, f) => {
+      const h = makeHarness();
+      const [stored, bulk, newer] = f.values;
+      const selection = Array.from({ length: 2500 }, (_, i) => i + 1);
+      h.allGridImages.value = selection.map((id) => ({
+        id,
+        [f.field]: stored,
+      }));
+      const { requests, end } = holdRequests(f.api);
+      f.selection(h, selection, bulk);
+      let shown = newer;
+      f.picture(h, 1500, newer, {
+        previous: bulk,
+        onRefused: (now) => (shown = now.get("1500")),
+      });
+      await end(requests[0], true);
+      // The second part left the picture out, and the third is on its way.
+      await end(requests[2], true);
+      expect(requests).toHaveLength(4);
+      await end(requests[1], false);
+      expect(shown).toBe(stored);
+      await end(requests[3], true);
+      const card = h.allGridImages.value.find((img) => img.id === 1500);
+      expect(card[f.field]).toBe(stored);
+    },
+  );
+
   // An undo under the open lightbox leaves the card as it was until it closes.
   it.each([
     ["heart", HEART, true, true, false],

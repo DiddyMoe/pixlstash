@@ -992,6 +992,36 @@ describe("useOperationStore - undoTo walks the stack", () => {
     });
   });
 
+  // The server refuses a step while a newer one is not undone.
+  it("starts at the rating that was stored while it waited", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+    }));
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undoTo(12);
+    serve([op({ id: 14 }), op({ id: 13 }), op({ id: 12 })]);
+    rating.resolve();
+
+    expect(await undoing).toBe(3);
+    expect(undoOperation.mock.calls.map(([id]) => id)).toEqual([14, 13, 12]);
+    expect(store.receipt).toMatchObject({ mode: "undone", steps: 3 });
+  });
+
+  it("sends nothing when the step left the stack while it waited", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undoTo(12);
+    serve([op({ id: 14 })]);
+    rating.resolve();
+
+    expect(await undoing).toBe(0);
+    expect(undoOperation).not.toHaveBeenCalled();
+    expect(store.busy).toBe(false);
+  });
+
   it("ignores a step that is not on the stack", async () => {
     const store = await primed([op({ id: 13 })]);
     expect(await store.undoTo(999)).toBe(0);

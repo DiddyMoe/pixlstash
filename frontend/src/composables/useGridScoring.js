@@ -78,7 +78,8 @@ function cutIntoParts(keys, cards) {
  * older request with one of its pictures is under way (`sending`).
  *
  * A part leaves out the pictures a newer gesture wants. If the newer one is
- * refused, the older one sends the picture after all.
+ * refused before the older one comes to that part, the older one sends the
+ * picture after all.
  *
  * It also stops when the session ends, as the next request would go out under
  * the next login. The entries end with it, so the next login waits for none of
@@ -138,6 +139,11 @@ function createPartSender() {
           part = whole.filter(isNewest);
         }
         if (cancelled) break;
+        // This change is over for the pictures left out.
+        for (const key of whole) {
+          const place = placeOf(key);
+          if (place !== -1 && !isNewest(key)) close(key, place, 1);
+        }
         if (!part.length) continue;
         let done;
         const sending = new Promise((resolve) => (done = resolve));
