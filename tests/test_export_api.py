@@ -9,11 +9,12 @@ import time
 import unicodedata
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Face, Picture
@@ -24,9 +25,11 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils import watermark as watermark_utils
+from pixlstash.utils.service import export_utils
 from pixlstash.utils.service.export_utils import (
     ExportUtils,
     safe_archive_stem,
+    _FolderSink,
     _unique_export_stem,
 )
 from tests.utils import (
@@ -102,6 +105,7 @@ def test_pictures_export_produces_valid_zip():
 
         resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
         assert resp.status_code == 200
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
@@ -158,6 +162,7 @@ def test_project_export_produces_valid_zip():
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
         assert "zip" in resp.headers.get("content-type", "").lower()
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         with zipfile.ZipFile(buf) as zf:
@@ -205,6 +210,32 @@ def _project_holding(client, pid) -> int:
     )
     assert resp.status_code == 200, resp.text
     return project_id
+
+
+def test_a_picture_dated_before_1980_is_exported():
+    """A ZIP cannot hold a date before 1980. A file with one, such as a copy that
+    lost its date and reads 1970, is exported with the earliest date instead of
+    failing the whole export."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        path = os.path.join(
+            server.vault.image_root,
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(Picture, pid).file_path
+            ),
+        )
+        os.utime(path, (86400, 86400))
+        stored = Path(path).read_bytes()
+
+        exported = _exported_pictures(client, project_id)
+
+        assert exported == {"zip": stored, "project": stored}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def _pixels(data: bytes) -> bytes:
@@ -534,6 +565,150 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
         assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
 
 
+def _export_at_half_size(folder, name):
+    """Run one stored picture through the export at Half size; its zip bytes."""
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FULL,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 0.5,
+        "keep_generation_data": False,
+    }
+    server = SimpleNamespace(
+        vault=SimpleNamespace(library_picture_path=lambda stored: str(folder / stored))
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path=name)],
+        params,
+        {},
+        {},
+        {},
+    )
+    return members[f"image_00001{Path(name).suffix}"]
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, ext):
+    """A reduced-size export re-encodes an animated GIF, WebP or PNG frame by
+    frame, with each frame's duration and the loop count."""
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    frames = [Image.new("RGB", (80, 40), colour) for colour in colours]
+    frames[0].save(
+        tmp_path / f"anim{ext}",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=3,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, f"anim{ext}"))) as out:
+        assert out.info.get("loop") == 3
+        seen = []
+        for frame in ImageSequence.Iterator(out):
+            red, green, blue = frame.convert("RGB").getpixel((20, 10))
+            seen.append(
+                (frame.size, frame.info.get("duration"), (red > 200, green > 200))
+            )
+    assert seen == [
+        ((40, 20), 100, (True, False)),
+        ((40, 20), 200, (False, True)),
+        ((40, 20), 300, (False, False)),
+    ]
+
+
+def _apng_frames(data):
+    """Each frame of an APNG as (duration, RGBA at a centre pixel)."""
+    with Image.open(BytesIO(data)) as png:
+        return [
+            (frame.info.get("duration"), frame.convert("RGBA").getpixel((10, 5)))
+            for frame in ImageSequence.Iterator(png)
+        ]
+
+
+def _translucent_over_blended_apng(path):
+    red = Image.new("RGBA", (40, 20), (255, 0, 0, 128))
+    blue = Image.new("RGBA", (40, 20), (0, 0, 255, 128))
+    red.save(
+        path,
+        save_all=True,
+        append_images=[blue],
+        duration=[100, 200],
+        blend=PngImagePlugin.Blend.OP_OVER,
+    )
+
+
+def _apng_with_a_poster(path):
+    poster = Image.new("RGB", (40, 20), (128, 128, 128))
+    red = Image.new("RGB", (40, 20), (255, 0, 0))
+    green = Image.new("RGB", (40, 20), (0, 255, 0))
+    poster.save(
+        path,
+        save_all=True,
+        append_images=[red, green],
+        duration=[100, 200],
+        default_image=True,
+    )
+
+
+@pytest.mark.parametrize("make", [_translucent_over_blended_apng, _apng_with_a_poster])
+def test_a_half_size_apng_plays_as_the_original_does(tmp_path, make):
+    """Frames come out of the reader whole, so each one replaces the last
+    rather than being blended over it again, and a poster still (shown only
+    where animation is not played) stays out of the frame timings."""
+    make(tmp_path / "anim.png")
+    expected = _apng_frames((tmp_path / "anim.png").read_bytes())
+
+    exported = _apng_frames(_export_at_half_size(tmp_path, "anim.png"))
+
+    assert [duration for duration, _ in exported] == [d for d, _ in expected]
+    for (_, got), (_, want) in zip(exported, expected, strict=True):
+        assert all(abs(a - b) <= 2 for a, b in zip(got, want, strict=True))
+
+
+def test_a_half_size_gif_keeps_transparency_that_starts_after_an_opaque_frame(
+    tmp_path,
+):
+    """A GIF whose first frame is opaque still clears to transparent in a
+    later frame: the export keeps a transparent palette index throughout."""
+    palette = [255, 0, 0, 0, 255, 0] + [0, 0, 0] * 254
+    red = Image.new("P", (40, 20), 0)
+    red.putpalette(palette)
+    half_green = Image.new("P", (40, 20), 255)
+    half_green.putpalette(palette)
+    half_green.paste(1, (0, 0, 20, 20))
+    red.save(
+        tmp_path / "anim.gif",
+        save_all=True,
+        append_images=[half_green],
+        duration=[100, 200],
+        disposal=2,
+        transparency=255,
+        optimize=False,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, "anim.gif"))) as out:
+        seen = [
+            (
+                frame.convert("RGBA").getpixel((2, 5)),
+                frame.convert("RGBA").getpixel((17, 5)),
+            )
+            for frame in ImageSequence.Iterator(out)
+        ]
+    assert [(left[3], right[3]) for left, right in seen] == [(255, 255), (255, 0)]
+    assert seen[0][0][:3] == (255, 0, 0)
+    assert seen[1][0][:3] == (0, 255, 0)
+
+
 def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
     """Detection boxes are on the picture as shown, so the sidecars give the
     shown size and normalise the boxes by it."""
@@ -595,6 +770,38 @@ def test_safe_archive_stem_preserves_legitimate_names():
     assert safe_archive_stem("café shot", "fb") == "café shot"
     assert safe_archive_stem("日本語", "fb") == "日本語"
     assert safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
+
+
+def test_export_to_folder_writes_caption_files_with_lf_like_the_zip(
+    tmp_path, monkeypatch
+):
+    """A caption file is byte-for-byte the same in a folder as in a ZIP.
+
+    The ZIP stores the text as given, with ``\n``. Text mode on Windows turns
+    every ``\n`` into ``\r\n`` unless the write asks for no translation, so
+    the folder export and the training dataset wrote CRLF there. The patched
+    ``open`` does what Windows does, so this fails on every platform.
+    """
+    real_open = open
+
+    def windows_open(file, mode="r", *args, newline=None, **kwargs):
+        if "b" in mode:
+            return real_open(file, mode, *args, **kwargs)
+        return real_open(
+            file, mode, *args, newline="\r\n" if newline is None else newline, **kwargs
+        )
+
+    monkeypatch.setattr(export_utils, "open", windows_open, raising=False)
+    caption = "a red bicycle\nleaning on a wall\n"
+    with _FolderSink(str(tmp_path)) as sink:
+        sink.writestr("bike.txt", caption)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("bike.txt", caption)
+    with zipfile.ZipFile(buffer) as archive:
+        from_zip = archive.read("bike.txt")
+
+    assert (tmp_path / "bike.txt").read_bytes() == from_zip == caption.encode()
 
 
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
@@ -714,6 +921,261 @@ def test_unique_export_stem_stays_linear_on_a_large_duplicate_run():
     assert len(claimed) == 2000
 
 
+@pytest.mark.parametrize("letter", ["n", "é", "\U0001f600"])
+def test_unique_export_stem_keeps_a_suffixed_long_name_within_the_limit(letter):
+    """Two pictures with the same long original name must both export.
+
+    On Windows the export failed with "Invalid argument" at the second
+    picture: its ``_2`` name was 256 characters, one more than a folder entry
+    may hold. The cut counts UTF-8 bytes and must not split a character.
+    """
+    stem = "photo_" + letter * (250 - 6)
+    stem = stem.encode()[:250].decode("utf-8", "ignore")
+    claimed: dict = {}
+    handed_out = [_unique_export_stem(stem, claimed, ext=".png") for _ in range(12)]
+
+    assert handed_out[0] == stem
+    assert len(set(handed_out)) == 12, handed_out
+    for name in handed_out:
+        assert len(f"{name}.png".encode()) <= 255, name
+        assert name.startswith("photo_" + letter), name
+    assert handed_out[1].endswith("_2") and handed_out[11].endswith("_12")
+
+
+def test_unique_export_stem_stays_linear_when_long_names_share_a_cut(monkeypatch):
+    """Long names that differ only at the end, such as a prompt cut short and
+    a counter, are cut to the same head once they need a suffix. Wrong if
+    each one rescans the suffixes the others already took: a large export of
+    such names then slows down with the square of its size."""
+    calls = 0
+
+    def counting_normalize(form, value):
+        nonlocal calls
+        calls += 1
+        return unicodedata.normalize(form, value)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.service.export_utils.unicodedata",
+        SimpleNamespace(normalize=counting_normalize),
+    )
+    stems = ["a" * 245 + f"{i:06d}" for i in range(300)]
+    claimed: dict = {}
+    handed_out = [
+        _unique_export_stem(stem, claimed, ext=".png") for stem in stems + stems
+    ]
+
+    assert handed_out[:300] == stems
+    assert len({name.casefold() for name in handed_out}) == 600
+    assert all(len(f"{name}.png".encode()) <= 255 for name in handed_out)
+    # A few name checks per picture, not one per suffix taken before it.
+    assert calls <= 8 * len(handed_out), calls
+
+
+def test_abort_stops_an_export_on_the_server(monkeypatch):
+    """Abort in the app used to stop only the progress card. The server still
+    built the whole ZIP, or wrote every picture into the folder and opened it.
+    A cancel now stops the export before its next picture."""
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        _upload_picture(client, "Bad2.png")
+        prepare = ExportUtils._prepare_feature_maps_and_total
+        answers = []
+
+        def cancel_once_prepared(srv, pics, params):
+            # The person presses Abort while the export is running.
+            result = prepare(srv, pics, params)
+            (task_id,) = [
+                tid
+                for tid, task in srv.export_tasks.items()
+                if task["status"] == "in_progress"
+            ]
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            answers.append((resp.status_code, resp.json()))
+            return result
+
+        monkeypatch.setattr(
+            ExportUtils,
+            "_prepare_feature_maps_and_total",
+            staticmethod(cancel_once_prepared),
+        )
+        tmp_root = tempfile.gettempdir()
+        before = set(os.listdir(tmp_root))
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        zip_task = resp.json()["task_id"]
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": zip_task}
+        ).json()
+        assert status["status"] == "cancelled", status
+        assert status["processed"] == 0, status
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{zip_task}")
+        assert resp.status_code == 404, resp.text
+        left = [
+            name
+            for name in set(os.listdir(tmp_root)) - before
+            if name.startswith(f"pixlstash_export_{zip_task}")
+        ]
+        assert left == [], left
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": destination}
+            )
+            assert resp.status_code == 200, resp.text
+            folder_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": folder_task},
+            ).json()
+            assert status["status"] == "cancelled", status
+            opener.assert_not_called()
+        assert os.listdir(destination) == []
+        assert answers == [(200, {"status": "in_progress"})] * 2
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_cancel_during_the_last_picture_still_stops_the_export(monkeypatch):
+    """The cancel check ran only before each picture. A cancel taken while the
+    last picture was written (every one-picture export) was missed: the ZIP was
+    still published and the folder still opened. A cancel taken while the
+    folder was opened was accepted as in progress, then never seen: it must
+    be told it came too late."""
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        _upload_picture(client, "Bad2.png")
+        write = ExportUtils._write_export_pictures
+        answers = []
+
+        def cancel_after_the_last_check(sink, srv, task_id, *args):
+            write(sink, srv, task_id, *args)
+            # Abort arrives after the loop checked for the last time.
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            answers.append((resp.status_code, resp.json()))
+
+        monkeypatch.setattr(
+            ExportUtils,
+            "_write_export_pictures",
+            staticmethod(cancel_after_the_last_check),
+        )
+        tmp_root = tempfile.gettempdir()
+        before = set(os.listdir(tmp_root))
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        zip_task = resp.json()["task_id"]
+        status = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": zip_task}
+        ).json()
+        assert status["status"] == "cancelled", status
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{zip_task}")
+        assert resp.status_code == 404, resp.text
+        left = [
+            name
+            for name in set(os.listdir(tmp_root)) - before
+            if name.startswith(f"pixlstash_export_{zip_task}")
+        ]
+        assert left == [], left
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": destination}
+            )
+            assert resp.status_code == 200, resp.text
+            folder_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": folder_task},
+            ).json()
+            assert status["status"] == "cancelled", status
+            opener.assert_not_called()
+        # Every picture was written before the cancel, and they stay.
+        assert len(os.listdir(destination)) >= 2
+        assert answers == [(200, {"status": "in_progress"})] * 2
+
+        monkeypatch.setattr(ExportUtils, "_write_export_pictures", staticmethod(write))
+        late = []
+
+        def cancel_while_opening(path):
+            task_id = next(
+                tid
+                for tid, task in server.export_tasks.items()
+                if task.get("mode") == "folder" and task["status"] == "in_progress"
+            )
+            resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+            late.append((resp.status_code, resp.json()))
+            return True
+
+        late_destination = os.path.join(temp_dir.name, "late-destination")
+        os.makedirs(late_destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            side_effect=cancel_while_opening,
+        ) as opener:
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": late_destination}
+            )
+            assert resp.status_code == 200, resp.text
+            late_task = resp.json()["task_id"]
+            status = client.get(
+                f"{API_PREFIX}/pictures/export/status",
+                params={"task_id": late_task},
+            ).json()
+            opener.assert_called_once()
+        assert late == [(200, {"status": "completed"})]
+        assert status["status"] == "completed", status
+        assert status["opened"] is True, status
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_cancel_drops_a_finished_export_and_refuses_an_unknown_one():
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        private_dir = server.export_tasks[task_id]["private_dir"]
+        assert os.path.isdir(private_dir)
+
+        resp = client.post(f"{API_PREFIX}/pictures/export/cancel/{task_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"status": "completed"}
+        assert not os.path.lexists(private_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 404, resp.text
+
+        resp = client.post(f"{API_PREFIX}/pictures/export/cancel/nonexistent-task")
+        assert resp.status_code == 404, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_export_status_unknown_task_returns_404():
     temp_dir, client, server = _setup()
     try:
@@ -799,6 +1261,13 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
         resp = client.get("/pictures/search", params=likeness)
         assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
         assert _exported_stems(client, likeness) == ["Bad1"]
+        # A search ranks what the listing returns, so a key the listing
+        # refuses is refused for a search and its export alike.
+        refused = [("query", "lighthouse"), ("full_sha", "x")]
+        for path in ("/pictures/search", "/pictures/export"):
+            resp = client.get(path, params=refused)
+            assert resp.status_code == 400, (path, resp.text)
+            assert resp.json()["detail"] == "Cannot filter pictures by 'full_sha'"
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
@@ -876,11 +1345,39 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(score_smartly)
 
+        def import_from_a_folder(session):
+            session.get(Picture, in_library).import_source_folder = "/imports/coast"
+            session.commit()
+
+        server.vault.db.run_task(import_from_a_folder)
+
+        lookout = client.post("/characters", json={"name": "Lookout"}).json()[
+            "character"
+        ]["id"]
+
+        def link_lookout(session):
+            session.add(
+                Face(
+                    picture_id=scored,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=lookout,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_lookout)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
             "set": ([("set_id", set_id)], [scored, in_person]),
             "person": ([("character_id", char_id)], [in_person]),
+            "person in a set": (
+                [("set_id", set_id), ("character_id", char_id)],
+                [in_person],
+            ),
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
             "max score": ([("max_score", 4)], [in_person]),
@@ -892,6 +1389,21 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
             # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
             "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
+            # A filter only the listing reads.
+            "import folder": (
+                [("import_source_folder", "/imports/coast")],
+                [in_library],
+            ),
+            # The grid takes a difference of people from the lowest id,
+            # whatever order the request names them in.
+            "people, difference": (
+                [
+                    ("character_ids", lookout),
+                    ("character_ids", char_id),
+                    ("character_mode", "difference"),
+                ],
+                [in_person],
+            ),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view
@@ -902,6 +1414,124 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             assert _exported_stems(client, params) == sorted(
                 stems[pid] for pid in searched
             ), name
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_capped_search_view_exports_the_matches_the_capped_search_returns(
+    monkeypatch,
+):
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        files = ["Bad1.png", "Bad2.png", "Reference1.png"]
+        ids = [_upload_picture(client, name) for name in files]
+        stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
+        for pid in ids:
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+
+        # The grid caps its search with `limit` and sends the export the same.
+        capped = [("query", "lighthouse"), ("limit", 2)]
+        resp = client.get("/pictures/search", params=capped)
+        assert resp.status_code == 200, resp.text
+        shown = sorted(stems[row["id"]] for row in resp.json())
+        assert len(shown) == 2
+        assert _exported_stems(client, capped) == shown
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        folder = [("destination", destination), ("use_original_file_names", "true")]
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder",
+                params=capped + folder + [("caption_mode", "none")],
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+        written = sorted(os.path.splitext(name)[0] for name in os.listdir(destination))
+        assert written == shown
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypatch):
+    """The search tests its candidates twice, and binds none of them inline.
+
+    SQLite builds differ in how many variables one statement may bind (32766
+    on most, 999 on old ones); this test pins the limit to 999, so a set of
+    600 bound twice would raise "too many SQL variables".
+    """
+    import sqlite3
+
+    from sqlalchemy import event as sa_event
+    from sqlalchemy import insert as sa_insert
+
+    from pixlstash.db_models import PictureSetMember
+
+    temp_dir, client, server = _setup()
+    try:
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        lighthouse = _upload_picture(client, "Bad1.png")
+        # No sweep may pick up the seeded rows, whose files do not exist.
+        quiesce_background_work(server)
+        for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+            resp = client.post(f"/pictures/{lighthouse}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        others = range(lighthouse + 1, lighthouse + 601)
+
+        def seed(session):
+            session.execute(
+                sa_insert(Picture),
+                [
+                    {"id": i, "deleted": False, "file_path": f"/x/{i}.png"}
+                    for i in others
+                ],
+            )
+            session.execute(
+                sa_insert(PictureSetMember),
+                [{"set_id": set_id, "picture_id": i} for i in [lighthouse, *others]],
+            )
+            session.commit()
+
+        server.vault.db.run_task(seed)
+
+        engine = server.vault.db._engine
+
+        def _set_limit(dbapi_conn, _record):
+            dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+        sa_event.listen(engine, "connect", _set_limit)
+        engine.dispose()
+        try:
+            resp = client.get(
+                "/pictures/search", params={"query": "lighthouse", "set_id": set_id}
+            )
+        finally:
+            sa_event.remove(engine, "connect", _set_limit)
+            engine.dispose()
+        assert resp.status_code == 200, resp.text
+        assert [row["id"] for row in resp.json()] == [lighthouse]
     finally:
         server.close()
         temp_dir.cleanup()
@@ -927,12 +1557,17 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         whole = [("include_stack_members", "true")]
 
         assert _exported_stems(client, []) == ["Bad1", "Reference1"]
-        # An export takes no paging: a stray `offset`/`limit` in its URL (the
-        # grid's filter string) neither cuts the export nor fails its task.
+        # An export without `query` takes no paging: a stray `offset`/`limit`
+        # in its URL (the grid's filter string) neither cuts the export nor
+        # fails its task.
         assert _exported_stems(client, [("offset", "1")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, [("offset", "abc")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, [("limit", "1")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, selection) == ["Bad1"]
+        # Members picked from an expanded stack are named one by one, and
+        # each of them is exported.
+        picked = [("id", cover), ("id", member)]
+        assert _exported_stems(client, picked) == ["Bad1", "Bad2"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
         # The archive keeps the order the selection names, a cover in its
@@ -1057,6 +1692,35 @@ def test_a_binned_stack_exports_each_binned_picture():
         gc.collect()
 
 
+def test_a_selection_named_in_the_body_exports_only_its_pictures():
+    """A selection's ids go in the body, so a large one makes no URL a proxy
+    refuses (#3496); the options stay in the query string."""
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        resp = client.post(
+            "/pictures/export",
+            params={"caption_mode": "none", "use_original_file_names": "true"},
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            assert [os.path.splitext(n)[0] for n in zf.namelist()] == ["Bad1"]
+
+        # No ids would read as the whole library.
+        resp = client.post("/pictures/export", json={"picture_ids": []})
+        assert resp.status_code == 422, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file
@@ -1113,6 +1777,47 @@ def test_pictures_export_folder_writes_files_and_opens_it():
             f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
         )
         assert resp.status_code == 404
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_selection_named_in_the_body_exports_to_a_folder():
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        params = {
+            "destination": destination,
+            "caption_mode": "none",
+            "use_original_file_names": "true",
+        }
+
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder/selection",
+                params=params,
+                json={"picture_ids": [chosen]},
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+
+        assert [os.path.splitext(n)[0] for n in os.listdir(destination)] == ["Bad1"]
+        # The folder export's checks on the destination still apply.
+        resp = client.post(
+            "/pictures/export/folder/selection",
+            params=params,
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 409, resp.text
     finally:
         server.close()
         temp_dir.cleanup()
