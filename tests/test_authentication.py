@@ -1466,6 +1466,41 @@ def test_a_password_login_stays_when_a_token_login_beside_it_ends(server, ends):
     assert [_answer(from_token), _answer(both)] == [401, 200]
 
 
+def test_a_read_token_keeps_its_own_limits_beside_a_dead_login(server):
+    """A login that has ended neither stands in a token's way nor widens it."""
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        created = _create_token(owner, description="read", scope="READ")
+
+    guest = TestClient(
+        server.api,
+        headers={"Authorization": f"Bearer {created['token']}"},
+        cookies={"pixlstash_session": "example-dead"},
+    )
+    context = guest.get(f"{API_PREFIX}/session/context")
+    assert context.status_code == 200, context.text
+    assert (context.json()["is_owner"], context.json()["scope"]) == (False, "READ")
+    write = guest.post(f"{API_PREFIX}/picture_sets", json={"name": "example set"})
+    assert write.status_code == 403, write.text
+
+
+def test_a_remote_password_login_works_beside_the_desktop_session(server, monkeypatch):
+    """Elsewhere on the network the desktop session is refused, and only it."""
+    monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
+    server.auth.seed_desktop_session()
+    server.auth._register_session("example-password", server.auth.get_user().id)
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: LAN_IPV4)
+    desktop = {"session_id": DESKTOP_TOKEN}
+
+    def _answer(cookies):
+        client = TestClient(server.api, cookies=cookies)
+        return client.get(f"{API_PREFIX}/protected").status_code
+
+    assert _answer(desktop) == 401
+    for name in ("pixlstash_session", "pixlstash_session_9538"):
+        assert _answer({**desktop, name: "example-password"}) == 200
+
+
 @pytest.mark.parametrize(
     "host, name",
     [
@@ -1486,6 +1521,29 @@ def test_the_login_cookie_is_named_for_the_port_of_the_address(server, host, nam
     )
     assert signed_out.status_code == 200, signed_out.text
     assert signed_out.headers["set-cookie"].startswith(f'{name}=""')
+
+
+@pytest.mark.parametrize("scheme, suffix", [("http", ""), ("https", "_secure")])
+def test_a_sign_out_deletes_the_cookie_the_sign_in_set(server, scheme, suffix):
+    """A browser only drops a cookie that is named, and scoped, as it was set."""
+    browser = TestClient(server.api, base_url=f"{scheme}://testserver:9537")
+    signed_in = browser.post(f"{API_PREFIX}/login", json=_LOGIN)
+    assert signed_in.status_code == 200, signed_in.text
+    signed_out = browser.post(f"{API_PREFIX}/logout")
+    assert signed_out.status_code == 200, signed_out.text
+
+    def _set_cookie(response):
+        [header] = response.headers.get_list("set-cookie")
+        pair, *attributes = header.split("; ")
+        name, _, value = pair.partition("=")
+        return name, value, attributes
+
+    name, value, attributes = _set_cookie(signed_out)
+    assert name == _set_cookie(signed_in)[0] == f"pixlstash_session_9537{suffix}"
+    assert value == '""'
+    assert {"Path=/", "Max-Age=0"} <= set(attributes)
+    assert not any(attribute.startswith("Domain=") for attribute in attributes)
+    assert not browser.cookies
 
 
 def test_secure_endpoint_works_on_loopback_with_require_ssl(server, monkeypatch):
