@@ -1567,6 +1567,7 @@ class TrainingService:
             if key in written
         }
         room = resolution.get("room") or {}
+        trainer = registry.for_run(info)
         try:
             return presets.resolve(
                 preset,
@@ -1581,6 +1582,9 @@ class TrainingService:
                 preservation=preservation,
                 lookup=lookup,
                 profile=profile,
+                drops_cached_captions=trainer.drops_cached_captions(
+                    self.owner_config(trainer.name)
+                ),
             )
         except presets.NoProfileFits:
             raise
