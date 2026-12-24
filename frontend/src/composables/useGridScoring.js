@@ -21,6 +21,39 @@ import { reducedMotion } from "../utils/reducedMotion.js";
 // 16 KB; 1000 ids of up to 8 digits come to about 12 KB.
 const MAX_INSERT_IDS = 1000;
 
+// The most pictures one rating or hearting request names, as for a delete. The
+// server writes one request at a time, so a whole library in one request would
+// hold up every other write until all of it was stored.
+const BULK_WRITE_CHUNK = 1000;
+
+/**
+ * Send a selection in requests of at most BULK_WRITE_CHUNK, which share one
+ * batch id and so are one undo. Stops at the first request that fails.
+ *
+ * @param {Array} items
+ * @param {(chunk: Array, batchId: string) => Promise} send
+ * @returns {Promise<{stored: Array, error: *}>} the items of the requests that
+ *   were answered, and what stopped the rest (null when nothing did).
+ */
+async function sendInChunks(items, send) {
+  const batchId = newOperationBatchId();
+  const stored = [];
+  for (let i = 0; i < items.length; i += BULK_WRITE_CHUNK) {
+    const chunk = items.slice(i, i + BULK_WRITE_CHUNK);
+    try {
+      await send(chunk, batchId);
+    } catch (error) {
+      return { stored, error };
+    }
+    stored.push(...chunk);
+  }
+  return { stored, error: null };
+}
+
+/** "1,000 of 2,500 pictures", for a selection that was stored in part. */
+const shareOf = (stored, total) =>
+  `${stored.toLocaleString()} of ${total.toLocaleString()} pictures`;
+
 /**
  * Scoring, and everything the grid has to do about it.
  *
@@ -608,7 +641,6 @@ export function useGridScoring({
   }
 
   async function applyScoresByEntries(entries, options = {}) {
-    const { updateSort = true, emitRefreshSidebar = true } = options;
     if (!Array.isArray(entries) || !entries.length) return;
 
     // Score updates are applied locally below (including score-sort reordering),
@@ -622,7 +654,12 @@ export function useGridScoring({
     }
 
     await applyScores(scoresPayload);
+    drawScores(entries, options);
+  }
 
+  /** Put stored scores on the cards, and the cards where they now belong. */
+  function drawScores(entries, options = {}) {
+    const { updateSort = true, emitRefreshSidebar = true } = options;
     const scoreMap = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),
     );
@@ -788,10 +825,28 @@ export function useGridScoring({
 
     if (!entries.length) return;
 
-    await applyScoresByEntries(entries, {
-      updateSort: true,
-      emitRefreshSidebar: true,
+    const { stored, error } = await sendInChunks(entries, (chunk, batchId) => {
+      // As in applyScoresByEntries: the scores are drawn here, not by a
+      // refetch. Every request has its own echo to skip.
+      skipNextWsRefresh.value = true;
+      return applyScores(Object.fromEntries(chunk), { batchId });
     });
+    if (stored.length) drawScores(stored);
+    if (error) {
+      console.error(
+        `Failed to rate the selection: ${stored.length} of ${entries.length} stored`,
+        error,
+      );
+      skipNextWsRefresh.value = false;
+      noticeStore.error(
+        `${
+          stored.length
+            ? `Rated only ${shareOf(stored.length, entries.length)}.`
+            : "Couldn't set that score."
+        } ${errorDetail(error)}`,
+        { key: "score-set" },
+      );
+    }
   }
 
   // FAVOURITES
@@ -822,26 +877,52 @@ export function useGridScoring({
       allGridImages.value = apply(allGridImages.value);
     };
     mark(() => on);
-    skipNextWsRefresh.value = true;
-    try {
-      const body = await setPicturesFavourite([...keys].map(Number), on);
-      // Nothing changed (already so, or in the Scrapheap): no WS echo comes
-      // back to consume the skip, and it would eat the next real refresh.
-      if (!body?.updated_ids?.length) skipNextWsRefresh.value = false;
-      reportCoverChanges(body?.covers_changed);
-    } catch (e) {
-      console.error("Failed to set favourite", [...keys], on, e);
-      skipNextWsRefresh.value = false;
-      mark((key) => before.get(key) ?? !on);
+    let changed = false;
+    // By stack: two requests can each move the cover of a stack they share, and
+    // the way back is to the cover before the first of them.
+    const covers = new Map();
+    const { stored, error } = await sendInChunks(
+      [...keys],
+      async (chunk, batchId) => {
+        skipNextWsRefresh.value = true;
+        const body = await setPicturesFavourite(chunk.map(Number), on, {
+          batchId,
+        });
+        if (body?.updated_ids?.length) changed = true;
+        for (const c of body?.covers_changed ?? []) {
+          const first = covers.get(c.stack_id) ?? c;
+          covers.set(c.stack_id, {
+            ...c,
+            previous_cover_id: first.previous_cover_id,
+          });
+        }
+      },
+    );
+    // Nothing changed (already so, or in the Scrapheap): no WS echo comes
+    // back to consume the skip, and it would eat the next real refresh.
+    if (!changed || error) skipNextWsRefresh.value = false;
+    reportCoverChanges([...covers.values()]);
+    if (error) {
+      console.error(
+        `Failed to set favourite: ${stored.length} of ${keys.size} stored`,
+        on,
+        error,
+      );
+      const kept = new Set(stored);
+      mark((key) => (kept.has(key) ? on : (before.get(key) ?? !on)));
       noticeStore.error(
-        `Couldn't ${on ? "favourite" : "unfavourite"} that. ${errorDetail(e)}`,
+        `${
+          stored.length
+            ? `${on ? "Favourited" : "Unfavourited"} only ${shareOf(stored.length, keys.size)}.`
+            : `Couldn't ${on ? "favourite" : "unfavourite"} that.`
+        } ${errorDetail(error)}`,
         { key: "favourite-set" },
       );
-      return false;
+      if (!stored.length) return false;
     }
     // "Favourites only" is the one view an unfavourite throws a picture out of.
     if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
-      removeImagesById([...keys]);
+      removeImagesById(stored);
     }
     // The sidebar's Favourites row carries a count, as a score's rows do.
     emit("refresh-sidebar");

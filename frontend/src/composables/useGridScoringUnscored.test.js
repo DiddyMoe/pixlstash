@@ -5,6 +5,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -119,5 +120,65 @@ describe("a rating the server refuses", () => {
     expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
     expect(h.skipNextWsRefresh.value).toBe(false);
     expect(h.allGridImages.value.find((i) => i.id === 2).score).toBe(0);
+  });
+});
+
+// One request for a whole library would hold up every other write on the server.
+describe("rating a large selection", () => {
+  const ids = Array.from({ length: 2500 }, (_, i) => i + 1);
+  const harness = () => {
+    const h = makeHarness();
+    h.allGridImages.value = ids.map((id, idx) => ({ id, score: 0, idx }));
+    return h;
+  };
+
+  it("sends requests of at most 1,000 pictures that are one undo", async () => {
+    const h = harness();
+    const skips = [];
+    const answerAndEcho = async () => {
+      skips.push(h.skipNextWsRefresh.value);
+      h.skipNextWsRefresh.value = false;
+    };
+    applyScores
+      .mockImplementationOnce(answerAndEcho)
+      .mockImplementationOnce(answerAndEcho)
+      .mockImplementationOnce(answerAndEcho);
+    await h.scoring.applyScoresForSelection(ids, 4);
+    expect(skips).toEqual([true, true, true]);
+    const { calls } = applyScores.mock;
+    expect(calls.map(([scores]) => Object.keys(scores).length)).toEqual([
+      1000, 1000, 500,
+    ]);
+    expect(Object.assign({}, ...calls.map(([scores]) => scores))).toEqual(
+      Object.fromEntries(ids.map((id) => [id, 4])),
+    );
+    expect(new Set(calls.map((call) => call[1].batchId)).size).toBe(1);
+    expect(h.allGridImages.value.every((img) => img.score === 4)).toBe(true);
+  });
+
+  it("keeps the ratings that were stored when a later request fails", async () => {
+    const h = harness();
+    applyScores.mockResolvedValueOnce().mockRejectedValueOnce({
+      response: { data: { detail: "Library is busy" } },
+    });
+    await h.scoring.applyScoresForSelection(ids, 4);
+    expect(applyScores).toHaveBeenCalledTimes(2);
+    expect(h.allGridImages.value.filter((img) => img.score === 4)).toHaveLength(
+      1000,
+    );
+    expect(h.skipNextWsRefresh.value).toBe(false);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "score-set").text,
+    ).toBe("Rated only 1,000 of 2,500 pictures. Library is busy");
+  });
+
+  it("says so when nothing was stored", async () => {
+    const h = harness();
+    applyScores.mockRejectedValueOnce(new Error("refused"));
+    await h.scoring.applyScoresForSelection([1, 2], 4);
+    expect(h.allGridImages.value.some((img) => img.score === 4)).toBe(false);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "score-set").text,
+    ).toMatch(/^Couldn't set that score\./);
   });
 });

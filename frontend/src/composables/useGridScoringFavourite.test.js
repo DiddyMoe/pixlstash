@@ -63,7 +63,13 @@ function makeHarness() {
     removeImagesById,
   });
   const hearts = () => allGridImages.value.map((img) => img.favourite);
-  return { scoring, hearts, removeImagesById, debouncedFetchAllGridImages };
+  return {
+    scoring,
+    allGridImages,
+    hearts,
+    removeImagesById,
+    debouncedFetchAllGridImages,
+  };
 }
 
 beforeEach(() => {
@@ -75,11 +81,15 @@ describe("favouriting from the grid", () => {
   it("favourites a mixed selection, unfavourites an all-favourite one", async () => {
     const h = makeHarness();
     await h.scoring.toggleFavourite([1, 2]);
-    expect(setPicturesFavourite).toHaveBeenLastCalledWith([1, 2], true);
+    expect(setPicturesFavourite).toHaveBeenLastCalledWith([1, 2], true, {
+      batchId: expect.stringMatching(/^cli-/),
+    });
     expect(h.hearts()).toEqual([true, true, true]);
 
     await h.scoring.toggleFavourite([1, 3]);
-    expect(setPicturesFavourite).toHaveBeenLastCalledWith([1, 3], false);
+    expect(setPicturesFavourite).toHaveBeenLastCalledWith([1, 3], false, {
+      batchId: expect.stringMatching(/^cli-/),
+    });
     expect(h.hearts()).toEqual([false, true, false]);
   });
 
@@ -106,6 +116,63 @@ describe("favouriting from the grid", () => {
     useFilterStore().favouriteOnlyFilter = true;
     await h.scoring.setFavourite([3], false);
     expect(h.removeImagesById).toHaveBeenCalledWith(["3"]);
+  });
+});
+
+// One request for a whole library would hold up every other write on the server.
+describe("hearting a large selection", () => {
+  const ids = Array.from({ length: 2500 }, (_, i) => i + 1);
+
+  it("sends requests of at most 1,000 pictures that are one undo", async () => {
+    const h = makeHarness();
+    expect(await h.scoring.setFavourite(ids, true)).toBe(true);
+    const { calls } = setPicturesFavourite.mock;
+    expect(calls.map(([chunk]) => chunk.length)).toEqual([1000, 1000, 500]);
+    expect(calls.flatMap(([chunk]) => chunk)).toEqual(ids);
+    expect(new Set(calls.map((call) => call[2].batchId)).size).toBe(1);
+  });
+
+  it("keeps the hearts that were stored when a later request fails", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [1, 1500].map((id) => ({ id, favourite: true }));
+    useFilterStore().favouriteOnlyFilter = true;
+    setPicturesFavourite
+      .mockResolvedValueOnce({ updated_ids: ids.slice(0, 1000) })
+      .mockRejectedValueOnce({
+        response: { data: { detail: "Library is busy" } },
+      });
+    expect(await h.scoring.setFavourite(ids, false)).toBe(true);
+    expect(setPicturesFavourite).toHaveBeenCalledTimes(2);
+    expect(h.allGridImages.value).toEqual([{ id: 1500, favourite: true }]);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "favourite-set").text,
+    ).toBe("Unfavourited only 1,000 of 2,500 pictures. Library is busy");
+  });
+
+  it("offers the first cover back when two requests move one stack's", async () => {
+    const h = makeHarness();
+    setPicturesFavourite
+      .mockResolvedValueOnce({
+        updated_ids: [1],
+        covers_changed: [{ stack_id: 7, picture_id: 1, previous_cover_id: 5 }],
+      })
+      .mockResolvedValueOnce({
+        updated_ids: [1001],
+        covers_changed: [
+          { stack_id: 7, picture_id: 1001, previous_cover_id: 1 },
+        ],
+      });
+    await h.scoring.setFavourite(ids, true);
+    await useNoticeStore()
+      .notices.find((n) => n.key === "favourite-cover")
+      .action.handler();
+    expect(setStackMemberPosition).toHaveBeenCalledTimes(1);
+    expect(setStackMemberPosition).toHaveBeenCalledWith(
+      7,
+      5,
+      0,
+      expect.anything(),
+    );
   });
 });
 
