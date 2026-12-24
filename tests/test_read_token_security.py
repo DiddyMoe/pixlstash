@@ -103,6 +103,7 @@ from pixlstash.db_models import (
     Tag,
     UserToken,
 )
+from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
@@ -3029,6 +3030,52 @@ class TestResourceScopedReadTokenIsolation:
         assert self._read_views(env, pic_token, views) == listing({env.pic_a}), (
             "picture token: No set answers differently once pic_a left its set"
         )
+
+    def test_a_tag_review_scope_does_not_tell_a_picture_token_of_a_set(self, env):
+        """The tag suggestions take the Unassigned view as their scope, so they
+        answer a picture token as that view does: ``pic_a`` is in no set it can
+        see. The owner, and a token for set A, have ``pic_a`` filed."""
+        pic_token = mint_read_token(
+            env.owner_client,
+            "tag review picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+
+        def _suggest(session):
+            for pid in (env.pic_a, env.pic_b):
+                session.add(
+                    TagSuggestion(
+                        picture_id=pid,
+                        tag="malformed hand",
+                        direction="remove",
+                        source="near_neighbor",
+                        score=1.0,
+                    )
+                )
+            session.commit()
+
+        def _forget(session):
+            session.exec(delete(TagSuggestion))
+            session.commit()
+
+        def suggested(token):
+            http = env.owner_client if token is None else TestClient(env.server.api)
+            r = http.get(
+                f"{API}/tag_suggestions",
+                params={"character_id": "UNASSIGNED"},
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            assert r.status_code == 200, r.text
+            return {row["picture_id"] for row in r.json()}
+
+        env.server.vault.db.run_task(_suggest)
+        try:
+            assert suggested(None) == set()
+            assert suggested(env.token_a) == set()
+            assert suggested(pic_token) == {env.pic_a}
+        finally:
+            env.server.vault.db.run_task(_forget)
 
     @staticmethod
     def _add_look_alike_of_pic_a(env) -> int:
