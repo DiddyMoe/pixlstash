@@ -8,6 +8,7 @@ import { useGridScoring } from "./useGridScoring.js";
 import { applyScores, setPicturesFavourite } from "../api/pictures";
 import { setStackMemberPosition } from "../api/stacks";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
+import { notifySessionReset } from "../utils/apiClient";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -440,6 +441,30 @@ describe("changing a picture again while a selection is sent", () => {
       shown: () => h.allGridImages.value[0][f.field],
     }));
     expect(wrong).toEqual([]);
+  });
+
+  // A request goes out under the login of that moment, which can be another one
+  // by then. The change to picture 1 waits for the first part.
+  it.each([
+    ["heart", "stored", HEART],
+    ["heart", "refused", HEART],
+    ["rating", "stored", RATING],
+    ["rating", "refused", RATING],
+  ])("sends no other %s once the session ended (%s)", async (_, end, f) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = makeHarness();
+    h.allGridImages.value = ids.map((id) => ({ id, [f.field]: f.values[0] }));
+    const held = holdRequests(f.api);
+    f.selection(h, ids, f.values[1]);
+    const waiting = f.picture(h, 1, f.values[2]);
+    const shown = h.allGridImages.value;
+    notifySessionReset("login");
+    await held.end(held.requests[0], end === "stored");
+    expect(held.requests).toHaveLength(1);
+    expect(await waiting).toBe(false);
+    expect(h.allGridImages.value).toBe(shown);
+    expect(useNoticeStore().notices).toEqual([]);
   });
 
   // The Lightbox draws a rating at once too, on a copy of its own, and puts it

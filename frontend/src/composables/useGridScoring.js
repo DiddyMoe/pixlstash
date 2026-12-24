@@ -1,5 +1,9 @@
 import { computed, nextTick } from "vue";
-import { isReadOnly, newOperationBatchId } from "../utils/apiClient";
+import {
+  isReadOnly,
+  newOperationBatchId,
+  onSessionReset,
+} from "../utils/apiClient";
 import {
   applyScores,
   getGuestScores,
@@ -52,7 +56,8 @@ function cutIntoParts(keys, cards) {
       parts.push(part);
       part = [];
     }
-    part.push(...group);
+    // One by one: a stack can hold more than one call takes as arguments.
+    for (const key of group) part.push(key);
   }
   parts.push(part);
   return parts;
@@ -74,14 +79,19 @@ function cutIntoParts(keys, cards) {
  * A part leaves out the pictures a newer gesture wants. If the newer one is
  * refused, the older one sends the picture after all.
  *
+ * It also stops when the session ends, as the next request would go out under
+ * the next login. It does not stop when the grid closes: opening another view
+ * closes the grid, and the rest of the selection still has to be saved.
+ *
  * @param {() => Array<Object>} rows - the cards. A later row of a picture wins.
  * @returns {(wanted: Map<string, *>, options: Object) => Promise<{stored:
- *   number, refused: Map<string, *>, changed: string[], error: *}>} `wanted` is
- *   picture id to value. `refused` holds the pictures that were not stored and
- *   that no newer gesture wants, with the value to show instead: an older
- *   gesture's while one is open, else the stored one. `changed` names those of
- *   them that are done and have another stored value than before. `error` is
- *   what stopped the rest, or null.
+ *   number, refused: Map<string, *>, changed: string[], error: *, cancelled:
+ *   boolean}>} `wanted` is picture id to value. `refused` holds the pictures
+ *   that were not stored and that no newer gesture wants, with the value to
+ *   show instead: an older gesture's while one is open, else the stored one.
+ *   `changed` names those of them that are done and have another stored value
+ *   than before. `error` is what stopped the rest, or null. `cancelled` says
+ *   that the session ended. The caller then leaves everything as it is.
  *   Options: `heldBy(card)` is what the server holds before this, where `card`
  *   is undefined for a picture without one. `send(part, batchId)` makes one
  *   request. `onStored(part, isOpen)` gets its pictures. `isOpen(key)` says
@@ -110,6 +120,10 @@ function createPartSender(rows) {
     const batchId = newOperationBatchId();
     let stored = 0;
     let error = null;
+    let cancelled = false;
+    const unregister = onSessionReset(() => {
+      cancelled = true;
+    });
     try {
       for (const whole of cutIntoParts([...wanted.keys()], cards)) {
         const isBusy = (key) => pictures.get(key).sending;
@@ -118,6 +132,7 @@ function createPartSender(rows) {
           await isBusy(part.find(isBusy));
           part = whole.filter(isNewest);
         }
+        if (cancelled) break;
         if (!part.length) continue;
         let done;
         const sending = new Promise((resolve) => (done = resolve));
@@ -128,6 +143,7 @@ function createPartSender(rows) {
           for (const key of part) pictures.get(key).sending = null;
           done();
         }
+        if (cancelled) break;
         stored += part.length;
         for (const key of part) {
           pictures.get(key).held = wanted.get(key);
@@ -137,6 +153,16 @@ function createPartSender(rows) {
       }
     } catch (e) {
       error = e;
+      if (cancelled) {
+        // Without the error itself, which holds the old request's headers.
+        console.warn("A rating or heart failed after session reset", {
+          pictures: wanted.size,
+          error: e?.code ?? e?.name,
+          status: e?.response?.status,
+        });
+      }
+    } finally {
+      unregister();
     }
     const refused = new Map();
     const changed = [];
@@ -150,7 +176,7 @@ function createPartSender(rows) {
       }
       close(key, place, 1);
     }
-    return { stored, refused, changed, error };
+    return { stored, refused, changed, error, cancelled };
   };
 }
 
@@ -761,7 +787,7 @@ export function useGridScoring({
       entries.map(([id, score]) => [String(id), Number(score)]),
     );
     const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
-    const { refused, error } = await sendScores(scores, {
+    const { refused, error, cancelled } = await sendScores(scores, {
       heldBy: (card) => (previous === undefined ? card?.score : previous),
       send: async (part) => {
         // Score updates are applied locally below (including score-sort
@@ -776,8 +802,10 @@ export function useGridScoring({
       },
       onStored: (part) => drawScores(entriesOf(part), drawing),
     });
+    if (cancelled) return false;
     if (refused.size) onRefused?.(refused);
     if (error) throw error;
+    return true;
   }
 
   // A write that changed nothing (already so, or in the Scrapheap) sends no WS
@@ -869,8 +897,9 @@ export function useGridScoring({
     }
   }
 
-  // Resolves false when the score was not stored. A caller holding its own copy
-  // (the lightbox) puts it back in `onRefused`, as for setFavourite.
+  // Resolves false when the score was not stored or the session ended. A caller
+  // holding its own copy (the lightbox) puts it back in `onRefused`, as for
+  // setFavourite.
   async function applyScore(img, newScore, { previous, onRefused } = {}) {
     const imageId = img?.id;
     if (!imageId) {
@@ -883,12 +912,13 @@ export function useGridScoring({
       return false;
     }
     try {
-      await applyScoresByEntries([[String(imageId), newScore]], {
+      const sent = await applyScoresByEntries([[String(imageId), newScore]], {
         updateSort: false,
         emitRefreshSidebar: false,
         previous,
         onRefused,
       });
+      if (!sent) return false;
 
       if (isScoreSortActive()) {
         if (lightboxOpen.value) {
@@ -953,7 +983,7 @@ export function useGridScoring({
     if (!scores.size) return;
 
     const entriesOf = (part) => part.map((key) => [key, scores.get(key)]);
-    const { stored, error } = await sendScores(scores, {
+    const { stored, error, cancelled } = await sendScores(scores, {
       heldBy: (card) => card?.score,
       send: async (part, batchId) => {
         // As in applyScoresByEntries: the scores are drawn here, not by a
@@ -970,6 +1000,7 @@ export function useGridScoring({
           emitRefreshSidebar: false,
         }),
     });
+    if (cancelled) return;
     // The scores are on the cards. This moves the cards and refreshes the
     // sidebar, once for the whole selection.
     if (stored) drawScores([]);
@@ -994,9 +1025,9 @@ export function useGridScoring({
   // ============================================================
   // Drawn at once and put back with a notice if the server refuses. The WS
   // echo is skipped like a score's: the change is already on the cards.
-  // Resolves false when nothing was stored. A caller holding its own copy (the
-  // lightbox) puts its heart back in `onRefused`. Both options are as in
-  // applyScoresByEntries.
+  // Resolves false when nothing was stored or the session ended. A caller
+  // holding its own copy (the lightbox) puts its heart back in `onRefused`.
+  // Both options are as in applyScoresByEntries.
   async function setFavourite(imageIds, on, { previous, onRefused } = {}) {
     const keys = new Set(
       (imageIds ?? []).map((id) => getPictureId(id)).filter((id) => id !== null),
@@ -1041,7 +1072,8 @@ export function useGridScoring({
     });
     // Only now: sendHearts has read the stored hearts off the cards.
     mark(hearts([...keys]));
-    const { stored, refused, changed, error } = await sending;
+    const { stored, refused, changed, error, cancelled } = await sending;
+    if (cancelled) return false;
     reportCoverChanges(covers);
     if (refused.size) {
       mark(refused);
