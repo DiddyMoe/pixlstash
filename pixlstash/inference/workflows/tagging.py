@@ -502,7 +502,9 @@ class TaggingWorkflow:
     # _tag_images_single_plugin().
     _BUILTIN_TAG_PLUGIN_NAMES = frozenset({"wd14", "pixlstash_tagger"})
 
-    def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
+    def _active_extra_plugin_vram_mb(
+        self, image_count: int, engine_override: str | None = None
+    ) -> int:
         """VRAM in MiB the active third-party tag plugin says a batch costs.
 
         ``0`` when the active tagger is built in, when the plugin declares
@@ -512,13 +514,14 @@ class TaggingWorkflow:
         Args:
             image_count: Pictures in the task, capped here at the plugin's
                 own batch size since only one batch is resident at once.
+            engine_override: Same meaning as in :meth:`active_plugin_name`.
 
         Returns:
             The plugin's estimate in MiB, or ``0``.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
-        active = self.active_plugin_name()
+        active = self.active_plugin_name(engine_override)
         if not active or active in self._BUILTIN_TAG_PLUGIN_NAMES:
             return 0
         try:
@@ -733,8 +736,11 @@ class TaggingWorkflow:
 
     def effective_wd14_batch_size(self) -> int:
         """Effective WD14 batch size subject to ONNX capacity and VRAM budget."""
+        return self._wd14_batch_size(self._engine.wd14_service.batch_capacity())
+
+    def _wd14_batch_size(self, onnx_cap: int) -> int:
+        """WD14 batch size for a model that takes *onnx_cap* images at once."""
         max_concurrent = max(1, int(self._max_concurrent_images()))
-        onnx_cap = self._engine.wd14_service.batch_capacity()
         wd14_batch = min(max_concurrent, onnx_cap)
         if is_accelerated(self._engine.device):
             wd14_batch = min(
@@ -854,26 +860,37 @@ class TaggingWorkflow:
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
-    def estimated_incremental_vram_mb(self, image_count: int) -> int:
+    def estimated_incremental_vram_mb(
+        self, image_count: int, engine_override: str | None = None
+    ) -> int:
         """VRAM *image_count* images add to what the card already holds.
 
         The activations, plus the weights of a built-in tagger that is not
         loaded: the task loads it after admission, so NVML cannot show it yet.
+
+        Args:
+            image_count: Pictures in the task.
+            engine_override: The plugin the task runs instead of the configured
+                one, as in :meth:`active_plugin_name`.
         """
+        image_count = max(1, int(image_count or 1))
         candidates = [256]
-        if self._use_wd14:
-            wd14_batch = min(
-                self.effective_wd14_batch_size(),
-                max(1, int(image_count or 1)),
-            )
+        if self._use_wd14 or engine_override == "wd14":
             loaded = self._engine.wd14_service.is_loaded()
+            # Only a loaded model knows its batch dimension (it says 1 before),
+            # so until then assume it takes as many as the budget allows.
+            wd14_batch = min(
+                self.effective_wd14_batch_size()
+                if loaded
+                else self._wd14_batch_size(image_count),
+                image_count,
+            )
             candidates.append(
                 (0 if loaded else WD14_BASE_MB) + WD14_PER_ITEM_MB * wd14_batch
             )
-        if self._use_pixlstash_tagger:
+        if self._use_pixlstash_tagger or engine_override == "pixlstash_tagger":
             custom_batch = min(
-                self.effective_pixlstash_tagger_batch_size(),
-                max(1, int(image_count or 1)),
+                self.effective_pixlstash_tagger_batch_size(), image_count
             )
             loaded = self._engine.pixlstash_tagger_service.is_loaded()
             candidates.append(
@@ -882,5 +899,7 @@ class TaggingWorkflow:
             )
         # A plugin's figure is its whole cost, weights included, so while its
         # model is resident this over-charges - the safe direction.
-        candidates.append(self._active_extra_plugin_vram_mb(image_count))
+        candidates.append(
+            self._active_extra_plugin_vram_mb(image_count, engine_override)
+        )
         return int(max(candidates))

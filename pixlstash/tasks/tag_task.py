@@ -625,7 +625,7 @@ class TagTask(BaseTask):
             return max(
                 0,
                 self._tagging_workflow.estimated_incremental_vram_mb(
-                    len(self._pictures)
+                    len(self._pictures), engine_override=self._engine_override
                 ),
             )
         except Exception as exc:

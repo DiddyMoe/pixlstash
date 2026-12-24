@@ -18,6 +18,7 @@ from pixlstash.inference.engine import (
 )
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 
@@ -28,7 +29,8 @@ class _FakeWD14Service:
         self.loaded = True
 
     def batch_capacity(self):
-        return self._capacity
+        # As the real service: the model's batch dimension is known once loaded.
+        return self._capacity if self.loaded else 1
 
     def is_loaded(self):
         return self.loaded
@@ -176,6 +178,31 @@ class _StubTagPlugin:
 
     def estimated_vram_mb(self, image_count, params):
         return self._mb_per_image * image_count
+
+
+@pytest.mark.parametrize(
+    "engine, cost_mb",
+    [
+        ("wd14", WD14_BASE_MB + 4 * WD14_PER_ITEM_MB),
+        ("stub_tagger", 4000),
+        (None, 256),
+    ],
+)
+def test_a_retag_is_charged_for_the_tagger_it_was_asked_to_run(
+    monkeypatch, engine, cost_mb
+):
+    """A retag may name another tagger than the settings do."""
+    workflow = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
+    workflow._tagger_settings = {"active_tag_plugin": "pixlstash_tagger"}
+    workflow._engine.wd14_service.loaded = False
+    task = TagTask(
+        database=SimpleNamespace(),
+        tagging_workflow=workflow,
+        pictures=[SimpleNamespace(id=i) for i in range(1, 5)],
+        engine_override=engine,
+    )
+
+    assert task.estimated_vram_mb() == cost_mb
 
 
 def _workflow_running(monkeypatch, plugin):
