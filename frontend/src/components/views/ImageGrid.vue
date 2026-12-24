@@ -7836,14 +7836,16 @@ async function refreshGridImage(imageId, options = {}) {
         merged[key] = current[key];
       }
     }
+    // After an undo or redo only the ratings it set come from the server.
     if (Array.isArray(options.serverRating)) {
       for (const key of ["score", "favourite"]) {
         if (key in current && !options.serverRating.includes(key)) {
           merged[key] = current[key];
         }
       }
+    } else if (heartUnsaved) {
+      merged.favourite = current.favourite;
     }
-    if (heartUnsaved) merged.favourite = current.favourite;
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
       ...merged,

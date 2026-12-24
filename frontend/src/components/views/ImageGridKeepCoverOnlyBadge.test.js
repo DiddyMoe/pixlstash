@@ -533,6 +533,32 @@ describe("the stack badge after a collapse and after its undo", () => {
     wrapper.unmount();
   });
 
+  it("takes the heart an undo set, also while its save has no answer yet", async () => {
+    const wrapper = await mountGrid();
+    // The server has stored the heart, but its answer has not come back yet.
+    apiPost.mockImplementation(() => new Promise(() => {}));
+    void wrapper.vm.setFavourite([COVER_ID], true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes(`/pictures/${COVER_ID}/metadata`)
+          ? { id: COVER_ID, favourite: false }
+          : [],
+      }),
+    );
+    useOperationStore().lastHistoryChange = {
+      ids: [COVER_ID],
+      ratingFields: { [COVER_ID]: ["favourite"] },
+    };
+
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(false),
+    );
+
+    wrapper.unmount();
+  });
+
   /** Collapse the seeded stack; the cover takes over a heart and five stars. */
   async function collapse(wrapper) {
     wrapper.vm.selectedImageIds = [COVER_ID];
