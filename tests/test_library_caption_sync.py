@@ -673,8 +673,10 @@ class _Models:
         return 0
 
 
-def _run_model(server, task_class, ids, answers):
-    """Run one tagger or captioner batch and its completion, as the runner does."""
+def _run_model(server, task_class, ids, answers, *, meanwhile=None):
+    """Run one tagger or captioner batch and its completion, as the runner does.
+
+    *meanwhile* runs after the answers are saved and before the completion."""
 
     def read(session: Session):
         rows = [session.get(Picture, ids[name]) for name in answers]
@@ -689,6 +691,8 @@ def _run_model(server, task_class, ids, answers):
     task = task_class(server.vault.db, _Models(answers), pictures)
     task.run()
     assert task.status == TaskStatus.COMPLETED, task.error
+    if meanwhile is not None:
+        meanwhile()
     server.vault._on_task_completed(task, None)
 
 
@@ -740,6 +744,28 @@ def test_an_edit_leaves_the_file_a_model_will_rewrite(env):
         assert _beside(made.folder, "bare")[0] == []
 
 
+def test_a_removed_tag_does_not_end_the_wait_for_the_tagger(env):
+    """A picture that waits for the tagger, with a tags file changed outside.
+    Removing one tag read that file in and dropped the pending mark with it,
+    so the tagger never looked at the picture."""
+    server, owner = env["server"], env["owner"]
+    with _captioned(server, "waiting", {"cat": ["old", "other"]}) as made:
+        cat = made.ids["cat"]
+        _give(server, cat, "old", "other", TAG_PENDING_SENTINEL)
+        _write(
+            os.path.join(made.folder, "cat_tags.txt"),
+            "old, other, by hand",
+            when=time.time() + 5,
+        )
+        removed = owner.post(
+            f"{API}/pictures/tags/bulk_remove",
+            json={"picture_ids": [cat], "tag": "old"},
+        )
+        assert removed.status_code == 200, removed.text
+        assert _beside(made.folder, "cat")[0] == ["by hand", "other"]
+        assert _stored(server, cat)[0] == [TAG_PENDING_SENTINEL, "by hand", "other"]
+
+
 @pytest.mark.parametrize("owner_kind", ["library", "reference folder"])
 def test_the_taggers_answer_is_written_to_the_tags_file(env, tmp_path, owner_kind):
     """A retag changed the tags and the file kept the old ones. The file is
@@ -770,6 +796,19 @@ def test_the_taggers_answer_is_written_to_the_tags_file(env, tmp_path, owner_kin
         assert {n: _beside(made.folder, n)[0] for n in ids} == expected
         made.scan()
         assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected
+
+        # A second retag between the tagger's save and the file still counts.
+        def retag():
+            reset_pictures_tags(server.vault, [ids["typed"]])
+
+        retag()
+        _write(
+            os.path.join(made.folder, "typed_tags.txt"),
+            "old, by hand",
+            when=time.time() + 10,
+        )
+        _run_model(server, TagTask, ids, {"typed": ["new"]}, meanwhile=retag)
+        assert TAG_PENDING_SENTINEL in _stored(server, ids["typed"])[0]
 
         made.set_sync(False)
         reset_pictures_tags(server.vault, [ids["cat"]])
@@ -814,7 +853,8 @@ def test_the_captioners_answer_is_written_to_the_description_file(env):
 )
 def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
     """Stacking gives every member the tags of the others, and no member's
-    file got them. A tag typed into one member's file is kept."""
+    file got them. A tag typed into one member's file is kept, and that member
+    goes on waiting for the tagger."""
     server, owner = env["server"], env["owner"]
     db = server.vault.db
     where = route.strip("/").replace("/", "-")
@@ -855,6 +895,7 @@ def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
             }[route]
         else:
             body = {"stack_ids": [stack_id]}
+        _give(server, ids["typed"], "three", TAG_PENDING_SENTINEL)
         _write(
             os.path.join(made.folder, "typed_tags.txt"),
             "three, by hand",
@@ -871,13 +912,15 @@ def test_the_tags_a_stack_shares_are_written_to_each_members_file(env, route):
             "typed": sorted([*shared, "by hand"]),
         }
         assert {n: _beside(made.folder, n)[0] for n in ids} == expected
+        expected["typed"] = [TAG_PENDING_SENTINEL, *expected["typed"]]
         assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected
 
 
 def test_caption_tags_imported_onto_a_known_picture_reach_its_file(env):
     """An import with a caption file for a picture the library already has
     replaces that picture's tags. Its own file kept the old ones. A tag typed
-    into that file is kept, and the replaced tag does not come back from it."""
+    into that file is kept, and the replaced tag does not come back from it.
+    With "the tagger adds to captions" on, the picture still gets the tagger."""
     server, owner = env["server"], env["owner"]
     with _captioned(server, "known", {"cat": ["old"]}) as made:
         _write(
@@ -887,38 +930,51 @@ def test_caption_tags_imported_onto_a_known_picture_reach_its_file(env):
         )
         with open(os.path.join(made.folder, "cat.png"), "rb") as fh:
             image = fh.read()
-        sent = owner.post(
-            f"{API}/pictures/import",
-            files=[
-                ("file", ("again.png", image, "image/png")),
-                ("file", ("again_tags.txt", b"new, other", "text/plain")),
-            ],
-        )
-        assert sent.status_code == 200, sent.text
-        status = wait_for_import_task(owner, sent.json()["task_id"])
+        _set_sync(server, tagger_adds_to_captions=True)
+        try:
+            sent = owner.post(
+                f"{API}/pictures/import",
+                files=[
+                    ("file", ("again.png", image, "image/png")),
+                    ("file", ("again_tags.txt", b"new, other", "text/plain")),
+                ],
+            )
+            assert sent.status_code == 200, sent.text
+            status = wait_for_import_task(owner, sent.json()["task_id"])
+        finally:
+            _set_sync(server, tagger_adds_to_captions=False)
         assert status["status"] == "completed" and status["duplicate_count"] == 1
         expected = ["by hand", "new", "other"]
-        assert _stored(server, made.ids["cat"])[0] == expected
         assert _beside(made.folder, "cat")[0] == expected
+        assert _stored(server, made.ids["cat"])[0] == [TAG_PENDING_SENTINEL, *expected]
 
 
 @pytest.mark.parametrize("owner_kind", ["library", "reference folder"])
 def test_a_folder_name_taken_as_a_tag_is_written_to_the_file(env, tmp_path, owner_kind):
     """The import can turn a folder's name into a tag. A picture that already
-    had a caption file kept it without that tag."""
+    had a caption file kept it without that tag. One that waits for the tagger
+    goes on waiting, also when its file was changed outside."""
     server = env["server"]
     in_library = owner_kind == "library"
     root = server.vault.image_root if in_library else str(tmp_path)
     where = "mapped" if in_library else os.path.join(root, "mapped")
-    with _captioned(server, where, {"cat": ["own"]}) as made:
-        cat = made.ids["cat"]
+    with _captioned(server, where, {"cat": ["own"], "typed": ["own"]}) as made:
+        ids = made.ids
+        _give(server, ids["typed"], "own", TAG_PENDING_SENTINEL)
+        _write(
+            os.path.join(made.folder, "typed_tags.txt"),
+            "own, by hand",
+            when=time.time() + 5,
+        )
         folder_tag = [Assignment(relative_path="mapped", kind="tag")]
         if in_library:
-            apply_local_mapping(server, [cat], folder_tag, root)
+            apply_local_mapping(server, list(ids.values()), folder_tag, root)
         else:
             folder_id = server.vault.db.run_immediate_read_task(
-                lambda session: session.get(Picture, cat).reference_folder_id
+                lambda session: session.get(Picture, ids["cat"]).reference_folder_id
             )
             apply_mapping(server, folder_id, folder_tag, root)
-        assert _stored(server, cat)[0] == ["mapped", "own"]
-        assert _beside(made.folder, "cat")[0] == ["mapped", "own"]
+        expected = {"cat": ["mapped", "own"], "typed": ["by hand", "mapped", "own"]}
+        assert {n: _beside(made.folder, n)[0] for n in ids} == expected
+        expected["typed"] = [TAG_PENDING_SENTINEL, *expected["typed"]]
+        assert {n: _stored(server, i)[0] for n, i in ids.items()} == expected

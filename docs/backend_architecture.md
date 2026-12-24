@@ -7241,7 +7241,8 @@ and updates `file_path` on the existing row instead.
   does replace it: the owner asked for the database's copy); a tag edit first
   reads a changed tags file in, as the scan does, and applies the edit over it:
   the edited tags follow the picture and every other tag follows the file
-  (`sync_picture_sidecar`'s `edited_tags`), and a description edit first
+  (`sync_picture_sidecar`'s `edited_tags`), and a pending-tag sentinel stays, so
+  the tagger still runs; a description edit first
   reads a changed description file in and answers 409, so the owner saves
   again over what it says (`read_in_outside_description`); a
   pending-description sentinel never reaches a file (`description_caption_content`); a

@@ -3,3 +3,5 @@
   same goes for tags shared by stacking duplicates, tags read during an import
   and folder names taken as tags. Before, the files kept the old text, and a
   later scan could read it back over the new one.
+- Fixed: a picture that waits for the tagger is no longer skipped when its tags
+  file was changed outside PixlStash and you then remove one of its tags.

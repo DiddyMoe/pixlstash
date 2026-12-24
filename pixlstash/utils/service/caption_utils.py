@@ -299,7 +299,8 @@ def sync_picture_sidecar(
       since it was last read or written: the scan reads that edit in. When
       the caller edited tags, such a tags file is read in first, as the scan
       reads it, and the edit is applied over it: the *edited_tags* follow the
-      picture, every other tag follows the file.
+      picture, every other tag follows the file. A picture that waits for the
+      tagger goes on waiting.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
     - While a model has yet to fill in a cleared kind, its file is left alone.
@@ -378,15 +379,12 @@ def sync_picture_sidecar(
                             merged.setdefault(normalise_tag(t), t)
                     present = {normalise_tag(t) for t in current_tags}
                     added = [t for key, t in merged.items() if key not in present]
-                    # The empty-tag sentinel goes only when tags remain.
+                    # A picture that waits for the tagger goes on waiting.
                     gone = [
                         row
                         for row in tag_rows
-                        if (
-                            merged
-                            if is_tag_sentinel(row.tag)
-                            else normalise_tag(row.tag) not in merged
-                        )
+                        if not is_tag_sentinel(row.tag)
+                        and normalise_tag(row.tag) not in merged
                     ]
                     if added or gone:
                         _logger.info(
@@ -395,7 +393,7 @@ def sync_picture_sidecar(
                             _pic_id,
                             recorded,
                             added,
-                            [row.tag for row in gone if not is_tag_sentinel(row.tag)],
+                            [row.tag for row in gone],
                         )
                         with invalidate_on_anomaly_change(
                             session, [_pic_id], context="sidecar tag merge"
