@@ -299,6 +299,23 @@ class TestEngineReadsTheSetting:
 
         assert service._max_tokens == 120
 
+    def test_captioning_uses_the_default_when_max_new_tokens_is_not_in_the_settings(
+        self,
+    ):
+        """As the model variant beside it does."""
+        service = _service()
+        service.set_max_tokens(200)
+        engine = SimpleNamespace(
+            _tagger_settings={"plugins": {"florence2": {"params": {}}}},
+            florence_model_variant=DEFAULT_FLORENCE_VARIANT,
+            florence_service=service,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+        )
+
+        InferenceEngine.ensure_captioning_ready(engine)
+
+        assert service._max_tokens == 120
+
     def test_captioning_uses_the_default_for_a_max_new_tokens_that_is_not_a_number(
         self,
     ):
