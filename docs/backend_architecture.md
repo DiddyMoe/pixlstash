@@ -1009,7 +1009,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/training/jobs/{job_id}/cancel                                         |                 | Cancel a training job                                         |
 | PUT    | /api/v1/training/jobs/{job_id}/cover                                          |                 | Choose the step that covers a training job                    |
 | GET    | /api/v1/training/jobs/{job_id}/live                                           |                 | Watch a training job                                          |
-| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a queued run                   |
+| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a waiting run                  |
 | GET    | /api/v1/training/jobs/{job_id}/snapshot                                       |                 | What a training job trained on                                |
 | GET    | /api/v1/training/jobs/{job_id}/snapshot/export                                |                 | Download what a training job trained on, as a zip             |
 | GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                      |
@@ -13890,7 +13890,8 @@ the default); quit is kept on the row as `comfyui_quit = 'allowed'`, the worker
 hands it to the run's lease, and a lease that quit ComfyUI leaves `quit` there,
 which `GET /training/jobs/{id}/live` reports as `comfyui_quit {at}` once the run
 has ended. `POST /training/jobs/{id}/quit-comfyui` is the same yes from the run
-page for a queued run. RAM is psutil's available
+page for a run that waits: a queued one, or a trained one that waits for the GPU
+to draw the previews a restart left undrawn. RAM is psutil's available
 physical memory; swap never counts. A card that cannot be measured is refused
 rather than guessed. The run's lease asks for the profile's `vram_mb` and
 `ram_mb` (`Vault._request_training_gpu`), replacing the fixed 16 GB estimate; a
@@ -14081,7 +14082,8 @@ calls except each run's last swap counters.
   "Loading dataset", "Training", "Generating images - n/m", "Saving model") to
   one of eight phases. A `completed` row with no `completed_at` is
   `importing`, because the worker writes `completed_at` once the import is
-  done. "Checking memory and speed" (`checking`) and the previews drawn
+  done, or `waiting_gpu` while its lease waits (the previews a restart left
+  undrawn). "Checking memory and speed" (`checking`) and the previews drawn
   after training are named by the worker's phase telemetry on the run's lease
   (`progress.shown_as`, §25.20), since the trainer's info line cannot tell
   those passes from training. While `checking` or `loading`, `downloading` is

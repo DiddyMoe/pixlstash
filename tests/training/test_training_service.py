@@ -2447,7 +2447,9 @@ def test_a_run_found_ended_waits_for_the_gpu_to_draw_its_previews(
     hub, repo_dir, watched, monkeypatch, ends
 ):
     """Until the GPU is free for them the run can be imported without its
-    previews, and closing PixlStash again leaves them for the next start."""
+    previews, and closing PixlStash again leaves them for the next start. The
+    owner's yes to quitting ComfyUI counts for this wait too, and a quit is kept
+    for the run page."""
     importer = _RecordingImport()
     service, job = _deferred_run(hub, repo_dir, monkeypatch, importer)
     service.start()
@@ -2457,6 +2459,8 @@ def test_a_run_found_ended_waits_for_the_gpu_to_draw_its_previews(
         service.stop()
 
     lease = _WaitingLease()
+    lease.warnings = [{"code": "comfyui_quit", "text": "ComfyUI was quit"}]
+    training_runs.update_run(hub, job["uuid"], comfyui_quit="allowed")
     restarted = _deferred_service(hub, repo_dir, importer, lease=lease)
     _until_the_trainer_ends(hub, restarted, job)
     restarted.reconcile_on_startup()
@@ -2476,6 +2480,8 @@ def test_a_run_found_ended_waits_for_the_gpu_to_draw_its_previews(
     row = _job_status(hub, job["uuid"])
     assert row.status == "completed", row.error
     assert bool(row.completed_at) == (ends == "skipped")
+    assert lease.events.count("allow_comfyui_quit") == 1
+    assert row.comfyui_quit == "quit"
     # What is left to draw is drawn from the spec.
     spec = restarted._pending_sidecar_path(job["uuid"])
     assert _poll_until(lambda: os.path.exists(spec) == (ends == "closed again"))

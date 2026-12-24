@@ -962,7 +962,7 @@ class TrainingService:
         """
         job_uuid = info["uuid"]
         try:
-            granted = lease.wait(self._stop)
+            granted = self._wait_for_gpu(job_uuid, lease)
             if self._stop.is_set():
                 logger.info(
                     "Job %s: shut down before its previews were drawn; the next "
@@ -1162,24 +1162,14 @@ class TrainingService:
         # 2. Wait for the arbiter: PixlStash yields the card, an idle ComfyUI
         # frees it, and the Tasks tab shows the job waiting until then.
         lease = self._request_gpu(self._lease_label(info), job_uuid, *need)
-        # Read now, not from the claim: Quit ComfyUI now on the run page may
-        # have answered while the dataset was built. It writes the row first
-        # and then looks for this lease, so one of the two sees the other.
-        run = training_runs.get_run_by_uuid(self._hub, job_uuid) or {}
-        if run.get("comfyui_quit") == "allowed":
-            lease.allow_comfyui_quit()
         watch = _Watch()
         backend: TrainerBackend | None = None
         try:
             with self._active_lock:
                 self._waiting = (job_uuid, lease)
-            granted = lease.wait(self._stop)
+            granted = self._wait_for_gpu(job_uuid, lease)
             with self._active_lock:
                 self._waiting = None
-            if any(w.get("code") == "comfyui_quit" for w in lease.warnings):
-                # The run page says, after the run, it can be started again,
-                # cancelled meanwhile or not.
-                self._update_job(job_uuid, comfyui_quit="quit")
             if self._job_status(job_uuid) != "queued":
                 return  # cancelled while it waited
             if not granted:
@@ -2380,6 +2370,26 @@ class TrainingService:
                 "Job %s has no readable memory profile: %s", info.get("uuid"), exc
             )
             return None
+
+    def _wait_for_gpu(self, job_uuid: str, lease: Lease) -> bool:
+        """Wait for *lease*, with the owner's answer about quitting ComfyUI.
+
+        Returns:
+            True when it was granted, False when it was cancelled or PixlStash
+            is closing.
+        """
+        # Read now, not from the caller's copy: Quit ComfyUI now may have
+        # answered meanwhile. It writes the row first and then looks for this
+        # lease, so one of the two sees the other.
+        run = training_runs.get_run_by_uuid(self._hub, job_uuid) or {}
+        if run.get("comfyui_quit") == "allowed":
+            lease.allow_comfyui_quit()
+        granted = lease.wait(self._stop)
+        if any(w.get("code") == "comfyui_quit" for w in lease.warnings):
+            # The run page says, after the run, it can be started again,
+            # cancelled meanwhile or not.
+            self._update_job(job_uuid, comfyui_quit="quit")
+        return granted
 
     @staticmethod
     def _lease_label(info: dict) -> str:
