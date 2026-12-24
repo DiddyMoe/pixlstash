@@ -1805,6 +1805,106 @@ def test_restored_person_and_a_set_described_anew(server, live_name, kept):
     assert set(sets) == {set_id, person.reference_picture_set_id}
 
 
+@pytest.mark.parametrize("restored_as", ["picture", "batch", "people_first"])
+def test_restored_picture_goes_to_the_reference_set_its_person_has_now(
+    server, restored_as
+):
+    """A person whose old set id is somebody else's by now gets a new set. The
+    picture belongs in that one, not in the other person's."""
+    _create_file(server, "reference.jpg")
+    pic = _add_picture(server, filename="reference.jpg")
+    people = [_add_person_with_reference_set(server, name) for name in ("Ada", "Bob")]
+
+    def _file_picture(session):
+        holiday = PictureSet(name="Holiday")
+        session.add(holiday)
+        session.flush()
+        for set_id in (*(set_id for _, set_id in people), holiday.id):
+            session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
+        session.commit()
+        return holiday.id
+
+    holiday_id = server.vault.db.run_task(_file_picture)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for person_id, set_id in people:
+        _delete_person_with_reference_set(server, person_id, set_id)
+
+    def _delete_holiday(session):
+        session.delete(session.get(PictureSet, holiday_id))
+        session.commit()
+
+    server.vault.db.run_task(_delete_holiday)
+    _add_person_with_reference_set(server, "Cem", set_id=people[0][1])
+
+    # The next new set gets the id Bob's had, and the one after it the holiday's.
+    let_next_insert_reuse_id(server, PictureSet, people[1][1])
+
+    restore = server.vault.restore_service
+    if restored_as == "batch":
+        report = restore.restore_batch(
+            cp.id,
+            [{"type": "picture", "id": pic.id}],
+            confirm_restore_dependencies=True,
+        )
+        assert not report.errors, f"errors: {report.errors}"
+    else:
+        if restored_as == "people_first":
+            for person_id, _ in people:
+                restore.restore_resource(cp.id, "character", person_id)
+        restore.restore_resource(
+            cp.id, "picture", pic.id, confirm_restore_dependencies=True
+        )
+
+    def _read(session):
+        own = {
+            person.name: session.get(PictureSet, person.reference_picture_set_id)
+            for person in session.exec(select(Character)).all()
+        }
+        filed = session.exec(
+            select(PictureSetMember.set_id).where(PictureSetMember.picture_id == pic.id)
+        ).all()
+        return (
+            {name: row.description for name, row in own.items()},
+            {name: row.id for name, row in own.items()},
+            set(filed),
+        )
+
+    described, own, filed = server.vault.db.run_immediate_read_task(_read)
+    assert described == {"Ada": "Ada", "Bob": "Bob", "Cem": "Cem"}
+    assert filed == {own["Ada"], own["Bob"], holiday_id}
+
+
+@pytest.mark.parametrize("live_name, kept", [("Ada", True), ("Bob", False)])
+def test_restored_picture_and_a_set_described_anew(server, caplog, live_name, kept):
+    """The picture goes back into its person's own set. It stays out of the set
+    of a person who may be somebody else with the old ids."""
+    _create_file(server, "reference.jpg")
+    pic = _add_picture(server, filename="reference.jpg")
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _file_picture(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_file_picture)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _change(session):
+        session.get(Character, person_id).name = live_name
+        session.get(PictureSet, set_id).description = f"Best of {live_name}"
+        session.exec(delete(PictureSetMember))
+        session.commit()
+
+    server.vault.db.run_task(_change)
+    server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+
+    filed = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(select(PictureSetMember.set_id)).all()
+    )
+    assert filed == ([set_id] if kept else [])
+    assert ("without the reference set" in caplog.text) is not kept
+
+
 def test_restore_two_deleted_people_of_a_deleted_project(server):
     """Adding the second reference set writes the first person as well, so the
     project they name has to be there by then."""

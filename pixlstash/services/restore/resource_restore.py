@@ -251,25 +251,21 @@ def _reference_set_fields(snap_session: Session, character: Character) -> dict |
     )
 
 
-def _restore_reference_set(
+def _live_reference_set(
     session: Session, person_id: int, person_name: str, fields: dict
-) -> int:
-    """Bring back a person's reference set when it was deleted with them.
+) -> int | None:
+    """Return the id of a person's reference set in live, or None for no set.
 
-    The person's row names it, so without it that row cannot be written. The id
-    it had may belong to somebody else's set by now, so a live set is used only
-    if no other person has it, and it is the set this person has now or its name
-    and description are the snapshot's.
+    The id it had may belong to somebody else's set by now, so a live set is used
+    only if no other person has it, and it is the set this person has now or its
+    name and description are the snapshot's.
 
     Args:
         session: Live writer session.
-        person_id: The person being restored.
+        person_id: The person whose set it is.
         person_name: Their name in the snapshot. A live person of another name
             may be somebody else who was given the id.
         fields: The set's columns in the snapshot.
-
-    Returns:
-        The id the person's row has to name.
     """
     person = session.get(Character, person_id)
     own_id = person.reference_picture_set_id if person else None
@@ -288,6 +284,28 @@ def _restore_reference_set(
         )
         if session.exec(taken).first() is None:
             return set_id
+    return None
+
+
+def _restore_reference_set(
+    session: Session, person_id: int, person_name: str, fields: dict
+) -> int:
+    """Bring back a person's reference set when it was deleted with them.
+
+    The person's row names it, so without it that row cannot be written.
+
+    Args:
+        session: Live writer session.
+        person_id: The person being restored.
+        person_name: Their name in the snapshot.
+        fields: The set's columns in the snapshot.
+
+    Returns:
+        The id the person's row has to name.
+    """
+    live_id = _live_reference_set(session, person_id, person_name, fields)
+    if live_id is not None:
+        return live_id
     # Its project may be gone as well, and nothing asked about that one.
     restored = PictureSet(**{**fields, "project_id": None})
     if session.get(PictureSet, fields["id"]) is not None:
@@ -303,6 +321,27 @@ def _restore_reference_set(
             restored.id,
         )
     return restored.id
+
+
+def _file_reference_members(session: Session, snap_rows: dict) -> None:
+    """File pictures from a person's reference set into the set they have now.
+
+    A restored person gets a new set when somebody else's has the old id, so the
+    set id in the snapshot is not enough. A row whose person has no set in live
+    stays in ``reference_members``.
+    """
+    members = snap_rows["picture_set_members"]
+    filed = {(member.set_id, member.picture_id) for member in members}
+    waiting = []
+    for member, person, fields in snap_rows["reference_members"]:
+        set_id = _live_reference_set(session, person.id, person.name, fields)
+        if set_id is None:
+            waiting.append((member, person, fields))
+        elif (set_id, member.picture_id) not in filed:
+            filed.add((set_id, member.picture_id))
+            member.set_id = set_id
+            members.append(member)
+    snap_rows["reference_members"] = waiting
 
 
 def _drop_links_to_removed_rows(session: Session, picture: Picture) -> None:
@@ -749,6 +788,7 @@ class ResourceRestoreMixin:
                     reused,
                 )
                 raise ReusedIdError(reused)
+            _file_reference_members(session, snap_rows)
             _refuse_changes_to_locked_sets(
                 session, snap_rows, valid_picture_ids, restored_set_ids
             )
@@ -760,6 +800,15 @@ class ResourceRestoreMixin:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
                 self._restore_parent_rows(session, candidate_parents, missing)
+                _file_reference_members(session, snap_rows)
+            for member, person, _fields in snap_rows["reference_members"]:
+                logger.warning(
+                    "RestoreService: picture %s is restored without the reference "
+                    "set of person %s: set %s may be somebody else's by now",
+                    member.picture_id,
+                    person.id,
+                    member.set_id,
+                )
             return self._upsert_rows(session, snap_rows, valid_picture_ids), unshare
 
         upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
@@ -897,6 +946,9 @@ class ResourceRestoreMixin:
             if f.character_id is not None
         }
         set_ids = {m.set_id for m in snap_rows.get("picture_set_members", [])}
+        for member, person, _fields in snap_rows.get("reference_members", []):
+            char_ids.add(person.id)
+            set_ids.add(member.set_id)
         proj_ids = {m.project_id for m in snap_rows.get("picture_project_members", [])}
         # Root entity memberships are authoritative snapshot collections too.
         # Their projects must participate in dependency preflight before the
@@ -1019,11 +1071,12 @@ class ResourceRestoreMixin:
         restored = 0
         pending_memberships: list[tuple[type, str, int, list[int]]] = []
         # Projects first: adding a reference set writes the people before it too,
-        # and their rows name a project.
+        # and their rows name a project. Sets before people: a person's new
+        # reference set must not take the id of a set still to be restored.
         for plural, model in (
             ("projects", Project),
-            ("characters", Character),
             ("picture_sets", PictureSet),
+            ("characters", Character),
         ):
             wanted = set(missing_ids.get(plural, ()))
             if not wanted:
@@ -1124,6 +1177,9 @@ class ResourceRestoreMixin:
             "faces": [],
             "tags": [],
             "picture_set_members": [],
+            # (row, person, set columns) for each row of a person's reference
+            # set; ``_file_reference_members`` files them.
+            "reference_members": [],
             "picture_project_members": [],
             "character_project_ids": [],
             "picture_set_project_ids": [],
@@ -1143,9 +1199,23 @@ class ResourceRestoreMixin:
             tags = snap_session.exec(select(Tag).where(Tag.picture_id == pid)).all()
             rows["tags"].extend(tags)
             psms = snap_session.exec(
-                select(PictureSetMember).where(PictureSetMember.picture_id == pid)
+                select(PictureSetMember, Character)
+                .outerjoin(
+                    Character,
+                    Character.reference_picture_set_id == PictureSetMember.set_id,
+                )
+                .where(PictureSetMember.picture_id == pid)
             ).all()
-            rows["picture_set_members"].extend(psms)
+            for psm, person in psms:
+                # A set restored as such is written under its own id.
+                if person is None or (resource_type, resource_id) == (
+                    "picture_set",
+                    psm.set_id,
+                ):
+                    rows["picture_set_members"].append(psm)
+                else:
+                    fields = _reference_set_fields(snap_session, person)
+                    rows["reference_members"].append((psm, person, fields))
             ppms = snap_session.exec(
                 select(PictureProjectMember).where(
                     PictureProjectMember.picture_id == pid
