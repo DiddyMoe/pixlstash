@@ -15,7 +15,6 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
 import codecs
-import glob
 import os
 import re
 import shutil
@@ -23,7 +22,7 @@ import stat
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
@@ -341,16 +340,19 @@ def _has_namesake(path: str) -> bool:
     """Whether a file beside *path* has its name with another extension.
 
     That is another picture, or the raw file it was made from. Caption files and
-    XMP files do not count.
+    XMP files do not count. The file system is asked for each name, so one that
+    ignores case finds ``PHOTO.CR2`` beside ``photo.jpg``.
     """
-    folder, name = os.path.split(path)
-    stem = os.path.splitext(name)[0]
-    return any(
-        other != name
-        and os.path.splitext(other)[0] == stem
-        and not other.lower().endswith((".xmp", ".txt", ".caption"))
-        for other in glob.glob(f"{glob.escape(stem)}.*", root_dir=folder)
-    )
+    stem, own = os.path.splitext(path)
+    for ext in {os.path.splitext(n)[1] for n in os.listdir(os.path.dirname(path))}:
+        if ext == own or ext.lower() in ("", ".xmp", ".txt", ".caption"):
+            continue
+        if not os.path.lexists(stem + ext):
+            continue
+        # ``photo.JPG`` can be ``photo.jpg`` itself.
+        if ext.lower() != own.lower() or not os.path.samefile(stem + ext, path):
+            return True
+    return False
 
 
 def xmp_files_beside(image_path: str) -> list[str]:
@@ -360,25 +362,24 @@ def xmp_files_beside(image_path: str) -> list[str]:
     return [path for path in names if os.path.isfile(path)]
 
 
-def xmp_sidecars(image_path: str, destination: str) -> list[str]:
-    """The XMP files of other photo programs that move along with a picture.
+def xmp_is_ambiguous(xmp_path: str, image_path: str) -> bool:
+    """Whether *xmp_path*, one of the two names of :func:`xmp_files_beside`,
+    could be about another file than *image_path*.
 
-    ``photo.jpg.xmp`` always does. ``photo.xmp`` does not when *image_path* has a
-    namesake such as ``photo.cr2``, because it may be about that file. It also
-    stays when *destination* has one, because there it could be about either.
+    ``photo.jpg.xmp`` never is. ``photo.xmp`` is when the picture has a namesake
+    such as ``photo.cr2``. A move asks for the old names before the first picture
+    leaves, and for the new names once every picture has landed.
     """
-    shared = f"{os.path.splitext(image_path)[0]}.xmp"
-    found = xmp_files_beside(image_path)
-    if shared in found and (_has_namesake(image_path) or _has_namesake(destination)):
-        found.remove(shared)
-    return found
+    return xmp_path != f"{image_path}.xmp" and _has_namesake(image_path)
 
 
-def shared_xmp_names(destinations: Iterable[str]) -> set[str]:
-    """The ``photo.xmp`` paths that could be about two or more of *destinations*,
-    the new paths of pictures that move together. No file is moved to one."""
-    names = Counter(f"{os.path.splitext(path)[0]}.xmp" for path in set(destinations))
-    return {name for name, count in names.items() if count > 1}
+def xmp_sidecars(image_path: str) -> list[str]:
+    """The XMP files of other photo programs that are to move with a picture."""
+    return [
+        path
+        for path in xmp_files_beside(image_path)
+        if not xmp_is_ambiguous(path, image_path)
+    ]
 
 
 def is_recorded_sidecar_shape(image_path: str, path: str | None) -> bool:

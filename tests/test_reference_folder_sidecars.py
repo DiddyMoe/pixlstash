@@ -2857,6 +2857,77 @@ def test_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(
         assert _contents(folder) == {"cat.xmp": name.encode()}
 
 
+def test_move_decides_shared_xmp_names_from_the_names_pictures_get(server, tmp_path):
+    """The first ``cat.jpg`` becomes ``cat_1.jpg``, so it shares ``cat_1.xmp`` with
+    the next picture. ``dog.jpg`` and ``dog.png`` share ``dog.xmp`` before the move
+    and get different names in it."""
+    client = _login_client(server)
+    dest_dir = str(tmp_path / "dest")
+    dest_folder_id = _make_folder(server, dest_dir)
+    _make_image(dest_dir, "cat.jpg")
+    _make_image(dest_dir, "dog.png")
+    first_dir, second_dir = str(tmp_path / "first"), str(tmp_path / "second")
+    first_id = _make_folder(server, first_dir)
+    second_id = _make_folder(server, second_dir)
+    ids = [
+        _index_picture(server, folder_id, _make_image(folder, name))
+        for folder_id, folder, name in (
+            (first_id, first_dir, "cat.jpg"),
+            (second_id, second_dir, "cat_1.png"),
+            (first_id, first_dir, "dog.jpg"),
+            (first_id, first_dir, "dog.png"),
+        )
+    ]
+    for name in ("cat.xmp", "dog.xmp"):
+        _write(os.path.join(first_dir, name), name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": ids},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(first_dir) == {"cat.xmp": b"cat.xmp", "dog.xmp": b"dog.xmp"}
+    assert sorted(os.listdir(dest_dir)) == [
+        "cat.jpg",
+        "cat_1.jpg",
+        "cat_1.png",
+        "dog.jpg",
+        "dog.png",
+        "dog_1.png",
+    ]
+
+
+def test_move_finds_the_raw_file_on_a_disk_that_ignores_case(
+    server, tmp_path, monkeypatch
+):
+    """There ``cat.xmp`` may be about ``CAT.CR2``. The stand-in gives such a
+    disk's answer to whether a name is there."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, _ = _cat_to_move(server, tmp_path)
+    for name in ("CAT.CR2", "cat.xmp", "cat.png.xmp"):
+        _write(os.path.join(source_dir, name), name)
+    real_lexists = os.path.lexists
+
+    def lexists(path):
+        folder, name = os.path.split(path)
+        return real_lexists(path) or (
+            folder == source_dir
+            and name.casefold() in (other.casefold() for other in os.listdir(folder))
+        )
+
+    monkeypatch.setattr(os.path, "lexists", lexists)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(source_dir)) == ["CAT.CR2", "cat.xmp"]
+    assert sorted(os.listdir(dest_dir)) == ["cat.png", "cat.png.xmp"]
+
+
 def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
     server, tmp_path, monkeypatch
 ):

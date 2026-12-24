@@ -10109,8 +10109,10 @@ so the batch is one Ctrl+Z. Per picture the order is: claim the destination,
 drop the source name, carry the thumbnail and sidecars, write the row. The XMP
 files other photo programs keep beside a picture are sidecars here too
 (`xmp_sidecars` in `caption_file_utils.py`, also used by the reference-folder
-move). No row names them, so the operation records which ones travelled
-(`FACET_XMP_FILES`, added by `add_xmp_files`).
+move). They go last, when every picture of the batch has its new name, because
+`photo.xmp` stays where it could be about two files. No row names them, so the
+operation records which ones travelled (`FACET_XMP_FILES`, added by
+`add_xmp_files`).
 
 - **The claim is `publish_no_clobber`** — the model shelf's single-syscall
   primitive — so a name that appeared since the plan was made is refused rather

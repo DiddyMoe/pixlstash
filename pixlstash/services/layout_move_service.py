@@ -59,8 +59,8 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.caption_file_utils import (
-    shared_xmp_names,
     xmp_files_beside,
+    xmp_is_ambiguous,
     xmp_sidecars,
 )
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
@@ -632,7 +632,7 @@ def move_planned_files(
     """
     done: list = applied if applied is not None else []
     landed: list = []
-    shared = shared_xmp_names(move.destination_path for move in plan)
+    xmp_files: list = []
     for move in plan:
         if should_stop is not None and should_stop():
             logger.info(
@@ -642,16 +642,24 @@ def move_planned_files(
                 len(plan),
             )
             break
-        move.sidecars = [
-            sidecar
-            for sidecar in move.sidecars
-            if sidecar[0] or sidecar[2] not in shared
-        ]
+        others = [sidecar for sidecar in move.sidecars if sidecar[0] is None]
+        move.sidecars = [sidecar for sidecar in move.sidecars if sidecar[0]]
         carried = _move_one_file(move)
         if carried is None:
             continue
         done.append(move)
         landed.append((move, carried))
+        xmp_files.append((move, others))
+    # Last, when every picture has its new name.
+    for move, others in xmp_files:
+        _carry_sidecars(
+            move,
+            [
+                sidecar
+                for sidecar in others
+                if not xmp_is_ambiguous(sidecar[2], move.destination_path)
+            ],
+        )
     return landed
 
 
@@ -773,8 +781,7 @@ def _move_one_file(move: PlannedMove) -> Optional[list]:
     destination**, or ``None`` when the picture itself was left alone. The
     distinction is load-bearing: a sidecar that could not be carried must not be
     written into the row, or the row names a caption file that is still sitting
-    at the old path and the owner's text is lost to the UI. It also leaves
-    ``move.sidecars``, so an undo takes only what this move brought.
+    at the old path and the owner's text is lost to the UI.
     """
     try:
         os.makedirs(os.path.dirname(move.destination_path), exist_ok=True)
@@ -788,8 +795,16 @@ def _move_one_file(move: PlannedMove) -> Optional[list]:
             exc,
         )
         return None
+    sidecars, move.sidecars = move.sidecars, []
+    return _carry_sidecars(move, sidecars)
+
+
+def _carry_sidecars(move: PlannedMove, sidecars: list) -> list:
+    """Move *sidecars* of a picture that has moved; return the fields of those
+    that arrived. Only these are added to ``move.sidecars``, so an undo takes
+    only what this move brought."""
     carried: list = []
-    for attribute, source, destination in list(move.sidecars):
+    for attribute, source, destination in sidecars:
         try:
             publish_no_clobber(source, destination)
         except OSError as exc:
@@ -806,8 +821,8 @@ def _move_one_file(move: PlannedMove) -> Optional[list]:
                 destination,
                 exc,
             )
-            move.sidecars.remove((attribute, source, destination))
             continue
+        move.sidecars.append((attribute, source, destination))
         carried.append(attribute)
     return carried
 
@@ -1128,11 +1143,7 @@ def _prepare_move(
             stored_path=stored_form(destination_path, root),
             old_stored_path=picture.file_path,
             sidecars=_sidecar_plan(
-                picture,
-                source,
-                destination_path,
-                root,
-                xmp_sidecars(source, destination_path),
+                picture, source, destination_path, root, xmp_sidecars(source)
             ),
         ),
         None,
