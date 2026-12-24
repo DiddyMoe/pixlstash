@@ -855,20 +855,31 @@ class TaggingWorkflow:
         return int(max(candidates))
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
-        """Incremental VRAM estimate (activations only) for *image_count* images."""
+        """VRAM *image_count* images add to what the card already holds.
+
+        The activations, plus the weights of a built-in tagger that is not
+        loaded: the task loads it after admission, so NVML cannot show it yet.
+        """
         candidates = [256]
         if self._use_wd14:
             wd14_batch = min(
                 self.effective_wd14_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(WD14_PER_ITEM_MB * wd14_batch)
+            loaded = self._engine.wd14_service.is_loaded()
+            candidates.append(
+                (0 if loaded else WD14_BASE_MB) + WD14_PER_ITEM_MB * wd14_batch
+            )
         if self._use_pixlstash_tagger:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(90 * custom_batch)
+            loaded = self._engine.pixlstash_tagger_service.is_loaded()
+            candidates.append(
+                (0 if loaded else PIXLSTASH_TAGGER_CUDA_BASE_MB)
+                + PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB * custom_batch
+            )
         # A plugin's figure is its whole cost, weights included, so while its
         # model is resident this over-charges - the safe direction.
         candidates.append(self._active_extra_plugin_vram_mb(image_count))

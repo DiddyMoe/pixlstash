@@ -7,6 +7,7 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_CUDA_BASE_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -24,9 +25,13 @@ from pixlstash.utils.tag_reset_registry import TagResetRegistry
 class _FakeWD14Service:
     def __init__(self, capacity):
         self._capacity = capacity
+        self.loaded = True
 
     def batch_capacity(self):
         return self._capacity
+
+    def is_loaded(self):
+        return self.loaded
 
 
 class _FakeEngine:
@@ -132,6 +137,27 @@ def test_incremental_vram_estimate_is_below_full_estimate():
 
     assert incremental_estimate < full_estimate
     assert incremental_estimate >= 256
+
+
+@pytest.mark.parametrize(
+    "tagger, weights_mb",
+    [
+        ("wd14", WD14_BASE_MB),
+        ("pixlstash_tagger", PIXLSTASH_TAGGER_CUDA_BASE_MB),
+    ],
+)
+def test_a_tagger_that_is_not_loaded_is_charged_for_its_weights(tagger, weights_mb):
+    """The task loads its model after admission, so no reading shows it yet."""
+    workflow = _build_workflow_for_budget_tests(
+        use_wd14=tagger == "wd14", use_pixlstash_tagger=tagger == "pixlstash_tagger"
+    )
+    service = _FakeWD14Service(64)
+    setattr(workflow._engine, f"{tagger}_service", service)
+    warm = workflow.estimated_incremental_vram_mb(image_count=64)
+    service.loaded = False
+    cold = workflow.estimated_incremental_vram_mb(image_count=64)
+
+    assert cold == warm + weights_mb
 
 
 class _StubTagPlugin:

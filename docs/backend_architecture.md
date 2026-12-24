@@ -2458,7 +2458,8 @@ declared":
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
   is billed as before. The plugin's figure includes its weights, so while it is resident
-  the incremental charge is an over-charge, the safe direction.
+  the incremental charge is an over-charge, the safe direction. A built-in tagger is
+  charged for its weights only while it is not loaded.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 
