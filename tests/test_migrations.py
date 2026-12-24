@@ -3336,12 +3336,13 @@ def test_0174_brings_back_a_stack_without_a_cover_and_leaves_the_others():
                     metadata_hash="kept",
                 )
             conn.execute(
-                "UPDATE alembic_version "
-                "SET version_num = '0173_rescore_text_where_it_scored_zero'"
+                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
             )
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        up = run_alembic(
+            ["upgrade", "0174_bring_back_hidden_stacks"], db_url, MIGRATIONS_DIR
+        )
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
