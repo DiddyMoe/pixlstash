@@ -287,8 +287,10 @@ const {
   handleSelectCharacter,
   handleSelectSet,
   handleSelectFolder,
+  handleClearMultiSelection,
   handleSearchAllPictures,
   handleSelectDuplicates,
+  pushRouteForCurrentSelection,
   pushAppRoute,
 } = useAppNavigation({
   onClearSearch: () => handleClearSearch(),
@@ -339,6 +341,7 @@ const {
   gridContainer,
   refreshSidebar,
   onNavigated: () => closeSidebarIfMobile(),
+  onViewReset: () => pushRouteForCurrentSelection(),
   onTagFilterChanged: () => refreshSidebarDebounced(),
 });
 
@@ -1388,15 +1391,8 @@ defineExpose({
                 @refresh-sidebar="refreshSidebar"
                 @reset-to-all="handleResetToAll"
                 @update:stack-stats="handleStackStatsUpdate"
-                @clear-multi-selection="
-                  () => {
-                    selectionStore.selectedCharacterIds.length > 1
-                      ? ((selectionStore.selectedCharacter = ALL_PICTURES_ID),
-                        (selectionStore.selectedCharacterIds = []))
-                      : ((selectionStore.selectedSet = null),
-                        (selectionStore.selectedSetIds = []));
-                  }
-                "
+                @clear-multi-selection="handleClearMultiSelection"
+                @multi-mode-change="pushRouteForCurrentSelection"
                 @import-started="wsStore.isUploadInProgress = true"
                 @import-ended="wsStore.isUploadInProgress = false"
                 @load-pending-imports="loadPendingExternalImports"
