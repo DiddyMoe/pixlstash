@@ -40,9 +40,8 @@ export type FolderInspection = {
  *
  * Deliberately a superset of nothing: this list only decides what the setup
  * screen SAYS is in a folder, never what the library imports. Keep it in step
- * with the backend's own reading (`workflow_hash.IMAGE_EXTENSIONS` and the
- * tagger tasks' `_IMAGE_EXTS`) so the number a person sees before they commit
- * matches the number they get after.
+ * with the backend's own list (`media_files.SUPPORTED_MEDIA_EXTS`) so the
+ * number a person sees before they commit matches the number they get after.
  */
 const PICTURE_EXTENSIONS = new Set([
   '.jpg',
@@ -59,6 +58,8 @@ const PICTURE_EXTENSIONS = new Set([
   '.mp4',
   '.webm',
   '.mov',
+  '.avi',
+  '.mkv',
 ]);
 
 /**

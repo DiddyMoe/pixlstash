@@ -28,6 +28,17 @@ describe('the startup screen’s verdict on a folder', () => {
     assert.ok(result.freeBytes > 0, 'free space is what the empty case has to show');
   });
 
+  it('counts every kind of video the library takes', async () => {
+    const dir = tempDir();
+    for (const name of ['a.mp4', 'b.webm', 'c.mov', 'd.avi', 'e.MKV']) {
+      writeFileSync(join(dir, name), Buffer.alloc(10));
+    }
+
+    const result = await inspectFolder(dir);
+
+    assert.equal(result.pictureCount, 5);
+  });
+
   it('recognises a library PixlStash made before by its vault', async () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'vault.db'), Buffer.alloc(64));
