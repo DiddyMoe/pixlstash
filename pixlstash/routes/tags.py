@@ -1,14 +1,15 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete, select, update
 
 from pixlstash.db_models import (
     Picture,
     Tag,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
     is_tag_sentinel,
 )
 from pixlstash.event_types import EventType
@@ -44,6 +45,7 @@ from pixlstash.services.impossible_tag_clear_service import (
     clear_impossible_tags,
     restore_cleared_tags,
 )
+from pixlstash.services.tag_group_service import tag_picture_counts
 
 logger = get_logger(__name__)
 
@@ -98,6 +100,13 @@ class ClearedTagPair(BaseModel):
 
     picture_id: int = Field(..., description="Picture the tag was removed from.")
     tag: str = Field(..., description="The removed tag value.")
+    source: Optional[Literal["model", "human"]] = Field(
+        None,
+        description=(
+            "Who added the removed tag (the tagger or a person). Restore puts it "
+            "back with the same source; omitted means unknown."
+        ),
+    )
 
 
 class ClearImpossibleTagsRequest(BaseModel):
@@ -302,7 +311,9 @@ def create_router(server) -> APIRouter:
                         if sentinel is not None:
                             session.delete(sentinel)
                         if not any(t.tag == tag for t in pic.tags):
-                            pic.tags.append(Tag(tag=tag, picture_id=pic_id))
+                            pic.tags.append(
+                                Tag(tag=tag, picture_id=pic_id, source=TAG_SOURCE_HUMAN)
+                            )
                         session.add(pic)
                         # Manually applying an anomaly tag is a human POS decision.
                         record_human_label_if_relevant(session, pic_id, tag, POS)
@@ -515,6 +526,12 @@ def create_router(server) -> APIRouter:
                     # Explicit single-tag removal is a human NEG decision; record it.
                     record_human_label_if_relevant(session, pic_id, tag_value, NEG)
                     session.exec(delete(Tag).where(Tag.id.in_(tag_ids)))
+                    # The flush hook does not see a Core delete.
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id == pic_id)
+                        .values(metadata_hash=None)
+                    )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
@@ -782,6 +799,12 @@ def create_router(server) -> APIRouter:
                 origin_client_id=origin_client_id,
             ):
                 session.exec(delete(Tag).where(Tag.picture_id == pic_id))
+                # The flush hook does not see a Core delete.
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pic_id)
+                    .values(metadata_hash=None)
+                )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
@@ -871,10 +894,10 @@ def create_router(server) -> APIRouter:
         request: Request, payload: RestoreClearedTagsRequest
     ):
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        pairs = [(int(p.picture_id), p.tag) for p in payload.pairs]
+        pairs = [(int(p.picture_id), p.tag, p.source) for p in payload.pairs]
         allowed = fetch_scope_allowed_picture_ids(server, request)
         if allowed is not None:
-            pairs = [(p, t) for (p, t) in pairs if p in allowed]
+            pairs = [row for row in pairs if row[0] in allowed]
         if not pairs:
             return {"status": "success", "restored": 0}
 
@@ -890,7 +913,7 @@ def create_router(server) -> APIRouter:
                 },
             )
             for pid in touched:
-                _sync_sidecar(server, pid, [t for p, t in pairs if p == pid])
+                _sync_sidecar(server, pid, [t for p, t, _s in pairs if p == pid])
         return {"status": "success", "restored": result["restored"]}
 
     @router.get(
@@ -901,8 +924,6 @@ def create_router(server) -> APIRouter:
     )
     def list_all_tags(request: Request):
         try:
-            from sqlalchemy import func
-
             # Scope guard (BOLA): a READ-scoped share token may only see the tag
             # vocabulary (and counts) drawn from pictures within its granted
             # resource. None == owner / unscoped == no filter (full list). An
@@ -914,24 +935,16 @@ def create_router(server) -> APIRouter:
             allowed_ids = list(scope_allowed) if scope_allowed is not None else None
 
             def fetch(session: Session):
-                query = (
-                    select(Tag.tag, func.count(Tag.id).label("count"))
-                    .join(Picture, Picture.id == Tag.picture_id)
-                    .where(
-                        Picture.deleted.is_(False),
-                        Tag.tag.is_not(None),
-                        ~Tag.tag.like(
-                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                        ),
-                    )
-                )
+                scope = None
                 if allowed_ids is not None:
                     scope = scope_id_subquery(
                         session, allowed_ids, name="_pixlstash_tag_list_scope_ids"
                     )
-                    query = query.where(Tag.picture_id.in_(scope))
+                counts = tag_picture_counts(pictures=scope)
                 rows = session.exec(
-                    query.group_by(Tag.tag).order_by(func.count(Tag.id).desc(), Tag.tag)
+                    select(counts.c.tag, counts.c.pictures).order_by(
+                        counts.c.pictures.desc(), counts.c.tag
+                    )
                 ).all()
                 return [{"tag": tag, "count": count} for tag, count in rows if tag]
 
