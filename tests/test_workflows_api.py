@@ -27004,7 +27004,7 @@ def test_what_stays_waiting_is_carried_onto_the_version_the_save_made(sampled):
     assert (r.json()["version"], r.json()["still_waiting"]) == (2, 2)
     assert r.json()["not_kept"] is None
     waits = _waits(sampled, manual)
-    assert waits["values"] == [at("steps", 40)]
+    assert [(v["input_name"], v["value"]) for v in waits["values"]] == [("steps", 40)]
     assert [item["strength_model"] for item in waits["loras"]] == [0.3]
     state = _changes(sampled, manual)
     assert (state["version"], state["save"]["open"]) == (2, True)
@@ -27014,6 +27014,9 @@ def test_what_stays_waiting_is_carried_onto_the_version_the_save_made(sampled):
     stored = _versions_of(sampled, manual)[-1][2]
     assert "5" not in stored and stored["2"]["inputs"]["strength_model"] == 0.3
     assert _defaults_written(sampled, manual) == {"steps": "40"}
+    # The removed loader gave the sampler another slot label. Wrong if the 40
+    # is stored under the old one, which no node answers to.
+    assert _run(sampled, workflow_id=manual)["3"]["inputs"]["steps"] == 40
 
 
 @pytest.mark.parametrize(
@@ -27074,9 +27077,11 @@ def test_an_edit_after_the_run_that_the_saved_graph_cannot_take_is_said(sampled)
         "stages": {},
         "values": [],
     }
-    assert _waits(sampled, manual) == {"values": [at("steps", 40)]}
+    # At the address its sampler has without loader 5.
+    assert _typed_waiting(sampled, manual) == {"steps": 40}
     # What is left is saved without a refusal over the loader that is gone.
     assert _save(sampled, manual, version=2).status_code == 200
+    assert _run(sampled, workflow_id=manual)["3"]["inputs"]["steps"] == 40
 
 
 def test_saving_a_run_as_a_new_workflow_keeps_what_was_edited_after_it(sampled):
@@ -29312,6 +29317,16 @@ def test_a_stage_that_waited_switched_off_stays_off_through_comfyui(
             "WHERE topology_hash = ?",
             (RUN_TOPOLOGY,),
         )
+    # The server is the file's, and still knows how other tests opened this
+    # workflow. Room for one opening, and another workflow's, clears that.
+    r = _save(runnable, RUN_WF, as_new=True, name="Opened last")
+    assert r.status_code == 201, r.text
+    other = r.json()["workflow_id"]
+    _put_changes(runnable, other, stages={"upscale": False})
+    with monkeypatch.context() as patched:
+        patched.setattr(workflows_routes, "OPENINGS_REMEMBERED", 1)
+        _open_in_comfyui(runnable, other)
+
     _put_changes(runnable, RUN_WF, stages={"upscale": False})
     opened = _opened(runnable, RUN_WF, waiting="true", all_stages="true")
     assert opened["waiting_applied"] is True and "5" in opened["workflow"]
@@ -29326,6 +29341,17 @@ def test_a_stage_that_waited_switched_off_stays_off_through_comfyui(
     # Off by default, and still in the graph to be switched on again.
     assert "5" not in _run(runnable, workflow_id=RUN_WF)
     assert "5" in _run(runnable, workflow_id=RUN_WF, keep_stages=["upscale"])
+
+    # Switched on again after the canvas was opened: no graph says so, so it
+    # still waits, and is not written as if it had been saved.
+    (steps,) = [v for v in recipe["values"] if v["input_name"] == "steps"]
+    typed = {"slot_label": steps["slot_label"], "input_name": "steps", "value": 31}
+    _put_changes(runnable, RUN_WF, values=[typed])
+    opened = _open_in_comfyui(runnable, RUN_WF)
+    _put_changes(runnable, RUN_WF, values=[typed], stages={"upscale": True})
+    _save_from_comfyui(runnable, RUN_WF, opened)
+    assert _waits(runnable, RUN_WF) == {"stages": {"upscale": True}}
+    assert "5" not in _run(runnable, workflow_id=RUN_WF)
 
 
 def test_a_graph_stored_as_a_new_workflow_leaves_nothing_waiting_behind(saving):
@@ -29355,6 +29381,287 @@ def test_a_graph_stored_as_a_new_workflow_leaves_nothing_waiting_behind(saving):
     r = _put_graph(saving, saving.manual, opened["workflow"], name="On Krea again")
     assert r.json()["new_workflow"] is True, r.text
     assert _changes(saving, saving.manual)["count"] == 1
+
+
+def _open_in_comfyui(env, workflow_id, **params) -> dict:
+    """The graph as Open in ComfyUI reads it, with what waits applied."""
+    opened = _opened(env, workflow_id, waiting="true", all_stages="true", **params)
+    assert opened["waiting_applied"] is True
+    return opened
+
+
+def _save_from_comfyui(env, workflow_id, opened, graph=None, **extra) -> dict:
+    """Ctrl+S on the canvas *opened* gave, *graph* being what is on it now."""
+    r = _put_graph(
+        env,
+        workflow_id,
+        json.loads(json.dumps(graph or opened["workflow"])),
+        waiting_applied=True,
+        read_version=opened["version"],
+        **extra,
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _typed_waiting(env, workflow_id) -> dict:
+    """``{input name: value}`` of the parameters waiting, all that waits.
+
+    Each at the address the tab lists that parameter under.
+    """
+    waits = _waits(env, workflow_id)
+    assert set(waits) <= {"values"}, waits
+    card = env.owner.get(f"{API}/workflows/{workflow_id}").json()["card"]
+    listed = {
+        (v["slot_label"], v["input_name"]) for v in card["default_recipe"]["values"]
+    }
+    typed = waits.get("values", [])
+    assert {(v["slot_label"], v["input_name"]) for v in typed} <= listed
+    return {v["input_name"]: v["value"] for v in typed}
+
+
+@pytest.mark.parametrize("later", [True, False], ids=["edited after", "control"])
+def test_an_edit_made_after_opening_in_comfyui_outlives_the_save_there(sampled, later):
+    """A save from ComfyUI clears what its graph was opened with, no more.
+
+    Loader 5 was removed and Steps set to 30 before the opening, and Steps
+    changed again on the canvas: all of that is the graph's. CFG was typed in
+    the Workflow tab while ComfyUI was open, so no graph holds it. Wrong if
+    CFG is gone (an unsaved edit lost without a word), if it waits but no
+    longer reaches the sampler (its slot label changed with the loader before
+    it), or if Steps=30 still waits over the 35 the canvas saved.
+    """
+    at, manual = sampled.at, sampled.manual
+    before = {"values": [at("steps", 30)], **SKIP_FIVE}
+    _put_changes(sampled, manual, **before)
+    opened = _open_in_comfyui(sampled, manual)
+    assert opened["workflow"]["3"]["inputs"]["steps"] == 30
+    opened["workflow"]["3"]["inputs"]["steps"] = 35
+    if later:
+        before["values"].append(at("cfg", 3.5))
+        _put_changes(sampled, manual, **before)
+
+    assert _save_from_comfyui(sampled, manual, opened)["version"] == 2
+    stored = _versions_of(sampled, manual)[-1][2]
+    assert "5" not in stored and stored["3"]["inputs"]["steps"] == 35
+    assert _typed_waiting(sampled, manual) == ({"cfg": 3.5} if later else {})
+    if later:
+        # An ordinary waiting change of the version just made: it opens in
+        # ComfyUI, and Save writes it for the runs after.
+        again = _open_in_comfyui(sampled, manual)["workflow"]["3"]["inputs"]
+        assert (again["steps"], again["cfg"]) == (35, 3.5)
+        r = _save(sampled, manual, version=2)
+        assert r.status_code == 200, r.text
+        assert _defaults_written(sampled, manual) == {"cfg": "3.5"}
+        assert _unsaved(sampled, manual) == 0
+        assert _run(sampled, workflow_id=manual)["3"]["inputs"]["cfg"] == 3.5
+
+
+def test_an_edit_made_after_opening_outlives_a_save_that_changed_nothing(sampled):
+    """The canvas is saved as the workflow already is, so no version is made.
+    Wrong if the edit goes, or if what the graph was opened with stays."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, values=[at("steps", 20)])
+    opened = _open_in_comfyui(sampled, manual)
+    _put_changes(sampled, manual, values=[at("steps", 20), at("cfg", 3.5)])
+    answer = _save_from_comfyui(sampled, manual, opened)
+    assert (answer["unchanged"], answer["version"]) == (True, 1)
+    assert _waits(sampled, manual) == {"values": [at("cfg", 3.5)]}
+
+
+def test_an_edit_made_after_opening_stays_when_a_new_workflow_is_stored(sampled):
+    """The new workflow took what the graph was opened with. The later edit is
+    in neither, and waits on the workflow it was made on, which is as it was."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, **SKIP_FIVE)
+    opened = _open_in_comfyui(sampled, manual)
+    _put_changes(sampled, manual, values=[at("cfg", 3.5)], **SKIP_FIVE)
+    answer = _save_from_comfyui(sampled, manual, opened, as_new=True, name="Beside")
+    assert answer["new_workflow"] is True
+    assert "5" not in manual_document(sampled.server.hub, answer["workflow_id"])
+    assert _unsaved(sampled, answer["workflow_id"]) == 0
+    assert _waits(sampled, manual) == {"values": [at("cfg", 3.5)]}
+    assert _changes(sampled, manual)["version"] == 1
+
+
+def test_two_openings_of_one_version_never_lose_an_edit(sampled):
+    """Two canvases of version 1, CFG typed between them. A save does not say
+    which one it is, so CFG goes only with a graph that shows it."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, **SKIP_FIVE)
+    first = _open_in_comfyui(sampled, manual)
+    _put_changes(sampled, manual, values=[at("cfg", 3.5)], **SKIP_FIVE)
+    second = _open_in_comfyui(sampled, manual)
+
+    assert _save_from_comfyui(sampled, manual, first)["version"] == 2
+    assert _typed_waiting(sampled, manual) == {"cfg": 3.5}
+    # The control: the second canvas shows it, so its save makes it the graph's.
+    assert _save_from_comfyui(sampled, manual, second)["version"] == 3
+    assert _versions_of(sampled, manual)[-1][2]["3"]["inputs"]["cfg"] == 3.5
+    assert _changes(sampled, manual)["count"] == 0
+
+
+def test_a_save_from_an_opening_nobody_remembers_drops_no_edit(sampled):
+    """After a restart the server no longer knows what the canvas was opened
+    with. The step count the graph shows goes, and so does the loader it no
+    longer has; CFG, which it holds another value for, is kept."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, values=[at("steps", 30), at("cfg", 3.5)], **SKIP_FIVE)
+    graph = _without_five()
+    graph["3"]["inputs"].update({"steps": 30, "cfg": 7.0})
+    answer = _save_from_comfyui(sampled, manual, {"version": 1}, graph)
+    assert answer["version"] == 2
+    assert _typed_waiting(sampled, manual) == {"cfg": 3.5}
+
+
+def test_a_later_edit_follows_its_node_past_the_pack_loader(with_pack, sampled):
+    """Open in ComfyUI puts the pack's loader where the stock one was, which
+    names the LoRA in another field and gives the sampler another slot label.
+    An edit made meanwhile names the old ones.
+
+    Wrong if Save then refuses, or reports loader 5 removed and leaves it in,
+    or if CFG no longer reaches the sampler.
+    """
+    env, manual, cfg = sampled, sampled.manual, sampled.at("cfg", 3.5)
+    first = {"node_id": "2", "sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.3}
+    _put_changes(env, manual, loras=[first])
+    opened = _open_in_comfyui(env, manual, pixlstash_nodes="true")
+    assert opened["workflow"]["2"]["class_type"] == "PixlStashAdapterLoader"
+    _put_changes(
+        env,
+        manual,
+        loras=[{**first, "strength_model": 0.6}],
+        values=[cfg],
+        **SKIP_FIVE,
+    )
+
+    assert _save_from_comfyui(env, manual, opened)["version"] == 2
+    again = _open_in_comfyui(env, manual)["workflow"]
+    assert "5" not in again and again["3"]["inputs"]["cfg"] == 3.5
+    waits = _waits(env, manual)
+    assert [item["strength_model"] for item in waits["loras"]] == [0.6]
+    assert [item["node_id"] for item in waits["skip_loras"]] == ["5"]
+    r = _save(env, manual, version=2)
+    assert r.status_code == 200, r.text
+    stored = _versions_of(env, manual)[-1][2]
+    assert "5" not in stored and stored["2"]["inputs"]["strength_model"] == 0.6
+
+
+def test_a_later_edit_of_a_loader_the_canvas_removed_is_kept_and_not_applied(sampled):
+    """Loader 5 was taken off the canvas after the owner had set it in the
+    Workflow tab. No loader can take that edit, so the set stays on the
+    version it was made on: shown, Save closed with the reason, and the
+    workflow still opens and runs without it."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, values=[at("steps", 30)])
+    opened = _open_in_comfyui(sampled, manual)
+    on_five = {"node_id": "5", "sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.2}
+    _put_changes(sampled, manual, values=[at("steps", 30)], loras=[on_five])
+    graph = _without_five()
+    graph["3"]["inputs"] = {**opened["workflow"]["3"]["inputs"], "model": ["2", 0]}
+
+    assert _save_from_comfyui(sampled, manual, opened, graph)["version"] == 2
+    state = _changes(sampled, manual)
+    assert (state["count"], state["stale"]) == (1, True)
+    assert state["waiting"]["loras"][0]["node_id"] == "5"
+    assert state["save"]["open"] is False and state["save"]["reason"]
+    again = _opened(sampled, manual, waiting="true", all_stages="true")
+    assert again["waiting_applied"] is False and "5" not in again["workflow"]
+    assert "5" not in _run(sampled, workflow_id=manual)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
+def test_a_later_parameter_stays_on_its_sampler_beside_a_new_one(sampled, automatic):
+    """The canvas put a second sampler before sampler 3, which gives 3 another
+    address. Wrong if CFG typed for 3 reaches the new one, or neither.
+
+    An automatic workflow names its parameters by core address, a manual one
+    by slot label."""
+    workflow_id = RUN_WF if automatic else sampled.manual
+    if automatic:
+        # Saved over once, so that it has a graph of its own to be opened.
+        r = _put_graph(sampled, RUN_WF, json.loads(json.dumps(sampled.document)))
+        assert r.status_code == 200, r.text
+    card = sampled.owner.get(f"{API}/workflows/{workflow_id}").json()["card"]
+    typed = {
+        v["input_name"]: {"slot_label": v["slot_label"], "input_name": v["input_name"]}
+        for v in card["default_recipe"]["values"]
+    }
+    assert typed["cfg"]["slot_label"].startswith("core:") is automatic
+    steps, cfg = {**typed["steps"], "value": 30}, {**typed["cfg"], "value": 3.5}
+    _put_changes(sampled, workflow_id, values=[steps])
+    opened = _open_in_comfyui(sampled, workflow_id)
+    _put_changes(sampled, workflow_id, values=[steps, cfg])
+    graph = json.loads(json.dumps(opened["workflow"]))
+    graph["9"] = json.loads(json.dumps(graph["3"]))
+    graph["3"]["inputs"]["latent_image"] = ["9", 0]
+
+    _save_from_comfyui(sampled, workflow_id, opened, graph)
+    assert _typed_waiting(sampled, workflow_id) == {"cfg": 3.5}
+    again = _open_in_comfyui(sampled, workflow_id)["workflow"]
+    assert (again["3"]["inputs"]["cfg"], again["9"]["inputs"]["cfg"]) == (3.5, 7.0)
+
+
+@pytest.mark.parametrize("canvas", ["another sampler", "another kind", "wired"])
+def test_a_later_parameter_the_canvas_has_no_place_for_is_not_put_elsewhere(
+    sampled, canvas
+):
+    """CFG was typed for sampler 3. The canvas then replaced it with another
+    one, gave its id to another kind of node, or wired its CFG. The edit stays on the version it was made on: wrong
+    if it is gone, or if it lands on the sampler the owner never set."""
+    at, manual = sampled.at, sampled.manual
+    _put_changes(sampled, manual, values=[at("steps", 30)])
+    opened = _open_in_comfyui(sampled, manual)
+    _put_changes(sampled, manual, values=[at("steps", 30), at("cfg", 3.5)])
+    graph = json.loads(json.dumps(opened["workflow"]))
+    sampler = "3"
+    if canvas == "wired":
+        graph["8"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 7.0}}
+        graph["3"]["inputs"]["cfg"] = ["8", 0]
+    elif canvas == "another kind":
+        graph["3"]["class_type"] = "KSamplerAdvanced"
+    else:
+        sampler = "9"
+        text = json.dumps({**graph, "9": graph.pop("3")})
+        graph = json.loads(text.replace('["3", 0]', '["9", 0]'))
+        graph.pop("3", None)
+    kept = graph[sampler]["inputs"]["cfg"]
+
+    assert _save_from_comfyui(sampled, manual, opened, graph)["version"] == 2
+    state = _changes(sampled, manual)
+    assert (state["count"], state["stale"]) == (1, True)
+    assert state["waiting"]["values"] == [at("cfg", 3.5)]
+    again = _opened(sampled, manual, waiting="true", all_stages="true")
+    assert again["workflow"][sampler]["inputs"]["cfg"] == kept
+
+
+@pytest.mark.parametrize("graph_too", [True, False], ids=["a version", "defaults"])
+def test_an_edit_that_arrives_while_a_save_is_made_stays_waiting(sampled, graph_too):
+    """Another window's edit lands between the read of what waits and the
+    write. Wrong if the save clears it: it is in nothing the save wrote."""
+    at, manual = sampled.at, sampled.manual
+    held = SKIP_FIVE if graph_too else {"values": [at("steps", 30)]}
+    _put_changes(sampled, manual, **held)
+    plain, arrived = workflows_routes.write_saved_defaults, []
+
+    def another_window_first(conn, workflow_id, *rest):
+        if not arrived:
+            arrived.append(workflow_id)
+            both = [*held.get("values", []), at("cfg", 3.5)]
+            workflow_group_writes.write_waiting(
+                conn, workflow_id, {**held, "values": both}, 1
+            )
+        return plain(conn, workflow_id, *rest)
+
+    sampled.monkeypatch.setattr(
+        workflows_routes, "write_saved_defaults", another_window_first
+    )
+    r = _save(sampled, manual)
+    assert r.status_code == 200 and arrived == [manual], r.text
+    assert r.json()["still_waiting"] == 1
+    assert _typed_waiting(sampled, manual) == {"cfg": 3.5}
+    again = _open_in_comfyui(sampled, manual)["workflow"]["3"]["inputs"]
+    assert again["cfg"] == 3.5
 
 
 def _hold_run(env, **body):

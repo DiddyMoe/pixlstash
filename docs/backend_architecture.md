@@ -4493,9 +4493,25 @@ not keep the old checkpoint. A credential widget that arrives blank, as
 (`_keep_stored_secrets`), so a round trip does not wipe a key. A workflow that got a version since the
 graph was read is **saved anyway** as the newest (`replaced_newer`): a whole
 graph cannot be mis-applied, and the version before is one step back. And
-`waiting_applied` clears the waiting changes, which the graph already holds;
+`waiting_applied` clears the waiting changes the graph was opened with;
 without it they are kept, stale. A graph that is the workflow's current one
 stores nothing (`unchanged`).
+
+**A save clears only the waiting changes it has in it** (`_leave_waiting`, for
+`PUT …/graph`, Save and Save as new). What waits is read again inside the
+save's own write, and an edit made after the graph was opened, or after the
+save read the row, stays waiting. `GET …/graph?waiting=true` remembers what it
+handed out by workflow and version (`_remember_opening`, in memory only). A
+save does not say which opening it comes from, so of two openings of one
+version only what both had counts: a stage or a LoRA strength that only the
+later one had stays waiting. With nothing remembered, after a restart, only
+what the saved graph itself shows is cleared: a parameter at the value that
+waits, a loader it no longer has, a model it loads. What is left goes
+onto the version the save made, each edit following its node by id
+(`_follow_nodes`), since a slot label changes when a LoRA loader before it is
+removed or swapped. If the saved graph has no place for one of them, the whole
+set stays on its old version, stale: shown, with the reason, and never applied
+to another node.
 
 **The canvas is the workflow, less what belongs to a run.** The graph that
 comes back holds whatever the canvas held, so the write decides what of it is
@@ -4522,7 +4538,8 @@ the workflow's:
   read with it applied: a stage is no part of a graph, so one that waited
   switched off would otherwise be on again with nothing left waiting. A graph
   stored as a new workflow gets them as rows of its own, and with
-  `waiting_applied` leaves nothing waiting on the workflow it was opened from.
+  `waiting_applied` leaves only what was edited after it was opened waiting on
+  the workflow it was opened from.
 - **A shelf loader's model is compared as the file its row names**
   (`shelf_filenames`), so rule 2 reads a `checkpoint_id` swap as the
   checkpoint change it is, and the same model by id and by name as no change.

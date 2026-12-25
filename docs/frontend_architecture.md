@@ -3754,8 +3754,9 @@ own row.
     The ComfyUI-PixlStash node fetches `GET
     /workflows/{id}/graph?waiting=true` (#1852), so what opens has the waiting
     changes in it, and a save from ComfyUI stores them with the rest and
-    clears what waited (`waiting_applied`). While changes wait, a line under
-    the footer (`wftab-open-unsaved`) says one of three sentences, and the
+    clears them (`waiting_applied`). An edit made in the tab after the graph
+    was opened is not in it, so it stays waiting. While changes wait, a line
+    under the footer (`wftab-open-unsaved`) says one of three sentences, and the
     button is described by it. **Stale** (`changesStale`, the changes state's
     `stale`: true exactly when what waits was made against a version that is
     no longer the workflow's current one): *opens the workflow as it is now.
