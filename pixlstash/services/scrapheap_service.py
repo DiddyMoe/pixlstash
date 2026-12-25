@@ -123,7 +123,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
-from pixlstash.services.layout_move_service import pictures_at_renders
+from pixlstash.services.layout_move_service import is_same_path, pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -134,6 +134,7 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.library_layout import _match_key
 from pixlstash.utils.media_files import in_library_data_folder
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -215,6 +216,9 @@ class ScrapheapPurgePlan:
     # Pictures the RetentionGuard held back - not yet past their deadline.
     # Always 0 on the manual (unguarded) path.
     retained_count: int = 0
+    # Target path -> the paths of remaining rows that differ from it only in
+    # capitals. On a disk that ignores capitals they name the same file.
+    other_spellings: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1174,6 +1178,31 @@ def build_purge_plan(
     return plan
 
 
+def other_spellings_in_session(
+    session: Session, plan: ScrapheapPurgePlan
+) -> dict[str, list[str]]:
+    """Return the paths of rows that respell one of *plan*'s removal targets.
+
+    Run after the DELETE, so every row still there is a remaining picture.
+    Compared here and not in SQL, because SQLite folds case for ASCII only. A
+    match is a candidate: whether the two are one file is the disk's answer,
+    asked by :func:`remove_picture_files` off the writer thread.
+    """
+    targets: dict[str, list[str]] = {}
+    for _, path, _, _ in plan.removal_targets:
+        targets.setdefault(_match_key(path), []).append(path)
+    if not targets:
+        return {}
+    found: dict[str, list[str]] = {}
+    for stored in session.exec(
+        select(Picture.file_path).where(Picture.file_path.is_not(None))
+    ):
+        for path in targets.get(_match_key(stored), ()):
+            if stored != path:
+                found.setdefault(path, []).append(stored)
+    return found
+
+
 def plan_and_purge_in_session(
     session: Session,
     ids: Optional[list[int]],
@@ -1236,6 +1265,7 @@ def plan_and_purge_in_session(
     plan.removal_targets = [
         target for target in plan.removal_targets if target[1] not in kept_paths
     ]
+    plan.other_spellings = other_spellings_in_session(session, plan)
     # After it, and only after it: a picture being destroyed must not be read as
     # its own cover.
     surviving = surviving_instance_hashes_in_session(
@@ -1631,12 +1661,38 @@ def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:
         return False
 
 
+def _same_directory_entry(left: str, right: str) -> bool:
+    """Whether two paths are one name in one folder, so removing one removes both.
+
+    Hard links are one file under several names, and each name goes on its own.
+    """
+    left_dir, left_name = os.path.split(left)
+    right_dir, right_name = os.path.split(right)
+    if not (is_same_path(left, right) and is_same_path(left_dir, right_dir)):
+        return False
+    if left_name == right_name:
+        return True
+    try:
+        return not {left_name, right_name} <= set(os.listdir(left_dir))
+    except OSError as exc:
+        logger.warning(
+            "Delete-forever: cannot list %s to tell whether %s and %s are one "
+            "name (%s); the file is kept.",
+            left_dir,
+            left_name,
+            right_name,
+            exc,
+        )
+        return True
+
+
 def remove_picture_files(
     image_root: str,
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
     keep: Optional[Callable[[str], bool]] = None,
+    other_spellings: Optional[dict[str, list[str]]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1661,12 +1717,15 @@ def remove_picture_files(
             under an unplugged drive is not reported as removed.
         keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
             it answers ``True`` for is a picture and stays.
+        other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
+            of these names belongs to a remaining picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
-        removal raised, the path was refused, or the location is unreachable
-        so we cannot tell. The caller must correct those ledger rows to
-        ``file_removed=False``; see :func:`mark_files_kept_in_session`.
+        removal raised, the path was refused, a remaining picture uses the
+        file, or the location is unreachable so we cannot tell. The caller must
+        correct those ledger rows to ``file_removed=False``; see
+        :func:`mark_files_kept_in_session`.
     """
     unconfirmed: list[str] = []
     allowed_roots = (image_root, *reference_roots)
@@ -1725,7 +1784,28 @@ def remove_picture_files(
             )
             _unconfirmed(rel_path)
             continue
-        if file_path and os.path.isfile(file_path):
+        shared_with = next(
+            (
+                other
+                for other in (other_spellings or {}).get(rel_path, ())
+                if file_path
+                and _same_directory_entry(
+                    file_path, ImageUtils.resolve_picture_path(image_root, other)
+                )
+            ),
+            None,
+        )
+        if shared_with is not None:
+            logger.warning(
+                "Delete-forever: keeping the file for picture id=%s at %s. A "
+                "remaining picture names the same file as %s; the ledger records "
+                "it as kept.",
+                pic_id,
+                file_path,
+                shared_with,
+            )
+            _unconfirmed(rel_path)
+        elif file_path and os.path.isfile(file_path):
             logger.info(
                 "Delete-forever: destroying file for picture id=%s "
                 "path=%s reference_protected=%s op=os.remove",
@@ -1859,7 +1939,10 @@ def mark_files_kept_in_session(
 
 
 def remove_picture_files_and_reconcile_ledger(
-    vault, targets, owned_path_shas: set[str]
+    vault,
+    targets,
+    owned_path_shas: set[str],
+    other_spellings: Optional[dict[str, list[str]]] = None,
 ) -> None:
     """Remove the files, then correct the ledger for anything not confirmed gone.
 
@@ -1868,7 +1951,8 @@ def remove_picture_files_and_reconcile_ledger(
     ledger permanently asserting a deletion that did not happen.
 
     ``owned_path_shas`` comes from the :func:`purge_rows_in_session` call that
-    wrote those rows, and bounds the correction to them.
+    wrote those rows, and bounds the correction to them. ``other_spellings`` is
+    the plan's, passed on to :func:`remove_picture_files`.
     """
     try:
         reference_roots = vault.reference_folder_roots()
@@ -1914,6 +1998,7 @@ def remove_picture_files_and_reconcile_ledger(
         reference_roots,
         mount_points,
         lambda stored: pictures is None or stored.casefold() in pictures,
+        other_spellings=other_spellings,
     )
     if unconfirmed:
         vault.db.run_task(
@@ -1981,11 +2066,11 @@ def purge_scrapheap_pictures(
             destroyed too; only an explicit human confirmation sets this.
         schedule_file_removal: Optional deferral hook, called as
             ``schedule_file_removal(remove_picture_files_and_reconcile_ledger,
-            vault, targets, owned_path_shas)`` - the HTTP handler passes
-            ``BackgroundTasks.add_task`` so files are removed after the response
-            is sent. ``None`` removes them inline (the background-task path,
-            which is already off the event loop). Either way it is the
-            removal+reconcile pair, never the bare removal.
+            vault, targets, owned_path_shas, other_spellings)`` - the HTTP
+            handler passes ``BackgroundTasks.add_task`` so files are removed
+            after the response is sent. ``None`` removes them inline (the
+            background-task path, which is already off the event loop). Either
+            way it is the removal+reconcile pair, never the bare removal.
         retention_guard: The automatic path's independent re-check of the
             retention DEADLINE, evaluated against each row's CURRENT
             ``deleted_at``. Supplied by the auto-purge task; ``None`` on the
@@ -2090,10 +2175,11 @@ def purge_scrapheap_pictures(
             vault,
             removal_targets,
             owned_path_shas,
+            plan.other_spellings,
         )
     else:
         remove_picture_files_and_reconcile_ledger(
-            vault, removal_targets, owned_path_shas
+            vault, removal_targets, owned_path_shas, plan.other_spellings
         )
     logger.info(
         "Delete-forever: purged %d, skipped %d protected, skipped %d locked, "
