@@ -30,6 +30,7 @@ from pixlstash.hub.workflow_origin import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import workflow_bindings
 from pixlstash.services.trash_undo import insert_rows, snapshot_rows
+from pixlstash.services.workflow_addresses import Follow, followed
 from pixlstash.services.workflow_identity import model_fix_kind
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX, stamp_workflow_id
 
@@ -437,6 +438,77 @@ def replace_group_picture_inputs(
                 (library_uuid, workflow_id, address, mode, pixel_sha)
                 for address, mode, pixel_sha in inputs
             ],
+        )
+
+
+def move_addresses(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    follow: Follow,
+    follow_picture: Follow,
+) -> None:
+    """Take what is saved for *workflow_id* along to the graph just stored.
+
+    The four things kept by address: a default (a parameter's or a model's; a
+    LoRA's and a stage's row name no node and stay), a parameter's name, a pin
+    (*follow*), and the setup of a picture input in every library
+    (*follow_picture*). On the caller's transaction, so they move with the
+    version or not at all.
+    """
+    for table, moved_by in (
+        ("workflow_group_default", follow),
+        ("workflow_group_parameter_name", follow),
+        ("workflow_group_picture_input", follow_picture),
+    ):
+        by_library: dict[Optional[str], dict[str, dict]] = {}
+        for row in snapshot_rows(conn, table, "workflow_id", workflow_id):
+            kept = by_library.setdefault(row.get("library_uuid"), {})
+            kept[row["address"]] = row
+        conn.execute(f"DELETE FROM {table} WHERE workflow_id = ?", (workflow_id,))
+        for kept in by_library.values():
+            insert_rows(
+                conn,
+                table,
+                [
+                    {**row, "address": address}
+                    for address, row in followed(kept, moved_by).items()
+                ],
+            )
+    row = conn.execute(
+        "SELECT pins FROM workflow_group_pins WHERE workflow_id = ?", (workflow_id,)
+    ).fetchone()
+    if row is None:
+        return
+    try:
+        pins = json.loads(row[0])
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "The pins of workflow %s will not parse, so they do not move with "
+            "its graph: %s",
+            workflow_id,
+            exc,
+        )
+        return
+    if not isinstance(pins, list):
+        logger.warning(
+            "The pins of workflow %s parsed as %s rather than a list, so they do "
+            "not move with its graph.",
+            workflow_id,
+            type(pins).__name__,
+        )
+        return
+    moved = []
+    for pin in pins:
+        if isinstance(pin, list) and len(pin) == 2:
+            # The pair an older build stored (`workflow_card_reads.group_pins`).
+            pin = f"{pin[0]}/{pin[1]}"
+        address = follow(pin) if isinstance(pin, str) else pin
+        if address is not None and address not in moved:
+            moved.append(address)
+    if moved != pins:
+        conn.execute(
+            "UPDATE workflow_group_pins SET pins = ? WHERE workflow_id = ?",
+            (json.dumps(moved), workflow_id),
         )
 
 

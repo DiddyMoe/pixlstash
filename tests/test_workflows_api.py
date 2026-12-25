@@ -29435,6 +29435,335 @@ def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(savi
     assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == [(20, 12)]
 
 
+def test_a_parameter_set_back_in_comfyui_replaces_the_value_typed_for_it(sampled):
+    """CFG is 7 in the stored graph and 3.5 was typed for it. Set back to 7 on
+    the canvas, Ctrl+S answered `unchanged` and the next run used 3.5."""
+    manual = sampled.manual
+    _type_guidance(sampled, manual)
+    opened = _opened(sampled, manual, all_stages="true")["workflow"]
+    assert opened["3"]["inputs"]["cfg"] == 3.5
+    r = _put_graph(sampled, manual, json.loads(json.dumps(opened)), source="comfyui")
+    assert r.status_code == 200 and r.json()["unchanged"] is True, r.text
+
+    opened["3"]["inputs"]["cfg"] = 7.0
+    r = _put_graph(sampled, manual, opened, source="comfyui")
+    assert r.status_code == 200 and r.json()["unchanged"] is False, r.text
+    (changed,) = r.json()["parameters"]
+    assert (changed["input_name"], changed["was"], changed["now"]) == ("cfg", 3.5, 7.0)
+    assert _run(sampled, workflow_id=manual)["3"]["inputs"]["cfg"] == 7.0
+
+
+def test_a_graph_saved_as_it_opened_is_unchanged_under_a_typed_prompt(sampled):
+    """The save puts the prompt back to the stored graph's, so the graph as it
+    opened is compared with that done to it too. It made a version."""
+    prompt = topology_node_labels(structural_document(sampled.document))["6"]
+    typed = [
+        sampled.at("cfg", 3.5),
+        {"slot_label": prompt, "input_name": "text", "value": "a dog"},
+    ]
+    r = sampled.owner.put(
+        f"{API}/workflows/{sampled.manual}/defaults", json={"defaults": typed}
+    )
+    assert r.status_code == 200, r.text
+    opened = _opened(sampled, sampled.manual, all_stages="true")["workflow"]
+    assert opened["6"]["inputs"]["text"] == "a dog"
+    r = _put_graph(sampled, sampled.manual, opened, source="comfyui")
+    assert r.status_code == 200 and r.json()["unchanged"] is True, r.text
+
+
+def _type_guidance(env, workflow_id, value=3.5, name="cfg") -> None:
+    """CFG typed, named and pinned on *workflow_id* as its Workflow tab does.
+
+    Or the parameter *name* in its place.
+    """
+    url = f"{API}/workflows/{workflow_id}"
+    values = env.owner.get(url).json()["card"]["default_recipe"]["values"]
+    (slot,) = [v["slot_label"] for v in values if v["input_name"] == name]
+    at = {"slot_label": slot, "input_name": name}
+    r = env.owner.put(
+        f"{url}/defaults",
+        json={"defaults": [{**at, "value": value, "name": "Guidance"}]},
+    )
+    assert r.status_code == 200, r.text
+    r = env.owner.put(f"{url}/pins", json={"pins": [at]})
+    assert r.status_code == 200, r.text
+
+
+def _guidance(env, workflow_id, node_id="3", name="cfg") -> dict:
+    """What a run uses for CFG, and how the Workflow tab lists it.
+
+    Or for the input *name* of *node_id* in its place.
+    """
+    detail = env.owner.get(f"{API}/workflows/{workflow_id}").json()
+    listed = [
+        value
+        for value in detail["card"]["default_recipe"]["values"]
+        if value["input_name"] == name
+    ]
+    pinned = {(pin["slot_label"], pin["input_name"]) for pin in detail["pins"]}
+    return {
+        "run": _run(env, workflow_id=workflow_id)[node_id]["inputs"][name],
+        "listed": [(value["value"], value["name"]) for value in listed],
+        "pinned": [(v["slot_label"], v["input_name"]) in pinned for v in listed],
+    }
+
+
+@pytest.mark.parametrize("how", ["save", "chain", "comfyui", "restore"])
+def test_what_is_typed_for_a_parameter_follows_it_when_a_lora_goes(sampled, how):
+    """The sampler is untouched, but its address is read off the wiring above
+    it, which a LoRA loader is part of. The run fell back to CFG 7, and the
+    name and the pin were lost with the value."""
+    manual, url = sampled.manual, f"{API}/workflows/{sampled.manual}"
+    if how == "restore":
+        assert _save(sampled, manual, changes=SKIP_FIVE).status_code == 200
+    _type_guidance(sampled, manual)
+    typed = {"run": 3.5, "listed": [(3.5, "Guidance")], "pinned": [True]}
+    assert _guidance(sampled, manual) == typed
+
+    if how == "save":
+        r = _save(sampled, manual, changes=SKIP_FIVE)
+    elif how == "chain":
+        entries = [{"node_id": "2", "strength": 0.8}]
+        r = sampled.owner.put(
+            f"{url}/lora-chain", json={"entries": entries, "overwrite": True}
+        )
+    elif how == "comfyui":
+        graph = _opened(sampled, manual, all_stages="true")["workflow"]
+        del graph["5"]
+        graph["6"]["inputs"]["clip"] = ["2", 1]
+        graph["3"]["inputs"]["model"] = ["2", 0]
+        r = _put_graph(sampled, manual, graph, source="comfyui")
+        assert r.json()["parameters"] == [], r.text
+    else:
+        r = sampled.owner.post(f"{url}/versions/1/restore")
+    assert r.status_code == 200, r.text
+    assert ("5" in _run(sampled, workflow_id=manual)) is (how == "restore")
+    assert _guidance(sampled, manual) == typed
+
+
+def test_a_canvas_value_wins_over_the_typed_one_when_a_lora_goes_too(sampled):
+    """One Ctrl+S that takes a loader out and sets CFG: the canvas is right."""
+    manual = sampled.manual
+    _type_guidance(sampled, manual)
+    graph = _opened(sampled, manual, all_stages="true")["workflow"]
+    del graph["5"]
+    graph["6"]["inputs"]["clip"] = ["2", 1]
+    graph["3"]["inputs"].update({"model": ["2", 0], "cfg": 5.0})
+    r = _put_graph(sampled, manual, graph, source="comfyui")
+    assert r.status_code == 200, r.text
+    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == [(3.5, 5.0)]
+    assert _group_defaults(sampled.server.hub, manual) == {}
+    # A name stands while a value is typed; the pin is the parameter's.
+    assert _guidance(sampled, manual) == {
+        "run": 5.0,
+        "listed": [(5.0, None)],
+        "pinned": [True],
+    }
+
+
+def test_a_recipe_saved_before_a_lora_went_still_runs_what_was_typed(sampled):
+    """Rule 8: the recipe runs version 1, under what was typed for it, though
+    the row has moved to the address the sampler has now."""
+    manual = sampled.manual
+    _type_guidance(sampled, manual)
+    recipe_id = _recipe_on(sampled, manual, manual)
+    assert _save(sampled, manual, changes=SKIP_FIVE).status_code == 200
+    replayed = _run(sampled, saved_recipe_id=recipe_id)
+    assert "5" in replayed
+    assert replayed["3"]["inputs"]["cfg"] == 3.5
+
+
+def test_what_is_typed_for_a_node_that_is_gone_never_lands_on_another(sampled):
+    """Three passes, the first deleted: the second has its address from then
+    on. It must not get the CFG typed for the first, and keeps its own Steps."""
+    manual, url = sampled.manual, f"{API}/workflows/{sampled.manual}"
+    graph = json.loads(json.dumps(sampled.document))
+    for node_id, before in (("7", "3"), ("8", "7")):
+        graph[node_id] = json.loads(json.dumps(graph["3"]))
+        graph[node_id]["inputs"]["latent_image"] = [before, 0]
+    graph["4"]["inputs"]["images"] = ["8", 0]
+    assert _put_graph(sampled, manual, graph).status_code == 200
+    was = topology_node_labels(structural_document(graph))
+    typed = [
+        {"slot_label": was["3"], "input_name": "cfg", "value": 3.5},
+        {"slot_label": was["7"], "input_name": "steps", "value": 25},
+    ]
+    r = sampled.owner.put(f"{url}/defaults", json={"defaults": typed})
+    assert r.status_code == 200, r.text
+    pins = [{k: v for k, v in at.items() if k != "value"} for at in typed]
+    assert sampled.owner.put(f"{url}/pins", json={"pins": pins}).status_code == 200
+
+    graph = _opened(sampled, manual, all_stages="true")["workflow"]
+    del graph["3"], graph["7"]["inputs"]["latent_image"]
+    now = topology_node_labels(structural_document(graph))
+    assert now["7"] == was["3"]
+    r = _put_graph(sampled, manual, graph, source="comfyui")
+    assert r.status_code == 200, r.text
+    ran = _run(sampled, workflow_id=manual)["7"]["inputs"]
+    assert (ran["cfg"], ran["steps"]) == (7.0, 25)
+    assert _group_defaults(sampled.server.hub, manual) == {f"{now['7']}/steps": "25"}
+    assert _group_pins(sampled.server.hub, manual) == [f"{now['7']}/steps"]
+
+
+def test_what_is_typed_for_an_input_taken_out_is_there_when_it_comes_back(sampled):
+    """The sampler loses the input and keeps its address, which no other node
+    has: wrong if the CFG typed for it, its name and its pin are deleted."""
+    manual = sampled.manual
+    _type_guidance(sampled, manual)
+    typed = _guidance(sampled, manual)
+    graph = _opened(sampled, manual, all_stages="true")["workflow"]
+    del graph["3"]["inputs"]["cfg"]
+    r = _put_graph(sampled, manual, graph, source="comfyui")
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
+    assert "cfg" not in _run(sampled, workflow_id=manual)["3"]["inputs"]
+
+    url = f"{API}/workflows/{manual}/versions/1/restore"
+    assert sampled.owner.post(url).status_code == 200
+    assert _guidance(sampled, manual) == typed
+    assert typed["run"] == 3.5 and typed["pinned"] == [True]
+
+
+def _wire_width(graph: dict, value) -> dict:
+    """*graph* with its latent's width wired to a primitive holding *value*."""
+    graph["12"] = {"class_type": "PrimitiveInt", "inputs": {"value": value}}
+    graph["13"]["inputs"]["width"] = ["12", 0]
+    return graph
+
+
+def test_a_width_typed_for_a_latent_is_still_set_where_a_wire_drives_it(every_kind):
+    """A run cuts that one wire. Back at the version that has it, the run
+    made the 768 of the wire and not the 1024 typed."""
+    env, manual = every_kind, every_kind.manual
+    wired = _wire_width(json.loads(json.dumps(env.document)), 768)
+    assert _put_graph(env, manual, wired).json()["version"] == 2
+    r = _put_graph(env, manual, json.loads(json.dumps(env.document)))
+    assert r.json()["version"] == 3, r.text
+    _type_guidance(env, manual, 1024, "width")
+    typed = {"run": 1024, "listed": [(1024, "Guidance")], "pinned": [True]}
+    assert _guidance(env, manual, "13", "width") == typed
+    r = env.owner.post(f"{API}/workflows/{manual}/versions/2/restore")
+    assert r.status_code == 200, r.text
+    assert _guidance(env, manual, "13", "width") == typed
+
+
+@pytest.mark.parametrize(
+    "carries, answered, listed",
+    [
+        # The width that was typed: it stands, with its name.
+        (1024, [], [(1024, "Guidance")]),
+        # Another one: the canvas is right.
+        (768, [(1024, 768)], [(768, None)]),
+        # No number to read: the wire is left alone, as any other input's is.
+        (["14", 0], [], [(1024, "Guidance")]),
+    ],
+)
+def test_a_width_wired_on_the_canvas_is_what_the_next_run_makes(
+    every_kind, carries, answered, listed
+):
+    """1024 was typed, and ComfyUI's page then wired the latent's width."""
+    env, manual = every_kind, every_kind.manual
+    _type_guidance(env, manual, 1024, "width")
+    graph = _opened(env, manual, all_stages="true")["workflow"]
+    assert graph["13"]["inputs"]["width"] == 1024
+    graph["14"] = {"class_type": "PrimitiveInt", "inputs": {"value": 640}}
+    r = _put_graph(env, manual, _wire_width(graph, carries), source="comfyui")
+    assert r.status_code == 200, r.text
+    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == answered
+    shown = _guidance(env, manual, "13", "width")
+    assert shown == {"run": ["12", 0], "listed": listed, "pinned": [True]}
+
+
+@pytest.mark.parametrize("how", ["save", "restore"])
+def test_a_version_that_fails_half_way_is_not_kept_on_a_new_shelf(
+    saving, monkeypatch, how
+):
+    """The addresses are read inside the write. Asking there for a shelf id
+    that was never made wrote one, and that commit took the version with it."""
+    hub, manual = saving.server.hub, saving.manual
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["1"] = {
+        "class_type": "PixlStashCheckpointLoader",
+        "inputs": {"checkpoint_id": "1", "shelf": "another-shelf"},
+    }
+    if how == "restore":
+        stored = comfyui_module.store_over_workflow(
+            hub, manual, graph, "mcp", expected_version=1
+        )
+        assert stored == 2
+        r = saving.owner.post(f"{API}/workflows/{manual}/versions/1/restore")
+        assert r.status_code == 200, r.text
+    with hub.transaction() as conn:
+        conn.execute("DELETE FROM shelf_identity")
+
+    def fails(*_):
+        raise LookupError("after the addresses were read")
+
+    monkeypatch.setattr(comfyui_module, "move_addresses", fails)
+    monkeypatch.setattr(workflows_routes, "move_addresses", fails)
+    versions = "SELECT version FROM workflow_version WHERE workflow_id = ?"
+    before = [row["version"] for row in hub.fetchall(versions, (manual,))]
+    if how == "save":
+        with pytest.raises(LookupError):
+            comfyui_module.store_over_workflow(
+                hub, manual, graph, "mcp", expected_version=1
+            )
+    else:
+        r = saving.owner.post(f"{API}/workflows/{manual}/versions/2/restore")
+        assert r.status_code == 404, r.text
+    assert [row["version"] for row in hub.fetchall(versions, (manual,))] == before
+
+
+def test_a_picture_picked_for_an_input_follows_it_when_the_wiring_changes(
+    i2i, monkeypatch
+):
+    """Two picture inputs are told apart by the pass they feed, and that by its
+    own wiring, a LoRA loader too. The picture was asked for again."""
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, cached=False: (json.loads(json.dumps(I2I_OBJECT_INFO)), None),
+    )
+    graph = _i2i_graph()
+    graph["6"] = json.loads(json.dumps(graph["5"]))
+    graph["8"] = json.loads(json.dumps(graph["3"]))
+    graph["8"]["inputs"].update({"latent_image": ["3", 0], "reference": ["6", 0]})
+    graph["4"]["inputs"]["images"] = ["8", 0]
+    manual = workflows_routes.store_manual_workflow(
+        i2i.server.hub, "Two pictures", graph, "import"
+    )
+    url = f"{API}/workflows/{manual}"
+    picture = _add_picture(i2i.server, i2i.tmp_path, "picked.png")
+    picked = {
+        "slot_label": _label_of(graph, "6"),
+        "input_name": "image",
+        "mode": "fixed",
+        "picture_id": picture,
+    }
+    r = i2i.owner.put(f"{url}/inputs", json={"inputs": [picked]})
+    assert r.status_code == 200, r.text
+    recipe_id = _recipe_on(i2i, manual, manual)
+
+    def picked_for(**source) -> dict:
+        inputs = _inputs_of(_preflight(i2i.owner, **source))
+        return {label: item["picture_id"] for label, item in inputs.items()}
+
+    before = {_label_of(graph, "5"): None, _label_of(graph, "6"): picture}
+    assert picked_for(workflow_id=manual) == before
+
+    graph["7"] = {
+        "class_type": "LoraLoader",
+        "inputs": {"lora_name": RUN_ADAPTER_FILENAME, "model": ["1", 0]},
+    }
+    graph["8"]["inputs"]["model"] = ["7", 0]
+    r = _put_graph(i2i, manual, graph, source="comfyui")
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
+    after = {_label_of(graph, "5"): None, _label_of(graph, "6"): picture}
+    assert after.keys() != before.keys()
+    assert picked_for(workflow_id=manual) == after
+    # A recipe of version 1 reads it on the graph of version 1.
+    assert picked_for(saved_recipe_id=recipe_id) == before
+
+
 def test_a_saved_graph_leaves_the_workflow_its_prompt_and_seed(saving):
     """ComfyUI re-rolls the seed on every queue, so a habitual Ctrl+S would
     otherwise be a version each time; and a prompt is a run's (#1846)."""
