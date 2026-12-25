@@ -425,8 +425,8 @@ from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
 from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX, WORKFLOW_ID_PATTERN
-from send2trash import TrashPermissionError
 
 logger = get_logger(__name__)
 
@@ -16043,7 +16043,12 @@ def create_router(server) -> APIRouter:
         response_model=WorkflowDeleted,
         responses={
             404: {"description": "This machine has no such workflow."},
-            409: {"description": "An automatic workflow, which is hidden instead."},
+            409: {
+                "description": (
+                    "An automatic workflow, which is hidden instead, or there is "
+                    "no trash that can take the document. The workflow is kept."
+                )
+            },
             500: {"description": "The document could not be moved to the trash."},
         },
     )
@@ -16101,13 +16106,12 @@ def create_router(server) -> APIRouter:
                         sweep=sweep,
                     )
                     delete_manual_workflow(hub, workflow_id)
-        except (
-            OSError,
-            ValueError,
-            RecursionError,
-            TrashPermissionError,
-            sqlite3.Error,
-        ) as exc:
+        except TrashPermissionError as exc:
+            logger.warning("The trash refused workflow %s: %s", workflow_id, exc)
+            raise HTTPException(
+                status_code=409, detail=f"{TRASH_REFUSED}, so the workflow was kept."
+            ) from exc
+        except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
             # sqlite3.Error: the trash copy may be made and the rows kept.
             logger.warning("Failed to delete workflow %s: %s", workflow_id, exc)
             raise HTTPException(

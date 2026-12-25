@@ -2561,8 +2561,18 @@ describe("deleteReceipt", () => {
       "Trash",
       0,
     );
-    expect(text).toContain("no Trash this server can reach");
+    expect(text).toContain("no Trash this server can reach, so 1 model");
     expect(text).toContain("Shift");
+  });
+
+  it("says a file may be too big for a Recycle Bin, which has a size", () => {
+    const refused = [{ id: 1, reason: "trash_unavailable" }];
+    expect(deleteReceipt(0, refused, false, "Recycle Bin")).toContain(
+      "There is no Recycle Bin this server can reach, or the file is too big for it, so 1 model was kept.",
+    );
+    expect(mergeReceipt(0, refused, false, "Recycle Bin")).toContain(
+      "This server cannot reach a Recycle Bin, or the file is too big for it, so 1 model was kept.",
+    );
   });
 
   it("names a failure it does not recognise rather than dropping it", () => {

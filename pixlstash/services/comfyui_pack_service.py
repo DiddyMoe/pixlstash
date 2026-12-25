@@ -22,11 +22,11 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from send2trash import send2trash
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_link_service
 from pixlstash.services.comfyui_service import comfyui_folder_paths
+from pixlstash.utils.trash import send2trash
 
 logger = get_logger(__name__)
 

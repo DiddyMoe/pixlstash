@@ -1699,7 +1699,7 @@ async function askAndDelete(permanent) {
       inSets,
     warning: permanent
       ? ""
-      : `A very large file may be too big for the ${trash} and be deleted outright.`,
+      : `A very large file may be too big for the ${trash}. It is then left where it is.`,
     // Not for the trash: that delete has an Undo.
     loss: permanent
       ? {
