@@ -7,14 +7,17 @@ from sqlalchemy.orm import load_only
 from sqlmodel import select
 
 from pixlstash.db_models.picture import Picture
-from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector, model_path
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.model_file_watch import ModelFileWatch
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -36,6 +39,7 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._paused_until = 0.0
+        self._model_files = ModelFileWatch(model_path)
 
     def finder_name(self) -> str:
         return "MissingDrawnFaceFinder"
@@ -47,8 +51,8 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         return DrawnFaceTask.BATCH_SIZE
 
     def _guard(self) -> bool:
-        return self._engine_getter() is not None and time.monotonic() >= (
-            self._paused_until
+        return self._engine_getter() is not None and (
+            time.monotonic() >= self._paused_until or self._model_files.changed()
         )
 
     def _fetch_candidates(self, session, limit: int) -> list:
@@ -81,8 +85,14 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
-        # A folder list that cannot be read says nothing about the detector.
-        if error is not None and not isinstance(error, LibraryRootsUnavailable):
+        # A stop to make room on the GPU, a GPU that was briefly full or a folder
+        # list that cannot be read says nothing about the detector.
+        if (
+            error is not None
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
+            and not is_vram_oom(error)
+        ):
+            self._model_files.note_failure()
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(
                 "The drawn-face pass failed (%s); pausing it for %d s.",

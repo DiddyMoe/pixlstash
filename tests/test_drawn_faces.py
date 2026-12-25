@@ -23,6 +23,7 @@ from pixlstash.inference.anime_face_detector import (
     merge,
 )
 from pixlstash.server import Server
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
@@ -426,10 +427,15 @@ def test_a_failed_task_pauses_the_finder(server):
     task = DrawnFaceTask(
         server.vault.db, None, [], resolve_source=server.vault.library_picture_path
     )
+    # None of them says anything about the detector.
+    finder.on_task_complete(task, TaskCancelledError("fake: ComfyUI took the GPU"))
+    finder.on_task_complete(task, RuntimeError("CUDA out of memory"))
     finder.on_task_complete(
         task, LibraryRootsUnavailable("the folder list cannot be read")
     )
-    assert finder._guard(), "an unreadable folder list is no pause"
+    assert finder._guard(), (
+        "a stop, a full GPU or an unreadable folder list paused the pass"
+    )
     finder.on_task_complete(task, OSError("x"))
     assert not finder._guard()
 
