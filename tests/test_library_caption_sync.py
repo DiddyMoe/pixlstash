@@ -1077,8 +1077,9 @@ def test_a_retag_right_after_a_change_keeps_the_files(
     env, tmp_path, monkeypatch, change
 ):
     """A stack, an import and a folder's name as a tag are saved first, and the
-    files are written after that. A retag in between cleared the tags, and the
-    files were emptied. They wait for the tagger, as after any retag."""
+    files are written after that. A retag in between cleared all tags but those
+    a person added, and the files lost the cleared ones. They wait for the
+    tagger, as after any retag."""
     server, owner = env["server"], env["owner"]
     writer = {
         "/stacks/keep-cover-only": stack_routes,
@@ -1097,16 +1098,19 @@ def test_a_retag_right_after_a_change_keeps_the_files(
     with _captioned(server, where, {"one": ["one"], "two": ["two"]}) as made:
         ids = made.ids
         monkeypatch.setattr(writer, "sync_picture_sidecars", retag_first)
+        by_a_person = []
         if change in _STACK_ROUTES:
             body = _stackable(server, change, ids)
             done = owner.post(f"{API}{change}", json=body)
             assert done.status_code == 200, done.text
         elif change == "import":
-            _import_again(owner, made.folder, "one", "new, other")
+            by_a_person = ["new", "other"]
+            _import_again(owner, made.folder, "one", ", ".join(by_a_person))
         else:
+            by_a_person = ["mapped"]
             _tag_by_folder(server, ids, os.path.dirname(made.folder))
         assert ids["one"] in retagged
-        assert _stored(server, ids["one"])[0] == [TAG_PENDING_SENTINEL]
+        assert _stored(server, ids["one"])[0] == [TAG_PENDING_SENTINEL, *by_a_person]
         assert {n: _beside(made.folder, n)[0] for n in ids} == {
             "one": ["one"],
             "two": ["two"],
