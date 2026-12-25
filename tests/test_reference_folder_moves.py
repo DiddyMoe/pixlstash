@@ -2021,9 +2021,11 @@ def test_a_share_that_is_back_when_its_folder_is_asked_keeps_its_rows(
     asked = []
 
     def share_is_back(file_path, roots, mount_points=()):
-        asked.append(file_path)
-        if len(asked) == last_ask:
-            os.rename(away, on_share)
+        # The start-up sweep asks about the rows other tests left behind too.
+        if file_path == on_share:
+            asked.append(file_path)
+            if len(asked) == last_ask:
+                os.rename(away, on_share)
         return file_location_is_unreachable(file_path, roots, mount_points)
 
     monkeypatch.setattr(f"{module}.file_location_is_unreachable", share_is_back)
