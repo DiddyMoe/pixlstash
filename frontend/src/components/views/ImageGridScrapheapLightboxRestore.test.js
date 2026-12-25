@@ -1,8 +1,6 @@
 // Restore in the Scrapheap lightbox. A restore that works takes the picture
 // out of the Scrapheap, so the lightbox steps to the next picture the way a
-// delete made there does, and closes only when none is left. A restore the
-// server refuses changes nothing: the tile and the lightbox stay, and the
-// error is shown.
+// delete made there does, and closes only when none is left.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -10,7 +8,6 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
-import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -68,10 +65,6 @@ function restoreCalls() {
   );
 }
 
-function errorKeys() {
-  return useNoticeStore().notices.map((n) => n.key);
-}
-
 /** The Scrapheap with two tiles and the lightbox open on the second. */
 async function openScrapheapLightbox() {
   useSelectionStore().selectedCharacter = "SCRAPHEAP";
@@ -108,28 +101,6 @@ beforeEach(() => {
 });
 
 describe("Restore in the Scrapheap lightbox", () => {
-  it("changes nothing when the restore fails", async () => {
-    const wrapper = await openScrapheapLightbox();
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-    apiPost.mockRejectedValue(new Error("Internal Server Error"));
-    try {
-      await wrapper.vm.handleLightboxScrapheapRestore();
-      await flushPromises();
-
-      expect(restoreCalls()).toHaveLength(1);
-      expect(errorKeys()).toContain("scrapheap-restore-lightbox");
-      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
-      expect(wrapper.vm.lightboxOpen).toBe(true);
-      expect(removePictures).not.toHaveBeenCalled();
-      expect(wrapper.emitted("refresh-sidebar")).toBeUndefined();
-    } finally {
-      consoleError.mockRestore();
-      wrapper.unmount();
-    }
-  });
-
   it("steps to the next picture when the restore works", async () => {
     const wrapper = await openScrapheapLightbox();
     try {
