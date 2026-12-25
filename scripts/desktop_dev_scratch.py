@@ -146,6 +146,8 @@ def _link_library(source: str, target: str, other_libraries: set[str]) -> None:
             # A twin sits beside its original, "a_oriented.png" by "a.png";
             # a picture that merely ends in the suffix is the owner's own.
             stem, ext = os.path.splitext(name)
+            # A watermarked twin's suffix ends in its watermark's digest.
+            stem = re.sub(r"(_watermarked-v3)-[0-9a-f]{8}$", r"\1", stem)
             if any(
                 stem.endswith(twin) and stem[: -len(twin)] + ext in names
                 for twin in _IN_PLACE_TWINS
