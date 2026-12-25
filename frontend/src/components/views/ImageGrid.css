@@ -1186,8 +1186,8 @@
 /* An open stack's move bar, on hover or focus: the member's place and the
    moves, on the strong photo scrim so it reads on any picture. The bar spans
    the tile so it can be a size container: a narrow tile keeps the stack glyph
-   and drops the words, and a narrower one drops the place too, rather than
-   spilling past its edges. */
+   and drops the words, a narrower one drops the place too, and one too narrow
+   for the buttons shows no bar, rather than spilling past its edges. */
 .stack-order-bar {
   position: absolute;
   left: 0;
@@ -1198,6 +1198,12 @@
   container-type: inline-size;
   z-index: var(--z-dropdown);
   pointer-events: none;
+}
+
+/* Beside the picture's set tabs, down the right edge, never over them. The
+   widest, "+N", is 21px. */
+.stack-order-bar:has(~ .set-tabs) {
+  right: var(--space-6);
 }
 
 .stack-order-track {
@@ -1240,6 +1246,14 @@
 /* After the base rule: a container query adds no specificity. */
 @container (max-width: 140px) {
   .stack-order-place {
+    display: none;
+  }
+}
+
+/* The three buttons are 92px. The moves stay in the stack menu and on the
+   keys. */
+@container (max-width: 91px) {
+  .stack-order-track {
     display: none;
   }
 }

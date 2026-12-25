@@ -28,11 +28,12 @@ test.describe('stacks', () => {
 
   /**
    * Hover each of the first few `cards` and list every tab on them, the stack
-   * tab and each set tab, that the score strip lies over or takes a click
-   * from. A press is tried at the middle and just inside the top and bottom
-   * edges: a strip over one edge of a tab still takes that part of it.
+   * tab and each set tab, that the score strip lies over or that anything else
+   * takes a click from. A press is tried at the middle and just inside the top
+   * and bottom edges: a control over one edge of a tab still takes that part
+   * of it. `over` names what a press lands on instead.
    */
-  async function tabsUnderStrip(page, cards) {
+  async function coveredTabs(page, cards) {
     const found = []
     const count = Math.min(await cards.count(), 4)
     for (let i = 0; i < count; i += 1) {
@@ -59,12 +60,13 @@ test.describe('stacks', () => {
                 a.right <= s.left || s.right <= a.left ||
                 a.bottom <= s.top || s.bottom <= a.top
               const x = a.left + a.width / 2
-              const pressable = [a.top + 1, a.top + a.height / 2, a.bottom - 1].every(
-                (y) => tab.contains(document.elementFromPoint(x, y)),
-              )
+              const over = [a.top + 1, a.top + a.height / 2, a.bottom - 1]
+                .map((y) => document.elementFromPoint(x, y))
+                .filter((hit) => !tab.contains(hit))
+                .map((hit) => (hit?.closest('button') ?? hit)?.getAttribute('class') ?? 'nothing')
               return {
                 apart,
-                pressable,
+                over,
                 tab: tab.dataset.testid,
                 label: tab.textContent.trim(),
                 tabBox: [Math.round(a.top), Math.round(a.bottom)],
@@ -72,7 +74,7 @@ test.describe('stacks', () => {
                 tile: Math.round(el.getBoundingClientRect().width),
               }
             })
-            .filter((hit) => !hit.apart || !hit.pressable)
+            .filter((hit) => !hit.apart || hit.over.length)
         })),
       )
     }
@@ -96,29 +98,30 @@ test.describe('stacks', () => {
       await page.setViewportSize({ width, height: 720 })
       await grid.goto()
       await expect(tabs.first()).toBeVisible()
-      expect(await tabsUnderStrip(page, cards), `closed stacks at ${width}px`).toEqual([])
+      expect(await coveredTabs(page, cards), `closed stacks at ${width}px`).toEqual([])
 
       await grid.openViewMenu()
       await grid.expandAllStacksButton.click()
       await expect(page.locator('.image-card-stack-expanded').first()).toBeVisible()
       await page.keyboard.press('Escape')
-      expect(await tabsUnderStrip(page, cards), `open stacks at ${width}px`).toEqual([])
+      expect(await coveredTabs(page, cards), `open stacks at ${width}px`).toEqual([])
       await grid.openViewMenu()
       await grid.collapseAllStacksButton.click()
     }
   })
 
-  // Below a stack tab the strip comes down to where a set's tabs start on the
-  // right edge. At the largest size its stars are near their biggest, so it
-  // reaches furthest down there. Checked on a stack in a set, on a narrow
-  // window, at the largest size.
-  test('the score strip never covers a set tab on a narrow stacked tile', async ({
+  // A set's tabs start where the strip, dropped below the stack tab, ends, and
+  // on a small picture they reach down to an open stack's move bar. Checked on
+  // a stack in a set: at the usual size, whose tiles are the smallest, and at
+  // the largest, whose stars are near their biggest, so the strip reaches
+  // furthest down.
+  test('nothing covers a set tab on a narrow stacked tile', async ({
     page,
     grid,
     apiContext,
   }) => {
-    test.setTimeout(120_000)
-    const settings = { thumbnail_size_level: 6, thumbnail_mode: 'square', compact_mode: false }
+    test.setTimeout(180_000)
+    const settings = { thumbnail_size_level: 3, thumbnail_mode: 'square', compact_mode: false }
     const read = await apiContext.get('/api/v1/users/me/config')
     expect(read.ok(), await read.text()).toBe(true)
     const config = await read.json()
@@ -147,17 +150,23 @@ test.describe('stacks', () => {
       const both = page.locator(
         '.image-card:has([data-testid="stack-badge"]):has([data-testid="set-tab"])',
       )
-      for (const width of [520, 420]) {
+      for (const [level, width] of [[3, 1024], [3, 800], [6, 520], [6, 420]]) {
+        const sized = await apiContext.patch('/api/v1/users/me/config', {
+          data: { thumbnail_size_level: level },
+        })
+        expect(sized.ok(), await sized.text()).toBe(true)
         await page.setViewportSize({ width, height: 720 })
         await grid.goto()
         await expect(both.first()).toBeVisible()
-        expect(await tabsUnderStrip(page, both), `closed stack at ${width}px`).toEqual([])
+        expect(await coveredTabs(page, both), `closed, size ${level} at ${width}px`).toEqual([])
 
         await grid.openViewMenu()
         await grid.expandAllStacksButton.click()
-        await expect(page.locator('.image-card-stack-expanded').first()).toBeVisible()
+        // The members' move bars come with their order, after the stack opens.
+        await expect(both.first().locator('.stack-order-bar')).toBeAttached()
+        await expect(both.nth(1)).toBeVisible()
         await page.keyboard.press('Escape')
-        expect(await tabsUnderStrip(page, both), `open stack at ${width}px`).toEqual([])
+        expect(await coveredTabs(page, both), `open, size ${level} at ${width}px`).toEqual([])
         await grid.openViewMenu()
         await grid.collapseAllStacksButton.click()
       }
