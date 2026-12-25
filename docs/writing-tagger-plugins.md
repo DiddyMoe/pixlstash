@@ -239,9 +239,11 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
   you cannot handle them.
 - `parameters` arrives already merged over your `default_params()`.
 - **Map a path to `None` to report a per-image failure.** That is the documented signal;
-  the rest of the batch is still stored. Raising instead loses the whole batch, and
-  tagging with your plugin pauses for ten minutes before it tries again. A finished
-  `download()` of your plugin, or a save of the tagger settings, ends the pause at once.
+  the rest of the batch is still stored. If `tag_images` raises instead, it is called
+  again with one image at a time, which is slower. An image it fails on is not sent to
+  your plugin again until PixlStash restarts, a `download()` of your plugin finishes or
+  the tagger settings are saved. If it fails on every image of a batch of two or more,
+  tagging with your plugin pauses for ten minutes. The same three events end the pause.
 - **For a description, `""` and `None` mean different things.** `""` is a final answer:
   the image cannot be described (a file you cannot open, a video you do not handle), and
   it is not sent again. `None` says your plugin failed on the image. It keeps the
