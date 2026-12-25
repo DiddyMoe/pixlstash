@@ -23,6 +23,7 @@ class BlurSharpenPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    supports_animation = True
     transparency = "rgba"
 
     MODES = {"blur", "sharpen", "motion_blur", "camera_shake"}

@@ -194,6 +194,7 @@ class CameraFilterPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = False
+    supports_animation = True
     transparency = "rgba"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
