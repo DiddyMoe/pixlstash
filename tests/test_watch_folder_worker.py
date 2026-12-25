@@ -1759,9 +1759,13 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
         server.vault.db.run_task(add_reference_folder)
         reads = []
         read_roots = server.vault.reference_folder_roots
+        this_thread = threading.get_ident()
 
         def count_reads(**kwargs):
-            reads.append(1)
+            # The server's background tasks read the folders for their own
+            # pictures at the same time.
+            if threading.get_ident() == this_thread:
+                reads.append(1)
             return read_roots(**kwargs)
 
         monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
