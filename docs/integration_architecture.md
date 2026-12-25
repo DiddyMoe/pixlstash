@@ -2648,6 +2648,7 @@ Components must respect `isReadOnly` for any mutating UI (hide edit/delete affor
 - Injected automatically into:
   - Every same-origin axios request (request interceptor).
   - Every `<img src>` / `<video src>` URL built through `appendShareToken(url)`.
+- A token tied to one object reads no folder of the server's disk. On every picture row, and on `GET /pictures/{id}/{field}`, `file_path` is the file name alone and `import_source_folder`, `tags_file` and `description_file` are `null`. The owner and an unscoped READ token read the stored values.
 - A share token is a `UserToken` with `scope=READ` and an optional `resource_type`/`resource_id` (picture set, character, project). The backend enforces scope per request; the SPA hides all write affordances when `isReadOnly` is true.
 - An export with `include_character_name=true` writes only the names of people the token may see into the caption files: a person link gets its own person, a project link the project's people, and a set or picture link everyone on the shared pictures. The owner and unscoped tokens get every name.
 - Backend never logs the token; frontend never sends it cross-origin.
@@ -4387,7 +4388,8 @@ even when there is no layout to parse beside it.
 
 `GET /pictures/{id}/layout` answers `{"layout": null, "current_folder": null,
 "suggested_folder": null}` — **not** a 404 — for a picture in a root with no
-layout. A 404 there means the picture does not exist.
+layout, and for every picture when the token is tied to one object. A 404 there
+means the picture does not exist.
 
 `suggested_folder` is `null` whenever there is nothing to offer, and the client
 must treat all four cases the same way (no button): the root has no layout, the
