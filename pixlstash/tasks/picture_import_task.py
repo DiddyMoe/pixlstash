@@ -15,7 +15,6 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
-from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import match_faces_to_characters
@@ -606,8 +605,7 @@ class PictureImportTask(BaseTask):
                 # Apply sidecar caption tags when the picture matches one by
                 # folder and basename stem; otherwise seed the pending sentinel
                 # so the tagger picks it up (mirrors WatchFolderImportTask).
-                for tag_str in plan.tags_to_write(caption_tags(pic)):
-                    session.add(Tag(picture_id=pic.id, tag=tag_str))
+                session.add_all(plan.tag_rows(pic.id, caption_tags(pic)))
             fresh_ids = {id(pic) for pic in fresh}
             for pic in batch:
                 if id(pic) in fresh_ids or pic.id is None:
