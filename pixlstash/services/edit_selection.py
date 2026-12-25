@@ -157,8 +157,10 @@ def _shape(step: SelectionStep, image: np.ndarray) -> np.ndarray:
         x, y = min(max(x, 0), width - 1), min(max(y, 0), height - 1)
         flood = np.zeros((height + 2, width + 2), dtype=np.uint8)
         diff = (step.tolerance,) * 3
+        # MASK_ONLY writes only to *flood*, so *image* is read as it is: it can
+        # be load_upright's cached array, which every later request reads.
         cv2.floodFill(
-            image.copy(),
+            image,
             flood,
             (x, y),
             (0, 0, 0),
