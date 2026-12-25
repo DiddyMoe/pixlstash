@@ -25,6 +25,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import read_json_object, require_hub
 from pixlstash.routes.model_folders import register_comfyui_model_folders
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
@@ -1201,7 +1202,8 @@ def create_router(server) -> APIRouter:
             img = Image.open(BytesIO(data))
             img.verify()  # raises on corrupt/invalid data
             # Re-open after verify() (verify() leaves the file in an unusable state)
-            img = Image.open(BytesIO(data)).convert("RGBA")
+            # The PNG below keeps no EXIF, so a phone photo is turned upright here.
+            img = exif_transposed(Image.open(BytesIO(data))).convert("RGBA")
             png_buf = BytesIO()
             img.save(png_buf, format="PNG")
             png_data = png_buf.getvalue()
