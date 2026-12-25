@@ -4180,6 +4180,26 @@ def test_a_new_picture_reads_the_file_that_was_written_for_it(server, tmp_path):
         assert attach_sidecars(picture, picture.file_path, folder_dir) == [name]
 
 
+def test_a_new_picture_without_caption_files_asks_for_no_other_picture(
+    tmp_path, monkeypatch
+):
+    """Looking for another picture takes a lookup per media extension, and a
+    first scan of a slow drive does it for every picture."""
+    folder_dir = str(tmp_path)
+    image_path = _make_image(folder_dir, "photo.png")
+    asked = []
+    isfile = os.path.isfile
+
+    def _record(path):
+        asked.append(os.path.basename(path))
+        return isfile(path)
+
+    monkeypatch.setattr(os.path, "isfile", _record)
+    assert attach_sidecars(Picture(file_path=image_path), image_path, folder_dir) == []
+    assert asked
+    assert [name for name in asked if not name.endswith((".txt", ".caption"))] == []
+
+
 def test_a_caption_file_named_after_a_full_file_name_has_one_owner(server, tmp_path):
     """``a.png_tags.txt`` is the short name for ``a.png.jpg`` and would be the
     long one for ``a.png``, which shares its short name with ``a.jpg``."""

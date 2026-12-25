@@ -7290,13 +7290,15 @@ and updates `file_path` on the existing row instead.
   kept but not used. With sync off the other picture gets no file: its text
   stays in the library only. First indexing (`attach_sidecars`) prefers the file
   under the full name when another picture has the stem, else both read the
-  short one, as before. `detect_folder_suffixes`, `_collect_captions` and the
-  watch folder's link check know the longer name too: detection reads
-  `photo.mov_tags.txt` as the suffix `_tags.txt`, unless a picture that is the
-  only one with its name has the longer suffix. A picture that shares its stem
-  with no other file is answered as before, at the cost of
-  `has_same_name_media`: a few `isfile` calls per edit or moved picture, because
-  the caption columns and `file_path` have no index.
+  short one, as before. It looks for that file first and for another picture only
+  when the file is there, which it almost never is. `detect_folder_suffixes`,
+  `_collect_captions` and the watch folder's link check know the longer name too:
+  detection reads `photo.mov_tags.txt` as the suffix `_tags.txt`, unless a
+  picture that is the only one with its name has the longer suffix. A picture
+  that shares its stem with no other file is answered as before, at the cost of
+  `has_same_name_media`, because the caption columns and `file_path` have no
+  index: one `isfile` call per media extension (32 on Linux) for each edited
+  picture and each moved one that has a caption file.
 - **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that

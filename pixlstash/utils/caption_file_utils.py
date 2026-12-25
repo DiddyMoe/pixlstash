@@ -854,12 +854,18 @@ def _first_existing_sidecar(
                 return candidate
         return None
 
+    # The file before the neighbours: almost no picture has one under its full
+    # name, and asking for a neighbour takes a lookup per media extension.
     stem, ext = os.path.splitext(image_path)
-    if _media_named(stem, but_not=image_path):
+    for own_ext in (ext, f"{ext}_"):
+        own = _find(own_ext)
         # ``a.mov_tags.txt`` is the short name of ``a.mov.jpg``, so ``a.mov``
         # beside it has the longer name that `CaptionOwners` gives it.
-        own = _find(f"{ext}_" if _media_named(image_path) else ext)
-        if own:
+        if (
+            own
+            and _media_named(stem, but_not=image_path)
+            and _media_named(image_path) == (own_ext != ext)
+        ):
             return own
     return _find("")
 

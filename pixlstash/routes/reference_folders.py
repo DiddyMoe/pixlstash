@@ -1606,18 +1606,20 @@ def create_router(server) -> APIRouter:
                         {"picture_id": pic_id, "reason": "source_path_outside_root"}
                     )
                     continue
-                owners = caption_owners(
-                    session, server.vault.image_root, pic, pic.file_path
-                )
-                tags_file, _ = owners.own_sidecar(
-                    pic, pic.file_path, SIDECAR_TYPE_TAGS, source_folder.tags_suffix
-                )
-                description_file, _ = owners.own_sidecar(
-                    pic,
-                    pic.file_path,
-                    SIDECAR_TYPE_DESCRIPTION,
-                    source_folder.description_suffix,
-                )
+                tags_file = description_file = None
+                if pic.tags_file or pic.description_file:
+                    owners = caption_owners(
+                        session, server.vault.image_root, pic, pic.file_path
+                    )
+                    tags_file, _ = owners.own_sidecar(
+                        pic, pic.file_path, SIDECAR_TYPE_TAGS, source_folder.tags_suffix
+                    )
+                    description_file, _ = owners.own_sidecar(
+                        pic,
+                        pic.file_path,
+                        SIDECAR_TYPE_DESCRIPTION,
+                        source_folder.description_suffix,
+                    )
                 records.append(
                     {
                         "picture_id": pic.id,
