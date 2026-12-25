@@ -3334,3 +3334,31 @@ def test_0174_adds_tag_source_to_a_populated_vault():
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
+
+
+def test_0175_hands_every_colour_summary_back_for_the_new_blue_centres():
+    """Summaries stored with one blue centre are cleared, so the finder
+    recomputes them and old and new pictures answer colour search alike."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        summary = json.dumps([0.0] * 6 + [100.0] + [0.0] * 5)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="summed.png", colour_shares=summary
+            )
+            insert_minimal_row(conn, "picture", file_path="pending.png")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            stored = dict(conn.execute("SELECT file_path, colour_shares FROM picture"))
+        assert stored == {"summed.png": None, "pending.png": None}
