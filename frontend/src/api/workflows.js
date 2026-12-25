@@ -742,7 +742,7 @@ export async function discardWorkflowChanges(workflowId) {
  * save made. The answer says what became of those: `still_waiting` is how
  * many changes are left waiting on the workflow (any other save leaves only
  * one made in another window meanwhile), and `not_kept` is the ones dropped
- * because the graph this save wrote no longer has the loader they name, a
+ * because the graph this save wrote has no place for them, a
  * `WorkflowChanges`, or null when there are none. A waiting set that was
  * already stale is left as it is, and is counted whole in `still_waiting`.
  *

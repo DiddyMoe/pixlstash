@@ -340,6 +340,7 @@ from pixlstash.services.workflow_identity import (
     node_addresses,
     match_type,
     model_fix_kind,
+    special_groups,
 )
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
@@ -2545,7 +2546,8 @@ class WorkflowSaved(BaseModel):
         None,
         description=(
             "Changes made after the run that could not stay waiting, because "
-            "the graph this save wrote no longer has the loader they name. "
+            "the graph this save wrote has no place for them: the node or "
+            "the stage is gone. "
             "They are gone and were not saved. Null when there are none."
         ),
     )
@@ -14740,100 +14742,115 @@ def create_router(server) -> APIRouter:
                 gone.append(address)
         return gone
 
-    def _still_applies(
-        changes: WorkflowChanges, graph: dict
-    ) -> tuple[WorkflowChanges, WorkflowChanges]:
-        """``(kept, lost)`` of *changes* a save leaves waiting, against the
-        *graph* it wrote.
+    def _after_graph(
+        changes: WorkflowChanges, was: dict, now: dict, shown: bool = False
+    ) -> tuple[WorkflowChanges, WorkflowChanges, WorkflowChanges]:
+        """``(kept, done, lost)``: *changes*, made for the graph *was*, once a
+        save wrote the graph *now*.
 
-        A change stays waiting only where that graph can still take it and
-        it would still change something. *Lost*, and said in the save's
-        answer: a LoRA set on a loader the graph no longer has, and a model
-        picked for an address no loader of it answers to (a loader the save
-        removed, or swapped for another). Done already, and dropped without
-        a word because nothing of the owner's is lost: a loader removed that
-        the graph no longer has, and a model the loader at that address
-        loads by now. Stages and parameters are defaults beside the graph
-        and always apply.
+        Each is followed by the id of its node: the address of a model or of a
+        parameter changes with what is around the node, a LoRA loader removed
+        or a pass added too.
+
+        *Kept*, as *now* names it, can still be made and would change
+        something. *Done* is in *now* already: a loader removed that it no
+        longer has, a model or a LoRA it loads, and, with *shown* (a graph
+        saved from ComfyUI, which speaks for its parameters), a value it
+        holds. No graph shows a stage, so that is never done. *Lost* has no
+        place in *now*: the node, its input or the stage is gone, or the input
+        is wired since. *Done* and *lost* are as *changes* has them.
         """
-        files_at = _files_at(graph) if changes.models else None
-
-        def has(item: RunLoraSlot | RunLora) -> bool:
-            node = graph.get(item.node_id)
-            return isinstance(node, dict) and item.field in (node.get("inputs") or {})
-
-        loaded = {
-            model.address: {normalized_filename(f) for f in files_at(model.address)}
-            for model in changes.models
+        kept, done, lost = WorkflowChanges(), WorkflowChanges(), WorkflowChanges()
+        if not changes.count():
+            return kept, done, lost
+        hub = _hub()
+        # As the tab and a run read it from here on.
+        now = with_stock_loaders(hub, now)
+        inputs_at = {
+            node_id: node["inputs"]
+            for node_id, node in now.items()
+            if isinstance(node, dict) and isinstance(node.get("inputs"), dict)
         }
-        lost = WorkflowChanges.model_construct(
-            models=[m for m in changes.models if not loaded[m.address]],
-            loras=[item for item in changes.loras if not has(item)],
-            skip_loras=[],
-            stages={},
-            values=[],
-        )
-        done = WorkflowChanges.model_construct(
-            models=[
-                m
-                for m in changes.models
-                if m.filename and normalized_filename(m.filename) in loaded[m.address]
-            ],
-            loras=[],
-            skip_loras=[item for item in changes.skip_loras if not has(item)],
-            stages={},
-            values=[],
-        )
-        return changes.less(lost).less(done), lost
-
-    def _follow_nodes(
-        changes: WorkflowChanges, was: dict, now: dict
-    ) -> WorkflowChanges:
-        """*changes*, made for the graph *was*, as the graph *now* names them.
-
-        A parameter's slot label changes with anything upstream of its node,
-        a LoRA loader removed or swapped too, so its node is followed by id,
-        as a LoRA's loader is. One *now* has no such input for is left out.
-        """
-        at = node_addresses(*_graph_labels(was, "parameters"))
+        at = node_addresses(*_graph_labels(was, "changes"))
         node_of = {name: node_id for node_id, names in at.items() for name in names}
-        named = node_addresses(*_graph_labels(now, "parameters"))
-        values = []
-        for item in changes.values:
-            node_id = node_of.get(item.slot_label)
-            old, new = was.get(node_id) or {}, now.get(node_id) or {}
-            value = (new.get("inputs") or {}).get(item.input_name)
+        named = node_addresses(*_graph_labels(now, "changes"))
+
+        def follow(label: str, name: str) -> tuple[str, object]:
+            """The label of that node in *now*, and what its input *name* holds."""
+            node_id = node_of.get(label)
+            value = inputs_at.get(node_id, {}).get(name)
             if (
                 node_id not in named
-                or value is None
-                or new["class_type"] != old["class_type"]
+                or now[node_id]["class_type"] != was[node_id]["class_type"]
                 # Wired since: a run would leave the wire alone.
                 or isinstance(value, list)
-                and value != old["inputs"].get(item.input_name)
+                and value != was[node_id]["inputs"].get(name)
             ):
-                continue
-            label = item.slot_label
+                return label, None
             if label not in named[node_id]:
                 core = label.startswith(CORE_ADDRESS_PREFIX)
                 label = named[node_id][0 if core else -1]
-            values.append(item.model_copy(update={"slot_label": label}))
+            return label, value
 
-        def loader(item: RunLoraSlot | RunLora) -> RunLoraSlot | RunLora:
-            # Open in ComfyUI puts ComfyUI-PixlStash's loader in a stock one's
-            # place (`SWAPPED_CLASSES`): the same slot, by another field.
-            inputs = (now.get(item.node_id) or {}).get("inputs") or {}
-            field = next((f for f in LORA_DIGEST_FIELDS if f in inputs), None)
-            if field is None or item.field != "lora_name" or item.field in inputs:
-                return item
-            return item.model_copy(update={"field": field})
+        files = _shelf_files_of(hub, changes.models)
+        for item in changes.models:
+            label, _, widget = item.address.rpartition(OVERRIDE_ADDRESS_SEPARATOR)
+            label, value = follow(label, widget)
+            file = item.filename or files.get(str(item.sha256).strip().lower())
+            if not isinstance(value, str):
+                lost.models.append(item)
+            elif file and normalized_filename(file) == normalized_filename(value):
+                done.models.append(item)
+            else:
+                address = f"{label}{OVERRIDE_ADDRESS_SEPARATOR}{widget}"
+                kept.models.append(item.model_copy(update={"address": address}))
 
-        return changes.model_copy(
-            update={
-                "values": values,
-                "loras": [loader(item) for item in changes.loras],
-                "skip_loras": [loader(item) for item in changes.skip_loras],
-            }
-        )
+        for item in changes.values:
+            label, value = follow(item.slot_label, item.input_name)
+            if value is None:
+                lost.values.append(item)
+                continue
+            moved = item.model_copy(update={"slot_label": label})
+            typed = deepcopy(now)
+            _apply_addressed(typed, [moved])
+            if shown and typed == now:
+                done.values.append(item)
+            else:
+                kept.values.append(moved)
+
+        slots = {
+            (slot["node_id"], slot["field"]): slot for slot in detect_lora_targets(now)
+        }
+        digests = _slot_digests(list(slots.values()), adapter_digest_index(hub))
+        # Open in ComfyUI puts ComfyUI-PixlStash's loader in a stock one's
+        # place (`SWAPPED_CLASSES`): the same slot, by another field.
+        spellings = ("lora_name", *LORA_DIGEST_FIELDS)
+        for item in [*changes.loras, *changes.skip_loras]:
+            inputs, field = inputs_at.get(item.node_id, {}), item.field
+            if field in spellings and field not in inputs:
+                field = next((f for f in spellings if f in inputs), field)
+            moved = item.model_copy(update={"field": field})
+            if isinstance(item, RunLoraSlot):
+                here = kept if field in inputs else done
+                here.skip_loras.append(moved if field in inputs else item)
+            elif field not in inputs:
+                lost.loras.append(item)
+            else:
+                slot = (item.node_id, field)
+                held = slots.get(slot, {}).get("strengths", {})
+                same = digests.get(slot) == item.sha256.strip().lower() and all(
+                    asked in (None, held.get(kind, asked))
+                    for kind, asked in (
+                        ("model", item.strength_model),
+                        ("clip", item.strength_clip),
+                    )
+                )
+                (done if same else kept).loras.append(item if same else moved)
+
+        has = special_groups(structural_document(now))
+        for stage, on in changes.stages.items():
+            (kept if stage in has else lost).stages[stage] = on
+        return kept, done, lost
 
     def _leave_waiting(
         conn,
@@ -14848,43 +14865,45 @@ def create_router(server) -> APIRouter:
 
         What waits is read here, inside the save's own write, and *held* is
         what the save is known to have in it. A change made after the graph
-        was opened in ComfyUI, or after the save read the row, stays waiting.
-        A save that made version *made* of *graph* over *before* carries it
-        onto that version, less a parameter *graph* has at that value already
-        where the graph is what speaks for it (*shown*: one saved from
-        ComfyUI). A set *graph* has no place for, or one stale before, is left
-        whole on its own version: it then says it is stale, so it is shown and
-        never put on another node.
+        was opened in ComfyUI, or after the save read the row, stays waiting,
+        unless the *graph* the save wrote where *before* was has it already
+        (``_after_graph``, which *shown* is for). A save that made version
+        *made* of the workflow carries what waits onto it. What waits has one
+        version, so a change that graph has no place for goes then, said in
+        the log, and only where it is all that waits does it stay, whole and
+        stale: shown, and never put on another node. A set stale before is
+        left on its own version.
         """
         raw, base = read_changes(_hub(), workflow_id).get(WAITING, (None, None))
         later = _changes_of(raw, workflow_id, WAITING) or WorkflowChanges()
         for changes in held:
             later = later.less(changes)
-
-        def in_graph(value: RunValue) -> bool:
-            typed = deepcopy(graph)
-            _apply_addressed(typed, [value])
-            return typed == graph
-
-        if made is not None and base == before.workflow_version and later.count():
-            # As the tab and a run read it from here on.
-            graph = with_stock_loaders(_hub(), graph)
+        if graph is not None and base == before.workflow_version:
             try:
-                moved = _follow_nodes(later, before.graph, graph)
-                kept, lost = _still_applies(moved, graph)
+                kept, done, lost = _after_graph(later, before.graph, graph, shown)
             except HTTPException as exc:
                 logger.warning(
-                    "[workflows] The graph saved over workflow %s will not "
+                    "[workflows] The graph saved from workflow %s will not "
                     "read for what waits on it, so that stays on version %s: %s",
                     workflow_id,
                     base,
                     exc.detail,
                 )
             else:
-                if moved.count() == later.count() and not lost.count():
-                    if shown:
-                        kept.values = [v for v in kept.values if not in_graph(v)]
+                if made is None or not kept.count():
+                    later = later.less(done)
+                else:
                     later, base = kept, made
+                    if lost.count():
+                        logger.warning(
+                            "[workflows] Workflow %s: version %s has no place "
+                            "for %d change(s) that waited, so they are not "
+                            "kept: %s",
+                            workflow_id,
+                            made,
+                            lost.count(),
+                            lost.model_dump(exclude_defaults=True),
+                        )
         clear_changes(conn, workflow_id, WAITING)
         if later.count():
             write_waiting(conn, workflow_id, later.model_dump(), base)
@@ -14904,7 +14923,7 @@ def create_router(server) -> APIRouter:
         saved, or put back for it, and is not. A change that did not wait
         then, or waits with another answer, was made after the run: it stays
         waiting, on the version the save made, less what that graph can no
-        longer take (``_still_applies``) and what the save has just written.
+        longer take (``_after_graph``) and what the save has just written.
         Nothing remembered reads as nothing having waited, so everything is
         kept. A set that is stale already is left as it is: carried onto a
         new version it would read as made on it.
@@ -14989,8 +15008,8 @@ def create_router(server) -> APIRouter:
             with hub.transaction() as conn:
                 write_saved_defaults(conn, landed, [], rows)
                 # This workflow has the version it had: what was made after
-                # the run waits on as it did.
-                settle(conn)
+                # the run, and the new one has not, waits on as it did.
+                settle(conn, changes, before=source, graph=graph, shown=True)
             _announce(request, [landed], "imported")
             _announce(request, [workflow_id], "changed")
             logger.info(
@@ -15051,7 +15070,7 @@ def create_router(server) -> APIRouter:
         )
 
         # A change made after the run that the save has just written is done.
-        lost = _still_applies(newer.less(changes), graph)[1]
+        lost = _after_graph(newer.less(changes), before.graph, graph)[2]
         if lost.count():
             logger.warning(
                 "[workflows] Workflow %s: %d change(s) made after the run name "
@@ -15143,8 +15162,8 @@ def create_router(server) -> APIRouter:
             "cleared. Open for every set of changes, a checkpoint change "
             "included. A LoRA attached to a person is never written. With "
             "`from_run`, `changes` are saved by themselves, as for Save, and "
-            "a change made on this workflow after the run stays waiting on it "
-            "(`still_waiting`)."
+            "a change made on this workflow after the run, and not in the new "
+            "one, stays waiting on it (`still_waiting`)."
         ),
         response_model=WorkflowSaved,
         status_code=201,
@@ -15673,9 +15692,8 @@ def create_router(server) -> APIRouter:
             "version since the graph was read is saved anyway, as the newest "
             "(`replaced_newer`): a whole graph cannot be mis-applied, and the "
             "version before is one step back. And `waiting_applied` clears the "
-            "waiting changes the graph was opened with, and a parameter it "
-            "holds at the value that waits; one made after it was opened stays "
-            "waiting. "
+            "waiting changes the graph was opened with, and any the graph "
+            "itself shows; one made after it was opened stays waiting. "
             "A LoRA attached to a person is left out and named in `left_out`; "
             "a row of the multi-adapter loader holding one is emptied, and a "
             "loader left with no adapter is taken out. A graph that is then "
@@ -15855,7 +15873,15 @@ def create_router(server) -> APIRouter:
                     write_saved_defaults(
                         conn, workflow_id, [], _default_rows(waited, stages, False)
                     )
-                    _leave_waiting(conn, workflow_id, held)
+                    # By what the workflow is, which speaks for both graphs.
+                    _leave_waiting(
+                        conn,
+                        workflow_id,
+                        held,
+                        before=before,
+                        graph=opened,
+                        shown=True,
+                    )
                 _announce(request, [workflow_id], "changed")
             # The same graph laid out another way: the layout, and no version.
             _keep_layout(workflow_id, payload.editor, graph, left_out)
@@ -15889,7 +15915,14 @@ def create_router(server) -> APIRouter:
                     conn, landed, [], _default_rows(waited, stages, True)
                 )
                 if payload.waiting_applied:
-                    _leave_waiting(conn, workflow_id, held)
+                    _leave_waiting(
+                        conn,
+                        workflow_id,
+                        held,
+                        before=before,
+                        graph=graph,
+                        shown=True,
+                    )
             _announce(request, [landed], "imported")
             if payload.waiting_applied:
                 _announce(request, [workflow_id], "changed")
@@ -15983,8 +16016,10 @@ def create_router(server) -> APIRouter:
             # What a run changed was changed in the graph this replaces.
             # What waits is kept unless the graph holds it already, for the
             # owner to discard or save as new.
+            # A later save of one opening (`opening`) says nothing of what waits:
+            # what it was opened with went into the first.
             clear_changes(conn, workflow_id, RAN)
-            if payload.waiting_applied:
+            if payload.waiting_applied or payload.opening:
                 _leave_waiting(
                     conn,
                     workflow_id,

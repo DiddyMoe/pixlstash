@@ -29664,6 +29664,326 @@ def test_an_edit_that_arrives_while_a_save_is_made_stays_waiting(sampled, graph_
     assert again["cfg"] == 3.5
 
 
+# --- every save route against every kind of waiting edit ---------------------
+
+SOFT_VAE_DIGEST = _h("soft-vae-digest")
+EDIT_KINDS = ["models", "models by hash", "loras", "skip_loras", "stages", "values"]
+
+
+@pytest.fixture
+def every_kind(saving):
+    """A workflow that takes every kind of edit, and one edit of each.
+
+    ``edits[kind]`` is that edit as a set of changes. ``has(graph, kind)``
+    says whether a graph has it, ``draw(graph, kind)`` puts it on a canvas.
+    """
+    document = json.loads(json.dumps(CHAIN_DOCUMENT))
+    document["3"]["inputs"].update({"steps": 20, "cfg": 7.0})
+    for node_id, class_type, inputs in [
+        ("7", "VAELoader", {"vae_name": "plain.safetensors"}),
+        ("8", "VAEDecode", {"samples": ["3", 0], "vae": ["7", 0]}),
+        ("10", "ImageScaleBy", {"image": ["8", 0], "scale_by": 2}),
+    ]:
+        document[node_id] = {"class_type": class_type, "inputs": inputs}
+    document["4"]["inputs"]["images"] = ["10", 0]
+
+    info = _listing("realvisxl.safetensors", "krea.safetensors")
+    for class_type, inputs, output in [
+        ("VAELoader", {"vae_name": [["plain.safetensors", "soft.safetensors"]]}, "VAE"),
+        ("VAEDecode", {"samples": ["LATENT"], "vae": ["VAE"]}, "IMAGE"),
+        ("ImageScaleBy", {"image": ["IMAGE"], "scale_by": ["FLOAT", {}]}, "IMAGE"),
+        ("PrimitiveFloat", {"value": ["FLOAT", {}]}, "FLOAT"),
+    ]:
+        info[class_type] = {"input": {"required": inputs}, "output": [output]}
+    info["SaveImage"]["input"]["required"]["images"] = ["IMAGE"]
+    saving.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url, **_: (info, None)
+    )
+    hub = saving.server.hub
+    manual = workflows_routes.store_manual_workflow(
+        hub, "Every kind", document, "import"
+    )
+    recipe = saving.owner.get(f"{API}/workflows/{manual}").json()["card"][
+        "default_recipe"
+    ]
+    assert recipe["stages"] == {"upscale": True}
+    (vae,) = [
+        m["address"] for m in recipe["models"] if m["address"].endswith("/vae_name")
+    ]
+    slots = {v["input_name"]: v["slot_label"] for v in recipe["values"]}
+
+    def at(name: str, value) -> dict:
+        return {"slot_label": slots[name], "input_name": name, "value": value}
+
+    strengths = {"strength_model": 0.3, "strength_clip": 0.3}
+    on_two = {"node_id": "2", "field": "lora_name", "sha256": RUN_ADAPTER_DIGEST}
+    edits = {
+        "models": {"models": [{"address": vae, "filename": "soft.safetensors"}]},
+        "models by hash": {"models": [{"address": vae, "sha256": SOFT_VAE_DIGEST}]},
+        "loras": {"loras": [{**on_two, **strengths}]},
+        "skip_loras": SKIP_FIVE,
+        "stages": {"stages": {"upscale": False}},
+        "values": {"values": [at("cfg", 3.5)]},
+    }
+
+    def has(graph: dict, kind: str) -> bool:
+        return {
+            "models": lambda: graph["7"]["inputs"]["vae_name"] == "soft.safetensors",
+            "loras": lambda: graph["2"]["inputs"]["strength_model"] == 0.3,
+            "skip_loras": lambda: "5" not in graph,
+            "stages": lambda: "10" not in graph,
+            "values": lambda: graph["3"]["inputs"]["cfg"] == 3.5,
+        }[kind.removesuffix(" by hash")]()
+
+    def draw(graph: dict, kind: str) -> None:
+        if kind.startswith("models"):
+            graph["7"]["inputs"]["vae_name"] = "soft.safetensors"
+        elif kind == "loras":
+            graph["2"]["inputs"].update(strengths)
+        elif kind == "values":
+            graph["3"]["inputs"]["cfg"] = 3.5
+        else:
+            assert kind == "skip_loras", f"{kind} is no part of a graph"
+            graph["3"]["inputs"]["model"] = graph.pop("5")["inputs"]["model"]
+            graph["6"]["inputs"]["clip"] = ["2", 1]
+
+    with hub.transaction() as conn:
+        _shelve_with_copy(conn, "vae", "soft.safetensors", SOFT_VAE_DIGEST)
+    try:
+        yield SimpleNamespace(
+            **{
+                **vars(saving),
+                "manual": manual,
+                "document": document,
+                "at": at,
+                "edits": edits,
+                "has": has,
+                "draw": draw,
+            }
+        )
+    finally:
+        with hub.transaction() as conn:
+            _unshelve(conn, [SOFT_VAE_DIGEST])
+
+
+def _with_a_second_pass(graph: dict) -> dict:
+    """*graph* with a second sampler after 3, decoded by the same VAE."""
+    graph = json.loads(json.dumps(graph))
+    graph["9"] = json.loads(json.dumps(graph["3"]))
+    graph["9"]["inputs"]["latent_image"] = ["3", 0]
+    graph["11"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["9", 0], "vae": ["7", 0]},
+    }
+    graph["12"] = json.loads(json.dumps(graph["4"]))
+    graph["12"]["inputs"]["images"] = ["11", 0]
+    return graph
+
+
+def _assert_usable(env, kind, version) -> None:
+    """*kind*'s edit is all that waits, a run has it, and Save writes it."""
+    state = _changes(env, env.manual)
+    assert (state["count"], state["stale"], state["version"]) == (1, False, version)
+    assert state["save"]["open"] is True, state["save"]
+    assert not env.has(_run(env, workflow_id=env.manual), kind), "a plain run has it"
+    r = _save(env, env.manual, version=version)
+    assert r.status_code == 200 and _unsaved(env, env.manual) == 0, r.text
+    assert env.has(_run(env, workflow_id=env.manual), kind)
+
+
+@pytest.mark.parametrize("kind", EDIT_KINDS)
+@pytest.mark.parametrize(
+    "route", ["opened with edits", "saved again", "opened with none"]
+)
+def test_an_edit_a_save_from_comfyui_has_not_is_usable_after_it(
+    every_kind, route, kind
+):
+    """The edit is made in the Workflow tab while the canvas is open, and the
+    canvas gains a second pass, which gives nodes that kept their id another
+    address. Wrong if Save is closed over it: ComfyUI's first save, the next
+    Ctrl+S on the same canvas, and a canvas opened when nothing waited."""
+    env, manual, opening = every_kind, every_kind.manual, {"opening": "c" * 32}
+    steps = env.at("steps", 30)
+    if route == "opened with none":
+        opened = _opened(env, manual, waiting="true", all_stages="true")
+    else:
+        _put_changes(env, manual, values=[steps])
+        opened = _open_in_comfyui(env, manual)
+    edit = json.loads(json.dumps(env.edits[kind]))
+    if route != "opened with none":
+        edit["values"] = [steps, *edit.get("values", [])]
+    _put_changes(env, manual, **edit)
+    graph = _with_a_second_pass(opened["workflow"])
+    if route == "opened with edits":
+        answer = _save_from_comfyui(env, manual, opened, graph, **opening)
+    else:
+        if route == "saved again":
+            opened = {**opened, **_save_from_comfyui(env, manual, opened, **opening)}
+        r = _put_graph(
+            env,
+            manual,
+            graph,
+            waiting_applied=False,
+            read_version=opened["version"],
+            **opening,
+        )
+        assert r.status_code == 200, r.text
+        answer = r.json()
+    assert answer["new_workflow"] is False
+    _assert_usable(env, kind, answer["version"])
+
+
+@pytest.mark.parametrize("kind", EDIT_KINDS)
+@pytest.mark.parametrize("as_new", [False, True], ids=["save", "save as new"])
+def test_an_edit_made_after_a_run_is_usable_after_saving_the_run(
+    every_kind, as_new, kind
+):
+    """What the run changed is saved. Removing a loader gives what is behind
+    it another address; Save as new leaves this workflow as it was."""
+    env, manual = every_kind, every_kind.manual
+    weaker = [{**env.edits["loras"]["loras"][0], "strength_model": 0.6}]
+    ran = {"loras": weaker} if kind == "skip_loras" else SKIP_FIVE
+    _run(env, workflow_id=manual, **ran)
+    _put_changes(env, manual, **env.edits[kind])
+    r = _save_what_ran(env, manual, as_new=as_new, **({"name": "It"} if as_new else {}))
+    assert r.status_code in (200, 201), r.text
+    assert (r.json()["still_waiting"], r.json()["not_kept"]) == (1, None)
+    _assert_usable(env, kind, 1 if as_new else 2)
+
+
+@pytest.mark.parametrize("hashed", [False, True], ids=["by name", "by hash"])
+@pytest.mark.parametrize(
+    "route", ["over", "as new", "another checkpoint", "opened with none"]
+)
+def test_an_edit_the_saved_graph_shows_is_cleared_on_every_route(
+    every_kind, route, hashed
+):
+    """PixlStash was restarted, so it no longer knows what the canvas was
+    opened with: the graph alone speaks. Steps is typed later and on no
+    canvas. Wrong if an edit the graph shows still waits, or if Steps or the
+    stage, which no graph shows, is gone or can no longer be saved."""
+    env, manual = every_kind, every_kind.manual
+    held = {
+        kind: held
+        for name in ["models by hash" if hashed else "models", *EDIT_KINDS[2:]]
+        for kind, held in env.edits[name].items()
+    }
+    held["values"] = [*held["values"], env.at("steps", 40)]
+    _put_changes(env, manual, **held)
+    graph = json.loads(json.dumps(env.document))
+    for kind in ("models", "loras", "skip_loras", "values"):
+        env.draw(graph, kind)
+    if route == "another checkpoint":
+        graph["1"]["inputs"]["ckpt_name"] = "krea.safetensors"
+    r = _put_graph(
+        env,
+        manual,
+        graph,
+        read_version=1,
+        opening="d" * 32,
+        waiting_applied=route != "opened with none",
+        as_new=route == "as new",
+    )
+    assert r.status_code == 200, r.text
+    new = route in ("as new", "another checkpoint")
+    assert r.json()["new_workflow"] is new
+
+    waits = _waits(env, manual)
+    assert set(waits) == {"stages", "values"}, waits
+    assert [(v["input_name"], v["value"]) for v in waits["values"]] == [("steps", 40)]
+    version = 1 if new else 2
+    state = _changes(env, manual)
+    assert (state["version"], state["stale"]) == (version, False)
+    if new:
+        assert waits["values"] == [env.at("steps", 40)], "the source is as it was"
+        assert manual_document(env.server.hub, manual) == env.document
+    assert _save(env, manual, version=version).status_code == 200
+    ran = _run(env, workflow_id=manual)
+    assert ran["3"]["inputs"]["steps"] == 40 and "10" not in ran
+
+
+def test_a_save_that_changed_nothing_clears_what_the_workflow_already_is(every_kind):
+    """The same after a restart where the canvas is the stored graph: no
+    version is made. Wrong if an edit the workflow already has still waits,
+    or one it has not is gone or moved."""
+    env, manual = every_kind, every_kind.manual
+    (vae,), (lora,) = env.edits["models"]["models"], env.edits["loras"]["loras"]
+    other = {**lora, "strength_model": 0.8, "strength_clip": 0.4}
+    _put_changes(
+        env,
+        manual,
+        models=[{**vae, "filename": "plain.safetensors"}],
+        loras=[{**lora, "strength_model": 0.8, "strength_clip": 0.8}],
+        values=[env.at("cfg", 7.0), env.at("steps", 40)],
+    )
+    answer = _save_from_comfyui(env, manual, {"version": 1}, env.document)
+    assert (answer["unchanged"], answer["version"]) == (True, 1)
+    assert _waits(env, manual) == {"values": [env.at("steps", 40)]}
+    # The control: one strength of the two is another, so the edit is not done.
+    _put_changes(env, manual, loras=[other])
+    assert _save_from_comfyui(env, manual, {"version": 1}, env.document)["unchanged"]
+    assert _waits(env, manual) == {"loras": [other]}
+
+
+def test_saving_a_run_as_a_new_workflow_clears_the_same_edit_made_after_it(sampled):
+    """CFG 5 went into the new workflow, so the CFG 5 typed after the run is
+    saved. Steps 40 is not."""
+    at, manual = sampled.at, sampled.manual
+    _run(sampled, workflow_id=manual, values=[at("cfg", 5.0)])
+    _put_changes(sampled, manual, values=[at("cfg", 5.0), at("steps", 40)])
+    r = _save_what_ran(sampled, manual, as_new=True, name="At five")
+    assert r.status_code == 201 and r.json()["still_waiting"] == 1, r.text
+    assert _waits(sampled, manual) == {"values": [at("steps", 40)]}
+
+
+@pytest.mark.parametrize("gone", ["loader", "stage", "vae loader", "wire"])
+@pytest.mark.parametrize("alone", [False, True], ids=["beside another", "alone"])
+def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
+    every_kind, gone, alone
+):
+    """The canvas took away what one edit is for. What waits has one version,
+    so that edit alone stays on the old one, shown and never applied. Beside
+    an edit whose node is there it goes: wrong if the other cannot be saved."""
+    env, manual = every_kind, every_kind.manual
+    lora = {**env.edits["loras"]["loras"][0], "node_id": "5"}
+    held = {
+        "loader": {"loras": [lora]},
+        "stage": env.edits["stages"],
+        "vae loader": env.edits["models"],
+        "wire": {"values": [env.at("cfg", 3.5)]},
+    }[gone]
+    held = json.loads(json.dumps(held))
+    if not alone:
+        held["values"] = [*held.get("values", []), env.at("steps", 40)]
+    opened = _opened(env, manual, waiting="true", all_stages="true")
+    _put_changes(env, manual, **held)
+    graph = json.loads(json.dumps(opened["workflow"]))
+    if gone == "loader":
+        env.draw(graph, "skip_loras")
+    elif gone == "stage":
+        graph["4"]["inputs"]["images"] = graph.pop("10")["inputs"]["image"]
+    elif gone == "vae loader":
+        del graph["7"]
+        graph["8"]["inputs"]["vae"] = ["1", 2]
+    else:
+        graph["12"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 7.0}}
+        graph["3"]["inputs"]["cfg"] = ["12", 0]
+    assert _save_from_comfyui(env, manual, opened, graph)["version"] == 2
+
+    state = _changes(env, manual)
+    if alone:
+        assert (state["count"], state["stale"]) == (1, True)
+        assert state["waiting"] == workflows_routes.WorkflowChanges(**held).model_dump()
+        assert state["save"]["open"] is False
+        return
+    waits = _waits(env, manual)
+    assert set(waits) == {"values"}, waits
+    assert [(v["input_name"], v["value"]) for v in waits["values"]] == [("steps", 40)]
+    r = _save(env, manual, version=2)
+    assert r.status_code == 200, r.text
+    assert _run(env, workflow_id=manual)["3"]["inputs"]["steps"] == 40
+
+
 def _hold_run(env, **body):
     return env.owner.post(f"{API}/workflows/run/opening", json=body)
 
