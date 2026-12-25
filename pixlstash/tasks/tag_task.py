@@ -1515,15 +1515,17 @@ class TagTask(BaseTask):
 
         Args:
             session: Database session.
-            label_scores_by_pic_id: Mapping of picture_id to {tag: confidence}.
+            label_scores_by_pic_id: Mapping of picture_id to {tag: confidence};
+                empty for a picture the model found nothing in.
             tags_by_pic_id: Mapping of picture_id to the set of applied tag strings.
-            model_version: Custom tagger model version string (e.g. "v42").
+            model_version: The scoring model's version string (e.g.
+                "v43-cba5e8ab3674").
 
         Returns:
             Number of TagPrediction rows written or updated.
         """
         now = datetime.now(timezone.utc)
-        picture_ids = [pid for pid, scores in label_scores_by_pic_id.items() if scores]
+        picture_ids = list(label_scores_by_pic_id)
         if not picture_ids:
             return 0
 
@@ -1602,8 +1604,6 @@ class TagTask(BaseTask):
 
         written = 0
         for picture_id, label_scores in label_scores_by_pic_id.items():
-            if not label_scores:
-                continue
             applied_tags = tags_by_pic_id.get(picture_id, set())
 
             for tag, confidence in label_scores.items():
