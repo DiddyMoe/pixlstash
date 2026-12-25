@@ -19,6 +19,7 @@ import {
   sessionContext,
 } from "./utils/apiClient";
 import { getSessionContext } from "./api/session";
+import { noServerAnswer } from "./utils/apiError";
 import LoginScreen from "./components/views/LoginScreen.vue";
 import { markEnd, markStart } from "./utils/perfMarks";
 
@@ -28,18 +29,22 @@ const PublicGuide = defineAsyncComponent(
 
 const isChecking = ref(true);
 const tokenError = ref(null);
+const UNREACHABLE =
+  "The server could not be reached. Reload the page to try again.";
+
 const route = useRoute();
 
 /**
  * A Guide page opens without signing in: ComfyUI links to it, often from a
  * browser that is not signed in here. It is text in this app's own bundle,
  * which the server already gives anyone who asks for the sign-in screen, and
- * it reads nothing from the library. App.vue is never mounted for it.
+ * it reads nothing from the library. App.vue is never mounted for it. A server
+ * that did not answer does not hide the page either; a refused share link does.
  */
 const showsGuideOnly = computed(
   () =>
     !isAuthenticated.value &&
-    !tokenError.value &&
+    (!tokenError.value || tokenError.value === UNREACHABLE) &&
     route.name === "guide-concept",
 );
 
@@ -57,9 +62,10 @@ onMounted(async () => {
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
       return;
-    } catch {
-      // Invalid token - show login screen with error
-      tokenError.value = "The share link is invalid or has expired.";
+    } catch (err) {
+      tokenError.value = noServerAnswer(err)
+        ? UNREACHABLE
+        : "The share link is invalid or has expired.";
       isChecking.value = false;
       markEnd("pixlstash:auth-check");
       return;
@@ -70,6 +76,8 @@ onMounted(async () => {
     isAuthenticated.value = true;
   } else if (session?.status === "invalid") {
     isAuthenticated.value = false;
+  } else {
+    tokenError.value = UNREACHABLE;
   }
   isChecking.value = false;
   markEnd("pixlstash:auth-check");
