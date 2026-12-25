@@ -177,6 +177,7 @@ test.describe('stacks', () => {
         [6, 420, 'medium'],
         [5, 700, 'large'],
         [3, 800, 'large'],
+        [6, 735, 'small'],
       ]) {
         const at = `size ${level} at ${width}px, ${font} text`
         const sized = await apiContext.patch('/api/v1/users/me/config', {

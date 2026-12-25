@@ -1223,8 +1223,9 @@
   pointer-events: auto;
 }
 
-/* In rem, as the bar and its text follow the Font size setting. */
-@container (max-width: 11.25rem) {
+/* The cut-offs grow with the Font size setting, as the text does. They never go
+   under their Medium size, because the 16px icons do not shrink. */
+@container (max-width: max(180px, 11.25rem)) {
   .stack-order-btn__label {
     display: none;
   }
@@ -1245,7 +1246,7 @@
 }
 
 /* After the base rule: a container query adds no specificity. */
-@container (max-width: 8.75rem) {
+@container (max-width: max(140px, 8.75rem)) {
   .stack-order-place {
     display: none;
   }
