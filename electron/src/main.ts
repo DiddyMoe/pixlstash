@@ -32,8 +32,10 @@ import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetecto
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
+import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import { CRASH_LIMIT, PageCrashes } from './pageCrash';
+import { loadBackendPage } from './pageLoad';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
   fileClipboardPayload,
@@ -101,6 +103,7 @@ import {
   writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
+import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -535,6 +538,10 @@ function showWindow(): void {
  */
 function createTray(): boolean {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
+  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+    console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
+    return false;
+  }
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
@@ -592,10 +599,31 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reveal the active library (image_root) in the OS file manager. */
-function openLibraryFolder(): void {
-  const cfg = existsSync(serverConfigPath()) ? readJsonFile(serverConfigPath()) : null;
-  const imageRoot = typeof cfg?.image_root === 'string' ? cfg.image_root : null;
+/**
+ * Reveal the active library in the OS file manager.
+ *
+ * The running server names it. `image_root` in `server-config.json` is only the
+ * library the first run chose, and a library switch does not change it.
+ */
+async function openLibraryFolder(): Promise<void> {
+  let imageRoot: string | null = null;
+  if (runningServer) {
+    try {
+      imageRoot = await activeLibraryFolder(
+        (url, init) => net.fetch(url, init),
+        runningServer.url,
+        session.defaultSession.cookies,
+      );
+    } catch (e) {
+      console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Could not open the library folder',
+        detail: 'The PixlStash server could not be reached.',
+      });
+      return;
+    }
+  }
   if (!imageRoot || !existsSync(imageRoot)) {
     void dialog.showMessageBox({
       type: 'info',
@@ -1133,8 +1161,9 @@ async function startAndLoad(
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
   sendPhase({ phase: 'ready', url: runningServer.url });
+  if (!mainWindow) return;
   try {
-    await mainWindow?.loadURL(runningServer.url);
+    await loadBackendPage(mainWindow, runningServer.url);
   } catch (error) {
     // Electron reports a page that crashed while it loaded as ERR_FAILED. That
     // is no failed start: PageCrashes loads it again, and throwing would stop

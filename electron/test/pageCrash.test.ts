@@ -163,7 +163,7 @@ describe('main.ts page crash wiring', () => {
 
   it('does not take a page that crashed while it loaded for a failed start', () => {
     const body = /async function navigateToRunningServer[\s\S]*?\n}/.exec(source)?.[0] ?? '';
-    assert.match(body, /await mainWindow\?\.loadURL\(runningServer\.url\);\n  } catch \(error\) \{/);
+    assert.match(body, /await loadBackendPage\(mainWindow, runningServer\.url\);\n  } catch \(error\) \{/);
     assert.match(body, /\.code !== 'ERR_FAILED'\) throw error;/);
   });
 });
