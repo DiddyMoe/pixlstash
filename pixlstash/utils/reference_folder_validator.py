@@ -3,6 +3,7 @@
 import ipaddress
 import ntpath
 import os
+import re
 import socket
 import sys
 from typing import TYPE_CHECKING, Iterable
@@ -76,10 +77,15 @@ _RESOLVED_ALIASES: frozenset[str] = frozenset(
     ]
 )
 
-# udisks2 mounts removable drives under `/run/media/<user>` on Fedora, Arch and
-# openSUSE. Debian and Ubuntu mount them under `/media/<user>`, which no entry
-# blocks. The rest of `/run` is runtime state and stays blocked.
-_REMOVABLE_MEDIA = "/run/media"
+# The user mounts under `/run`: udisks2's removable drives in
+# `/run/media/<user>` on Fedora, Arch and openSUSE (Debian and Ubuntu use
+# `/media/<user>`, which no entry blocks), and GVFS network shares and Flatpak's
+# document portal in `/run/user/<uid>/gvfs` and `/run/user/<uid>/doc`. The rest
+# of `/run` is runtime state and stays blocked.
+_USER_MOUNTS_UNDER_RUN = re.compile(r"/run/(media|user/\d+/(gvfs|doc))(/|\Z)")
+# The two that hold every share and document as a plain folder, not as a mount
+# point of its own, so a scan cannot tell a disconnected one from a deleted one.
+_HOLDS_EVERY_SHARE = re.compile(r"/run/user/\d+/(gvfs|doc)")
 
 _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
     [
@@ -130,7 +136,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # and `\\?\C:\Windows` must meet the `C:\Windows` entry.
     norm = os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
-    for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
+    if _USER_MOUNTS_UNDER_RUN.match(norm):
+        return None
+    for allowed in _RESOLVED_ALIASES:
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
         if norm == allowed_norm or norm.startswith(allowed_norm + os.sep):
             return None
@@ -156,6 +164,10 @@ _ROOT_REFUSAL = (
 _CONTAINER_REFUSAL = (
     "A folder holding every user's files cannot be a reference folder. "
     "Choose one folder inside it."
+)
+_EVERY_SHARE_REFUSAL = (
+    "A folder holding every network share or shared document cannot be a "
+    "reference folder. Choose one share or folder inside it."
 )
 
 
@@ -232,7 +244,9 @@ def validate_reference_root(path: str) -> str | None:
     through, so they stay allowed there. A reference folder is indexed and, on
     a scrapheap purge, deleted from, so it must be one directory the owner
     chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
-    the whole disk or every account's files the library's. This is the check
+    the whole disk or every account's files the library's. The folder that holds
+    every GVFS share is refused too: once one share is disconnected, a scan would
+    remove its pictures from the library. This is the check
     every path that *becomes* a reference root goes through, and the one a
     stored row is checked against before it is used.
 
@@ -242,7 +256,10 @@ def validate_reference_root(path: str) -> str | None:
     error = validate_reference_folder_path(path)
     if error:
         return error
-    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
+    resolved = os.path.realpath(os.path.normpath(path))
+    if _HOLDS_EVERY_SHARE.fullmatch(resolved):
+        return _EVERY_SHARE_REFUSAL
+    return whole_disk_refusal(resolved)
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
