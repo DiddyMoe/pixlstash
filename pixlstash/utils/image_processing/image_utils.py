@@ -358,7 +358,8 @@ class ImageUtils:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", errors="replace")
             text = raw.replace("\x00", "").strip() if isinstance(raw, str) else ""
-            if text:
+            # ComfyUI's Save WebP keeps its graphs in Make and Model.
+            if text and not ImageUtils._comfyui_exif_graphs({key: text}):
                 details[key] = text
         for key, tag in (
             ("exposure_time", ExifTags.Base.ExposureTime),

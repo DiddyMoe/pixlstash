@@ -752,6 +752,17 @@ def test_a_tiff_with_its_shot_tags_in_ifd0_has_camera_details(tmp_path):
     assert ImageUtils.camera_details(str(both)) == {"exposure_time": 0.004}
 
 
+def test_a_comfyui_webp_shows_no_camera(tmp_path):
+    """ComfyUI's Save WebP keeps its graphs in Make and Model. They are not a
+    camera, so Info must not show a whole workflow in the Camera row."""
+    exif = Image.Exif()
+    exif[0x010F] = 'workflow:{"nodes": []}'  # Make
+    exif[MODEL] = 'prompt:{"1": {"class_type": "KSampler"}}'
+    webp = tmp_path / "generated.webp"
+    Image.new("RGB", (8, 8)).save(webp, format="WEBP", exif=exif)
+    assert ImageUtils.camera_details(str(webp)) == {}
+
+
 def test_unreadable_exif_gives_no_camera_details(tmp_path):
     """An EXIF block Pillow cannot parse, or none at all, answers ``{}``."""
     corrupt = tmp_path / "corrupt.jpg"
