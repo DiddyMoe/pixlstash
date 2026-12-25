@@ -27,6 +27,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -252,7 +253,7 @@ def shared_file_response(
         cleanup.enter_context(handle)
         status = os.fstat(handle.fileno())
         size, mtime = status.st_size, status.st_mtime
-        etag = f'W/"{size}-{int(mtime)}'
+        etag = f'W/"{size}-{status.st_mtime_ns}'
         etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
         headers = {
             "ETag": etag,
@@ -410,7 +411,7 @@ def register_routes(router, server):
             """*path* sent without its metadata, with its own ETag."""
             try:
                 stat = os.stat(path)
-                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
+                etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}{STRIPPED_ETAG_SUFFIX}"'
                 if request.headers.get("if-none-match") == etag:
                     return Response(
                         status_code=304,
@@ -534,9 +535,15 @@ def register_routes(router, server):
                         if strip:
                             return _stripped_file_response(wm_cache_path, media_type)
                         stat = os.stat(wm_cache_path)
-                        etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
+                        etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}"'
                         if request.headers.get("if-none-match") == etag:
-                            return Response(status_code=304)
+                            return Response(
+                                status_code=304,
+                                headers={
+                                    "ETag": etag,
+                                    "Cache-Control": "no-cache, must-revalidate",
+                                },
+                            )
                         resp = FileResponse(wm_cache_path, media_type=media_type)
                         resp.headers["ETag"] = etag
                         # Revalidate like every other branch of this route. The
@@ -557,9 +564,21 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if transcoded or apply_wm or needs_transpose:
+            # The render follows from the file, its recorded turn and the way
+            # this version renders, so its validator holds all three. The
+            # watermark can change without any of them: no validator then.
+            headers = {"Cache-Control": "no-cache, must-revalidate"}
             opened = _open_shared() if shared else nullcontext(file_path)
             try:
                 with opened as source:
+                    if not apply_wm:
+                        st = os.stat(source.fileno() if shared else source)
+                        etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
+                        etag += ORIENTED_CACHE_SUFFIX
+                        etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
+                        headers["ETag"] = etag
+                        if request.headers.get("if-none-match") == etag:
+                            return Response(status_code=304, headers=headers)
                     encoded_bytes, out_mime = derived_render(
                         source,
                         fmt_lower,
@@ -586,8 +605,8 @@ def register_routes(router, server):
             response = Response(
                 content=encoded_bytes,
                 media_type=out_mime,
+                headers=headers,
             )
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
@@ -603,17 +622,12 @@ def register_routes(router, server):
             if response.status_code == 304:
                 return response
         else:
-            response = FileResponse(file_path, media_type=media_type)
-            try:
-                stat = os.stat(file_path)
-                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-                response.headers["ETag"] = etag
-                response.headers["Last-Modified"] = formatdate(
-                    stat.st_mtime, usegmt=True
-                )
-                response.headers["Cache-Control"] = "no-cache, must-revalidate"
-            except OSError:
-                response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response = conditional_file_response(
+                request,
+                file_path,
+                media_type=media_type,
+                cache_control="no-cache, must-revalidate",
+            )
         response.headers["X-Content-Type-Options"] = "nosniff"
         if pic.original_file_name:
             # Suggest the original filename when using "Save image as" in the browser.
