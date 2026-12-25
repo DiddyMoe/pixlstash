@@ -200,6 +200,32 @@ export function useGridKeyboardNav(
     );
   }
 
+  /**
+   * Select from the range anchor to `newIdx`, as a Shift+click does. The
+   * anchor is `useMultiSelect`'s `lastSelectedImageId`, the ref a click sets,
+   * so mouse and keyboard ranges can be mixed in any order. With no anchor in
+   * the grid, the picture at `newIdx` becomes the anchor, as on a Shift+click.
+   */
+  function selectRangeTo(newIdx) {
+    const anchorId = lastSelectedImageId.value;
+    const anchorIndex =
+      anchorId == null
+        ? -1
+        : allGridImages.value.findIndex(
+            (item) => getPictureId(item?.id) === getPictureId(anchorId),
+          );
+    if (anchorIndex < 0) {
+      const id = allGridImages.value[newIdx]?.id;
+      if (id) lastSelectedImageId.value = id;
+      selectedImageIds.value = selectableRange(newIdx, newIdx);
+      return;
+    }
+    selectedImageIds.value = selectableRange(
+      Math.min(anchorIndex, newIdx),
+      Math.max(anchorIndex, newIdx),
+    );
+  }
+
   // The packed justified layout when active, else null (→ uniform grid math).
   function activeJustifiedLayout() {
     if (!isJustifiedMode?.value) return null;
@@ -370,7 +396,7 @@ export function useGridKeyboardNav(
       if (target === "selection") {
         // First ESC clears selection only
         selectedImageIds.value = [];
-        lastSelectedImageId = null;
+        lastSelectedImageId.value = null;
         cursorIdx.value = null;
         clearFaceSelection();
       } else if (target === "multi") {
@@ -382,7 +408,7 @@ export function useGridKeyboardNav(
         clearFilters();
       } else {
         selectedImageIds.value = [];
-        lastSelectedImageId = null;
+        lastSelectedImageId.value = null;
         cursorIdx.value = null;
         clearFaceSelection();
       }
@@ -450,21 +476,11 @@ export function useGridKeyboardNav(
       const cursorImg = allGridImages.value[newIdx];
       if (cursorImg && cursorImg.id) {
         if (event.shiftKey) {
-          const anchorIndex =
-            lastSelectedImageId != null
-              ? allGridImages.value.findIndex(
-                  (item) =>
-                    getPictureId(item?.id) ===
-                    getPictureId(lastSelectedImageId),
-                )
-              : newIdx;
-          const start = Math.min(anchorIndex, newIdx);
-          const end = Math.max(anchorIndex, newIdx);
-          selectedImageIds.value = selectableRange(start, end);
+          selectRangeTo(newIdx);
         } else if (!event.ctrlKey && !event.metaKey) {
           // Plain arrow: move cursor and select only this image
           selectedImageIds.value = [cursorImg.id];
-          lastSelectedImageId = cursorImg.id;
+          lastSelectedImageId.value = cursorImg.id;
         }
         // Ctrl+Arrow: move cursor without changing selection
       }
@@ -528,16 +544,7 @@ export function useGridKeyboardNav(
       if (landed === null) return;
       newIdx = landed;
       cursorIdx.value = newIdx;
-      const anchorIndex =
-        lastSelectedImageId != null
-          ? allGridImages.value.findIndex(
-              (item) =>
-                getPictureId(item?.id) === getPictureId(lastSelectedImageId),
-            )
-          : newIdx;
-      const start = Math.min(anchorIndex, newIdx);
-      const end = Math.max(anchorIndex, newIdx);
-      selectedImageIds.value = selectableRange(start, end);
+      selectRangeTo(newIdx);
       scrollCursorIntoView(newIdx);
       focusCursor(newIdx);
     } else if (event.key === " ") {
@@ -557,7 +564,7 @@ export function useGridKeyboardNav(
           } else {
             newSelection.push(cursorImg.id);
             selectedImageIds.value = newSelection;
-            lastSelectedImageId = cursorImg.id;
+            lastSelectedImageId.value = cursorImg.id;
           }
         }
       }
@@ -580,7 +587,7 @@ export function useGridKeyboardNav(
       if (img && img.id) {
         cursorIdx.value = idx;
         selectedImageIds.value = [img.id];
-        lastSelectedImageId = img.id;
+        lastSelectedImageId.value = img.id;
         scrollCursorIntoView(idx);
         focusCursor(idx);
       }
@@ -599,7 +606,7 @@ export function useGridKeyboardNav(
           .filter((entry) => Boolean(entry.id)),
       );
       selectedImageIds.value = Array.from(allIds);
-      lastSelectedImageId = null;
+      lastSelectedImageId.value = null;
     } else if (
       (event.key === "t" || event.key === "T") &&
       selectedImageIds.value.length > 0 &&
