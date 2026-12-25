@@ -1806,6 +1806,7 @@ import {
   rotateSkipNote,
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
+import { desktopConfirmsDownloads } from "../../utils/desktopDownloads.js";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
 
 /** The dotted op type the backend records for a move to the Scrapheap, so the receipt note can match it. */
@@ -8867,9 +8868,13 @@ async function saveMedia(target = null) {
   try {
     const blob = await fetchOriginalMedia(info);
     triggerMediaDownload(blob, info.filename);
-    noticeStore.success(`Download started for ${info.filename}.`, {
-      key: "save-lightbox-media",
-    });
+    // The desktop app says "Saved … to Downloads." when the file lands, so a
+    // card here as well would be two notices for one save.
+    if (!desktopConfirmsDownloads()) {
+      noticeStore.success(`Download started for ${info.filename}.`, {
+        key: "save-lightbox-media",
+      });
+    }
     return true;
   } catch (err) {
     console.error("Failed to save lightbox media", err);
@@ -8897,9 +8902,12 @@ async function savePictures(rows) {
   // Count against every row the menu offered, so one with no known format
   // reads as a failure rather than dropping out of the total.
   if (saved === rows.length) {
-    noticeStore.success(`Download started for ${saved} pictures.`, {
-      key: "save-lightbox-media",
-    });
+    // In the desktop app each file gets its own "Saved … to Downloads."
+    if (!desktopConfirmsDownloads()) {
+      noticeStore.success(`Download started for ${saved} pictures.`, {
+        key: "save-lightbox-media",
+      });
+    }
   } else {
     noticeStore.error(
       `Saved ${saved} of ${rows.length} pictures. The rest could not be read.`,

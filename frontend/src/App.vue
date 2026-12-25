@@ -66,6 +66,7 @@ import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
 import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
+import { watchDesktopDownloads } from "./utils/desktopDownloads";
 import { isLightboxStep } from "./utils/lightboxRoute";
 
 import SideBar from "./components/panels/SideBar.vue";
@@ -399,6 +400,8 @@ const { fetchConfig } = useAppConfig({
 let mainAreaResizeObserver = null;
 // Unsubscribe handle for the desktop tray's "Settings" event (desktop only).
 let stopOpenSettings = null;
+// Unsubscribe handle for the desktop shell's download notices (desktop only).
+let stopDownloadNotices = null;
 
 // Observed when the element arrives, not in onMounted. `<v-app>` renders its
 // content inside a Suspense boundary, so on a route whose view is an async
@@ -1124,6 +1127,8 @@ onMounted(async () => {
       openSettingsDialog(),
     );
   }
+  // The desktop saves downloads into Downloads without asking; say so.
+  stopDownloadNotices = watchDesktopDownloads(noticeStore);
   refreshSidebar();
   updateMaxColumns();
   connectUpdatesSocket();
@@ -1138,6 +1143,7 @@ onBeforeUnmount(() => {
   disconnectUpdatesSocket();
   tasksStore.stopPolling();
   if (stopOpenSettings) stopOpenSettings();
+  if (stopDownloadNotices) stopDownloadNotices();
   window.removeEventListener("resize", updateIsMobile);
   if (mainAreaResizeObserver) {
     mainAreaResizeObserver.disconnect();
