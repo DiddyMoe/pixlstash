@@ -43,7 +43,11 @@ import zstandard
 from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME, Library
-from pixlstash.utils.media_files import is_cached_render, is_supported_media_file
+from pixlstash.utils.media_files import (
+    in_library_data_folder,
+    is_cached_render,
+    is_supported_media_file,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -107,6 +111,12 @@ _DATABASE_FILES = frozenset(
 # ``BROWSER_VIEW_DIR``.
 _VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
 _BROWSER_VIEW_DIR = os.path.join(".pixlstash-thumbnails", "browser-views")
+
+# Second names of the originals, made for a drag or a copy and removed by a later
+# share. Archived, a drag of a whole view would be a second copy of it. Spelled
+# out for the same reason; a test asserts it equals
+# ``share_copies.SHARE_LINKS_DIRNAME``.
+_SHARE_LINKS_DIR = ".pixlstash-share"
 
 
 @dataclass
@@ -283,7 +293,11 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
-        if relative_directory in (_VIDEO_COPY_DIR, _BROWSER_VIEW_DIR):
+        if relative_directory in (
+            _VIDEO_COPY_DIR,
+            _SHARE_LINKS_DIR,
+            _BROWSER_VIEW_DIR,
+        ):
             subdirs[:] = []
             continue
         for dirname in subdirs:
@@ -373,6 +387,8 @@ def _orphaned_media(
         relative = os.path.relpath(absolute, library_root)
         top = relative.split(os.sep, 1)[0]
         if top.startswith(".") or top in ("snapshots", "tmp"):
+            continue
+        if in_library_data_folder(absolute, library_root):
             continue
         if not is_supported_media_file(absolute):
             continue
@@ -911,6 +927,10 @@ def _write_archive(
     destination_dir = os.path.dirname(destination) or "."
     if os.path.lexists(destination):
         raise _destination_exists_error(destination)
+    # ``dereference`` stores a hard-linked file in full under each of its names (a
+    # snapshot links the freckle maps). Without it tar stores the later names as
+    # links, which PixlStash 2.1.1 and older refuse to restore. Symlinks are
+    # refused by ``_add_payload`` before tar sees them.
     temp_fd = -1
     temp_path: Optional[str] = None
     try:
@@ -924,7 +944,7 @@ def _write_archive(
         if not compress:
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
-                with tarfile.open(fileobj=raw, mode="w") as tar:
+                with tarfile.open(fileobj=raw, mode="w", dereference=True) as tar:
                     _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
@@ -934,7 +954,9 @@ def _write_archive(
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:
-                    with tarfile.open(mode="w|", fileobj=stream) as tar:
+                    with tarfile.open(
+                        mode="w|", fileobj=stream, dereference=True
+                    ) as tar:
                         _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
