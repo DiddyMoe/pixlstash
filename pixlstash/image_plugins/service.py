@@ -540,7 +540,11 @@ def _save_output_images(
 
     out = image.convert("RGBA" if keeps_alpha else "RGB")
     buf = BytesIO()
-    save_kwargs: dict[str, Any] = {}
+    # Passed on when it is None as well: Pillow would otherwise carry a grey or
+    # CMYK profile in ``image.info`` into the RGB copy.
+    save_kwargs: dict[str, Any] = {
+        "icc_profile": rgb_icc_profile(image.info) or _source_icc_profile(source_path)
+    }
     if save_format == "PNG":
         pnginfo = _source_png_text(source_path)
         if pnginfo is not None:
@@ -549,9 +553,6 @@ def _save_output_images(
         exif_bytes = _source_exif_bytes(source_path)
         if exif_bytes:
             save_kwargs["exif"] = exif_bytes
-    icc_profile = rgb_icc_profile(image.info) or _source_icc_profile(source_path)
-    if icc_profile:
-        save_kwargs["icc_profile"] = icc_profile
     if save_format == "JPEG":
         save_kwargs["quality"] = 95
     out.save(buf, format=save_format, **save_kwargs)

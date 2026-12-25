@@ -650,7 +650,8 @@ def test_plugin_output_keeps_the_colour_profile(tmp_path, fmt):
         assert out.info.get("icc_profile") == profile
 
 
-def test_plugin_output_leaves_out_a_profile_that_is_not_for_rgb(tmp_path):
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "TIFF"])
+def test_plugin_output_leaves_out_a_profile_that_is_not_for_rgb(tmp_path, fmt):
     """The output is always RGB, which a CMYK picture's profile misdescribes."""
     from pixlstash.image_plugins.service import _save_output_images
 
@@ -658,14 +659,14 @@ def test_plugin_output_leaves_out_a_profile_that_is_not_for_rgb(tmp_path):
     source = str(tmp_path / "print.jpg")
     Image.new("CMYK", (24, 32), (10, 200, 30, 0)).save(source, icc_profile=cmyk)
 
-    with Image.open(BytesIO(_rotate_output_bytes(source, "JPEG"))) as out:
+    with Image.open(BytesIO(_rotate_output_bytes(source, fmt))) as out:
         assert out.mode == "RGB"
         assert out.info.get("icc_profile") is None
 
     # A plugin can also return an image of its own with such a profile.
     made = Image.new("CMYK", (24, 32))
     made.info["icc_profile"] = cmyk
-    saved, _ext = _save_output_images(made, "JPEG", None)
+    saved, _ext = _save_output_images(made, fmt, None)
     with Image.open(BytesIO(saved)) as out:
         assert out.info.get("icc_profile") is None
 

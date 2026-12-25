@@ -533,3 +533,36 @@ def test_a_picture_encoded_again_keeps_its_colour_profile(
     assert served.status_code == 200, served.text
     with Image.open(BytesIO(served.content)) as shown:
         assert shown.info.get("icc_profile") == profile
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt", "mode", "space", "watermark"),
+    [("tiff", "TIFF", "CMYK", b"CMYK", False), ("png", "PNG", "L", b"GRAY", True)],
+)
+def test_an_rgb_copy_carries_no_profile_for_other_pixels(
+    server, tmp_path, ext, fmt, mode, space, watermark
+):
+    """A CMYK TIFF is shown as an RGB PNG, and a watermark turns a grey picture
+    into RGB. The source's profile would misdescribe those pixels."""
+    profile = b"\0" * 16 + space + b"\0" * 108
+    path = str(tmp_path / f"print.{ext}")
+    Image.new(mode, (64, 48)).save(path, fmt, icc_profile=profile)
+    pic_id = _add_picture(server, path, _add_reference_folder(server, str(tmp_path)))
+
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        client = owner
+        if watermark:
+            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
+        served = client.get(f"/pictures/{pic_id}.{ext}")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    with Image.open(BytesIO(served.content)) as shown:
+        assert shown.mode in ("RGB", "RGBA")
+        assert shown.info.get("icc_profile") is None

@@ -191,9 +191,10 @@ def derived_render(
         out_mime = MEDIA_TYPE_BY_FORMAT.get(served_fmt, "application/octet-stream")
         # Pillow carries the colour profile over by itself for PNG and TIFF
         # only. Without it a Display P3 photo, as every iPhone HEIC is, shows
-        # duller colours.
+        # duller colours. For RGB pixels a None is passed on as well, or Pillow
+        # would carry a grey or CMYK profile over to them.
         icc_profile = rgb_icc_profile(source_info)
-        if icc_profile:
+        if icc_profile or pil_img.mode in ("RGB", "RGBA"):
             save_kwargs["icc_profile"] = icc_profile
         buf = BytesIO()
         pil_img.save(buf, format=out_fmt, **save_kwargs)
