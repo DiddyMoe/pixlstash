@@ -7291,8 +7291,10 @@ and updates `file_path` on the existing row instead.
   stays in the library only. First indexing (`attach_sidecars`) prefers the file
   under the full name when another picture has the stem, else both read the
   short one, as before. `detect_folder_suffixes`, `_collect_captions` and the
-  watch folder's link check know the longer name too. A picture that shares its
-  stem with no other file is answered as before, at the cost of
+  watch folder's link check know the longer name too: detection reads
+  `photo.mov_tags.txt` as the suffix `_tags.txt`, unless a picture that is the
+  only one with its name has the longer suffix. A picture that shares its stem
+  with no other file is answered as before, at the cost of
   `has_same_name_media`: a few `isfile` calls per edit or moved picture, because
   the caption columns and `file_path` have no index.
 - **The root scan
