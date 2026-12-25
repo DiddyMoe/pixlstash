@@ -166,3 +166,15 @@ def test_a_large_selection_is_not_flushed_picture_by_picture():
         assert len(flushes) < len(ids)
         assert _tags(s, ids[-1]) == {"face", "nose", "sky"}
         assert _ledger(s, ids[-1], "nose").label_state == "UNKNOWN"
+
+
+def test_a_tag_sent_twice_is_put_back_once_with_its_first_source():
+    """The undo's rows come from the client. A second row for the same tag must
+    not fail the whole undo on the one-row-per-tag rule."""
+    with _session() as s:
+        pid = _add(s, "/twice.jpg", real_face=False, tags=[])
+        assert restore_in_session(s, [(pid, "nose", "human"), (pid, "nose", None)]) == [
+            pid
+        ]
+        [tag] = s.exec(select(Tag).where(Tag.picture_id == pid, Tag.tag == "nose"))
+        assert tag.source == "human"
