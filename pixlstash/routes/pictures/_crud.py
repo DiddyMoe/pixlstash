@@ -1118,6 +1118,7 @@ def register_routes(router, server):
                 server.vault.db,
                 engine,
                 list(pics),
+                resolve_source=server.vault.library_picture_path,
                 redetect=True,
                 origin_client_id=origin_client_id,
                 sensitive=sensitive,
@@ -1129,6 +1130,7 @@ def register_routes(router, server):
                 server.vault.db,
                 engine,
                 list(pics),
+                resolve_source=server.vault.library_picture_path,
                 prompt=prompt or None,
                 origin_client_id=origin_client_id,
             )
