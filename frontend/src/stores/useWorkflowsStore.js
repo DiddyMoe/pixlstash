@@ -23,7 +23,7 @@ import {
   modelDisplayName,
 } from "../utils/workflowCard";
 import { onSessionReset } from "../utils/apiClient";
-import { errorMessage } from "../utils/apiError";
+import { errorDetail, errorMessage } from "../utils/apiError";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
 import { useNoticeStore } from "./useNoticeStore";
 import { useOperationStore } from "./useOperationStore";
@@ -606,7 +606,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    * Serial, not `Promise.all`: each write runs a whole `read_grid()` on the
    * server, and the hub is single-writer.
    *
-   * @returns {Promise<{done: number, refused: number, written: string[]}>}
+   * @returns {Promise<{done: number, refused: number, reason: string,
+   *   written: string[]}>} `reason` is the server's sentence for the first
+   *   refusal when it was a 409, a write it will not do; else "".
    */
   async function writeEach(verb, keys, write) {
     verbBusy.value = verb;
@@ -631,7 +633,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       // on this screen disabled for the rest of the session.
       verbBusy.value = "";
     }
-    return { done: keys.length - refused, refused, written };
+    const reason =
+      firstError?.response?.status === 409 ? errorDetail(firstError) : "";
+    return { done: keys.length - refused, refused, reason, written };
   }
 
   /** Drop *keys* from the selection: the cards a partial write took away. */

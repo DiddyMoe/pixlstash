@@ -46,7 +46,7 @@ Everything else the shelf lists is refused whole - the engines PixlStash
 downloads for itself, the InsightFace packs, the HuggingFace cache shared with
 every other tool on the machine - and so is a model with an ``unreachable``
 copy, because an unplugged drive is not a deletion and must never be read as
-one. The default is the OS trash (``send2trash``), which is the undo;
+one. The default is the OS trash (``utils/trash.py``), which is the undo;
 ``permanent=true`` unlinks, and that one has none.
 
 **A copy's training previews go with it.** An imported checkpoint carries a
@@ -78,7 +78,6 @@ from typing import Optional, Union
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from send2trash import TrashPermissionError, send2trash
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.comfyui_recipe_service import (
@@ -137,6 +136,7 @@ from pixlstash.utils.path_utils import (
     resolve_path_within,
 )
 from pixlstash.utils.system_utils import TRASH_NAME
+from pixlstash.utils.trash import TRASH_REFUSED, TrashPermissionError, send2trash
 from pixlstash.utils.trash_restore import NotInTrash, fingerprint, restore_from_trash
 
 logger = get_logger(__name__)
@@ -334,8 +334,9 @@ class DeleteRefusal(BaseModel):
             "`unreachable_copy` (a copy is on a drive that is not plugged in, "
             "which is not a deletion), `escapes_its_folder` (the row names a "
             "path outside the folder it is registered in, which is a broken "
-            "row), `trash_unavailable` (this machine has no trash we can reach; "
-            "a permanent delete would still work), `partly_deleted` (some "
+            "row), `trash_unavailable` (this machine has no trash we can reach, "
+            "or on Windows the file is too big for it; a permanent delete would "
+            "still work), `partly_deleted` (some "
             "copies went and one failed, so the rows were kept - the only "
             "refusal that has already destroyed something) or `delete_failed` "
             "(nothing was removed and the server log says why)."
@@ -2025,8 +2026,8 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=409,
                     detail=(
-                        f"This drive has no {TRASH_NAME} PixlStash can use, so "
-                        "nothing was removed. Hold Shift to delete it permanently."
+                        f"{TRASH_REFUSED}, so nothing was removed. "
+                        "Hold Shift to delete it permanently."
                     ),
                 ) from exc
             except OSError as exc:
