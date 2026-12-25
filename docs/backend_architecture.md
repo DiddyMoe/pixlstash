@@ -3019,19 +3019,19 @@ and on the reads named in the list below:
   discards the base when a component is absolute and must not be used there.
 - **The scrapheap purge delete** (`remove_picture_files`) is the one unattended
   `os.remove` that follows `Picture.file_path` wherever it points, so it checks
-  the resolved path against `image_root` **plus the configured reference-folder
+  the path as it is spelled (`lexically_within`, as the serve does) against
+  `image_root` **plus the configured reference-folder
   roots** (`Vault.reference_folder_roots()`, host-side and path-mapped forms).
-  That list is read from stored rows, so it drops any row that fails
-  `validate_reference_root` (the filesystem root, `/home`, `/Users`, a system
-  directory) before a consumer sees it: a restored archive can carry such a row,
-  and the add-time check never ran on it. It also drops a row whose resolved
-  path lies inside, or holds, one of `Vault.own_folders()` (every library's
-  folder, the per-user config and data folders, the desktop app's folder; not
-  the folder of a custom `--server-config`, which is often the parent of the
-  owner's photos) via `own_folder_refusal` (#4495),
-  checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
-  hub or config folder after it was added is then no root to serve, share or
-  delete from, and the reference scan marks it `mount_error` rather than
+  That list is read from stored rows, so it drops any row that
+  `Vault.reference_root_refusal` refuses before a consumer sees it: a restored
+  archive can carry such a row, and the add-time check never ran on it. Refused
+  are the filesystem root, `/home`, `/Users`, a system directory, a folder
+  replaced by a link (below), and a row whose resolved path lies inside, or
+  holds, one of `Vault.own_folders()` (every library's folder, the per-user
+  config and data folders, the desktop app's folder; not the folder of a custom
+  `--server-config`, which is often the parent of the owner's photos) via
+  `own_folder_refusal` (#4495). Both the stored and the path-mapped form are
+  checked, and the reference scan marks such a folder `mount_error` rather than
   indexing it. `validate_reference_folder_path` itself
   is unchanged, because browsing has to walk the root.
   Containing against `image_root` alone would strand every reference-folder
@@ -3045,15 +3045,28 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **For the owner, containment judges the stored path, not where a link
-  points; for a share link's recipient, it judges where the links lead.** The
+- **For the owner, containment judges the stored path, and a reference
+  picture's link also by where it leads; for a share link's recipient, it
+  always judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served to the owner through the link.
+  made, inside or outside the library, is served to the owner through the link, with
+  one exception. A reference picture (a stored path outside `image_root`) whose
+  link leads into a protected folder is refused with the same 404
+  (`Vault.picture_link_refusal`, through
+  `reference_folder_validator.reference_link_refusal`). Anyone who can write to
+  a reference folder could otherwise expose such a file. Protected are the
+  folders PixlStash keeps its own files in (`Vault.data_folders`: every
+  registered library, the folder of `server-config.json` and `hub.db`, and
+  the per-user configuration and data folders) and the reference-folder
+  blocklist (`validate_reference_folder_path`). The folder nearest to the file
+  decides, so a reference folder inside the folder of a custom
+  `--server-config` stays readable. One that overlaps any other of PixlStash's
+  folders is no reference root at all (`own_folder_refusal`, above).
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
@@ -3065,10 +3078,17 @@ and on the reads named in the list below:
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
-  roots is served to the recipient as its target. The serve
+  roots is served to the recipient as its target.
+  One helper answers all of these, `reference_folder_validator.folder_holding`.
+  It compares each folder above the resolved file by device and file number as
+  well as by spelling, because `realpath` keeps the letter case it was given and
+  a Mac's drive ignores case. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  and root scans index such links as they did before this change. What keeps the
+  scan opens each new file through `Vault.open_picture`, which refuses the
+  same links and reads the target it checked, so such a link is never indexed;
+  the serve and the other readers check the link by name before they open the
+  file. The root scan indexes links as they are. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
@@ -3106,13 +3126,54 @@ and on the reads named in the list below:
   read must not start. Only the allowlists
   (scrapheap delete, restore containment, serving, thumbnails) read the
   validated list. The FS watches are started only for validated rows.
+- **A reference folder replaced by a link after it was added is not used
+  (#4495).** Every way of adding one stores the resolved path, so a stored path
+  that leads elsewhere now was replaced by a link since, or was stored by an
+  older version under a link's own name. Anyone who can write beside the folder
+  can do that. `validate_reference_root(path, data_folders)` refuses such a path
+  when its real place is inside, is, or contains one of `Vault.data_folders`:
+  `Vault.own_folders()`, which no reference folder may overlap, link or not, plus
+  the folder of `server-config.json`. A link to an ordinary place, a mapped drive
+  and a junction still work, and so does a folder the owner registered at its own
+  real path beside a custom `--server-config`.
+  `Vault.reference_root_refusal(folder)` is the one answer for a stored
+  row, in its host-side and path-mapped forms. Asked each time by the validated
+  roots (and so by serving, share links, thumbnails, exports and the scrapheap
+  delete), the scan finder and task, the FS watch, the caption files, and the
+  folder routes that move, read or write files. While the hub's library list
+  cannot be read, no folder can be judged: those routes answer 503, as in
+  serving, and the scan does not start, or stops, without marking the folder. Do
+  not check a stored row with `validate_reference_root` alone.
+  **Judge the place that is then used.** The folder can be replaced between the
+  check and the use, so a caller resolves it once, passes that `place` to the
+  check and stays inside it. The scan resolves the folder at its start, reads and
+  writes caption files inside that place only, and gives up when the folder leads
+  elsewhere before the walk's finds are recorded, before the captions, or before
+  the removals. A scan that gives up still reports what it had committed, so
+  that it is announced, and records the caption files it had written. The
+  metadata export and import also stay in the place they judged. Serving judges
+  the folder by the resolved path it opens (`reference_link_refusal`,
+  `Vault._root_holding_target`), and delete-forever by the folder the file is
+  really in, which also covers a linked sub-folder.
+  A reader that takes a path and opens it by name later (thumbnails, crops)
+  keeps a short window, and so do a delete and the writing of a caption file. A
+  bind mount leaves no link to see:
+  that includes a Docker volume whose host folder was replaced before the
+  container started.
+  **Its pictures keep their rows**, as on an unplugged drive: the scan marks the
+  folder `mount_error`, also when the link appears while it runs.
+  `Vault.reference_folder_mount_points()` also gives the refused folder as the
+  link it is now, so every reader of that list takes its missing files as
+  unreachable, whether or not the link leads to a mount point. Only files
+  stored below that path are meant. A picture stored anywhere else, also in the
+  place the link leads to, is judged as if the refused folder did not exist.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**
   Once unplugged it leaves an ordinary-looking subfolder, possibly holding a
   guard file, so listing cannot tell it from a folder whose files were deleted.
   The reference-folder scan records every mount point it sees at or below the
   folder (`os.path.ismount`, `"."` for the folder itself) in
   `reference_folder.mount_points`, a JSON list that is only ever added to.
-  `Vault.reference_folder_mount_points()` gives them as absolute paths, and
+  `Vault.reference_folder_mount_points()` gives them as resolved absolute paths, and
   `file_location_is_unreachable` treats a file under one that is not mounted
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
@@ -3146,8 +3207,9 @@ and on the reads named in the list below:
   `\\?\C:` as another drive than `C:`. So a watch folder typed as
   `\\?\C:\<library folder>` was "not within" the library, and the #1223
   guard let it through with delete-after-import. `path_is_within`, the hub's
-  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
-  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`),
+  `bootstrap._folders_overlap`, `reference_folder_validator.canonical_path` and
+  the handle checks in `open_within` now compare `path_utils.plain_path` of both
   sides, which strips the prefix before a drive or a UNC share and keeps a
   volume GUID or device path, which has no plain spelling. A no-op off Windows.
   The reference folder validator uses the same helper: its system-folder

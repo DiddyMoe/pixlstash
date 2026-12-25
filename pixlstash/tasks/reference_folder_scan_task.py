@@ -71,8 +71,16 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
-from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    path_is_within,
+    real_path,
+)
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    open_reference_picture,
+    stored_root_refusal,
+)
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -199,6 +207,8 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        open_picture=None,
+        root_refusal=None,
         changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
@@ -213,6 +223,11 @@ class ReferenceFolderScanTask(BaseTask):
         self._folder_id = folder_id
         self._folder_path = folder_path
         self._resolved_path = resolved_path
+        # Where the folder leads, resolved once at the start of _run_task().
+        # That place is judged, and caption files are read and written inside
+        # it only, so a folder replaced by a link during the scan does not move
+        # the scan to where the link leads.
+        self._bound = resolved_path
         self._other_resolved_paths = other_resolved_paths
         # ``None`` is the library's own picture root (see the class docstring).
         self._is_root = folder_id is None
@@ -232,6 +247,24 @@ class ReferenceFolderScanTask(BaseTask):
         # ``Vault.revoke_share_links``, called the moment pictures are deleted:
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
+        # ``Vault.open_picture``, which refuses a reference folder's link into a
+        # protected folder, so it is not indexed. Without a vault, only this
+        # library's own folder and the system folders are protected.
+        self._open_picture = open_picture or (
+            lambda path: open_reference_picture(
+                path, [database.image_root], [resolved_path]
+            )
+        )
+        # ``Vault.reference_root_refusal``: why the folder may not be used now.
+        # Without a vault, the same folders are protected as above.
+        self._root_refusal = root_refusal or (
+            lambda _, place=None: stored_root_refusal(
+                resolved_path,
+                [database.image_root],
+                lambda: [database.image_root],
+                place,
+            )
+        )
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
         # read: the finder keeps what a scan hands back for the folder's next
@@ -254,6 +287,12 @@ class ReferenceFolderScanTask(BaseTask):
             if self._on_root_skipped:
                 self._on_root_skipped()
             return {"status": "skipped", "folder_id": folder_id}
+
+        # The finder asked this too, but the folder can be replaced by a link
+        # while the task waits in the queue.
+        self._bound = real_path(resolved)
+        if self._folder_refused():
+            return {"status": "mount_error", "folder_id": folder_id}
 
         if not os.path.isdir(resolved):
             logger.warning(
@@ -356,7 +395,9 @@ class ReferenceFolderScanTask(BaseTask):
                     os.path.join(resolved, name) for name in _ROOT_INTERNAL_DIRS
                 }
                 skip_dirs |= library_data_folders(resolved)
-            detected = detect_folder_suffixes(resolved, skip_dirs=skip_dirs)
+            detected = detect_folder_suffixes(
+                resolved, skip_dirs=skip_dirs, bound=self._bound
+            )
             seed: dict[str, str] = {}
             if self._tags_suffix is None:
                 self._tags_suffix = detected["tags_suffix"] or DEFAULT_TAGS_SUFFIX
@@ -370,7 +411,8 @@ class ReferenceFolderScanTask(BaseTask):
                     # tags file, and descriptions take the default name.
                     self._description_suffix = DEFAULT_DESCRIPTION_SUFFIX
                 seed["description_suffix"] = self._description_suffix
-            if seed:
+            # Behind a link nothing is detected, and the default names would stay.
+            if seed and not self._folder_refused():
                 self._persist_suffixes(seed)
 
         def read_suffixes(on: bool, suffix: str | None) -> list[str] | None:
@@ -501,6 +543,10 @@ class ReferenceFolderScanTask(BaseTask):
                             logger.debug(
                                 "Root scan: could not stat %s: %s", full_path, exc
                             )
+
+        # Asked again before anything found by the walk is hashed or recorded.
+        if self._folder_refused():
+            return {"status": "mount_error", "folder_id": folder_id}
 
         # An unplugged drive leaves its mount point behind as an ordinary
         # folder, empty or holding a guard file, so nothing under it was
@@ -727,12 +773,42 @@ class ReferenceFolderScanTask(BaseTask):
         moved_paths = self._match_moved_paths(
             existing_by_path, new_paths, removed_paths
         )
+        # What this scan has done so far. One that stops part-way reports it too:
+        # it is in the library by then, and nothing else announces it.
         moved_picture_ids: list[int] = []
         # The moves this scan attributes to the OWNER, i.e. everything the move
         # journal did not claim. v1.11 Phase 5 reconciles these into assignment
         # changes; Phase 4b's job is only to make sure PixlStash's own writes
         # are never in the list.
         external_moved_picture_ids: list[int] = []
+        removed_ids: list[int] = []
+        imported_picture_ids: list[int] = []
+        caption_updated_picture_ids: list[int] = []
+        description_updated_picture_ids: list[int] = []
+
+        def report(status: str) -> dict:
+            return {
+                "status": status,
+                "folder_id": folder_id,
+                "new_count": len(imported_picture_ids),
+                # What was actually deleted, not what merely vanished from the
+                # listing: a repaired or deferred row is neither.
+                "removed_count": len(removed_ids),
+                "caption_updated_count": len(caption_updated_picture_ids),
+                "caption_updated_picture_ids": caption_updated_picture_ids,
+                # The subset whose description was read in, for descriptions_changed.
+                "description_updated_picture_ids": description_updated_picture_ids,
+                "imported_picture_ids": imported_picture_ids,
+                "moved_picture_ids": moved_picture_ids,
+                "external_moved_picture_ids": external_moved_picture_ids,
+                # v1.11 Phase 5: which of those were actually queued for
+                # reconciliation review - empty whenever this root has no layout,
+                # even though external_moved_picture_ids is not.
+                "external_moves_queued_for_review": (
+                    external_moved_picture_ids if self._layout is not None else []
+                ),
+            }
+
         if moved_paths:
             # The thumbnail is stored under sha256(file_path), so the bitmap
             # follows the file rather than being abandoned at the old name.
@@ -876,7 +952,6 @@ class ReferenceFolderScanTask(BaseTask):
             new_paths -= set(moved_paths.values())
 
         # --- Handle removed files ---
-        removed_ids: list[int] = []
         if removed_paths:
             candidates = [
                 existing_by_path[p]
@@ -943,7 +1018,7 @@ class ReferenceFolderScanTask(BaseTask):
             # is queued. Here rather than inside the write: a stat on a hung
             # share would hold up every write.
             mounts = tuple(
-                os.path.normpath(os.path.join(resolved, relative))
+                real_path(os.path.join(resolved, relative))
                 for relative in recorded_mounts | found_mounts
             )
             removals: list[tuple[int, str]] = []
@@ -1029,6 +1104,11 @@ class ReferenceFolderScanTask(BaseTask):
                 session.commit()
                 return deleted
 
+            # Asked again: in a folder replaced by a link during this scan, no
+            # file is where its record says, and nothing was deleted.
+            if removals and self._folder_refused():
+                return report("mount_error")
+
             if removals:
                 # A file at a render's name may be a picture, as on a move above,
                 # and stays. Read before the rows go: one holding a removed
@@ -1068,7 +1148,6 @@ class ReferenceFolderScanTask(BaseTask):
             # listed above so that a picture renamed to one is followed as a
             # move, and are never imported as pictures of their own.
             new_paths = {p for p in new_paths if not is_cached_render(p)}
-        imported_picture_ids: list[int] = []
         if new_paths:
             pending_paths = sorted(new_paths)
             for i in range(0, len(pending_paths), _BUILD_CHUNK_SIZE):
@@ -1084,6 +1163,11 @@ class ReferenceFolderScanTask(BaseTask):
                 self._folder_path,
                 len(imported_picture_ids),
             )
+
+        # Asked again: hashing and importing take long, and the captions of a
+        # folder replaced meanwhile are not this folder's.
+        if self._folder_refused():
+            return report("mount_error")
 
         # --- Handle sidecar changes (and exports) for existing pictures ---
         # For each picture we reconcile the tags sidecar and the description
@@ -1166,8 +1250,16 @@ class ReferenceFolderScanTask(BaseTask):
                     update["read_description"] = pic.description
                 caption_updates.append(update)
 
-        caption_updated_picture_ids: list[int] = []
-        description_updated_picture_ids: list[int] = []
+        # In a folder replaced during the loop above, each caption file looks
+        # deleted, and forgetting it would read it in again over later edits.
+        # The files the loop wrote are recorded for the same reason.
+        refused = bool(caption_updates) and self._folder_refused()
+        if refused:
+            caption_updates = [
+                {"pic_id": u["pic_id"], "read": u["read"], **u["written"]}
+                for u in caption_updates
+                if "written" in u
+            ]
         if caption_updates:
 
             def apply_caption_updates(
@@ -1266,6 +1358,9 @@ class ReferenceFolderScanTask(BaseTask):
                 len(caption_updated_picture_ids),
             )
 
+        if refused:
+            return report("mount_error")
+
         # Clear the one-shot explicit-re-import flag now that a scan has
         # consumed it (same transaction as the status update). A mount_error
         # exit above does NOT clear it, so the explicit intent survives until a
@@ -1275,27 +1370,7 @@ class ReferenceFolderScanTask(BaseTask):
             update_last_scanned=True,
             clear_pending_reimport=is_explicit_import,
         )
-        return {
-            "status": "active",
-            "folder_id": folder_id,
-            "new_count": len(imported_picture_ids),
-            # What was actually deleted, not what merely vanished from the
-            # listing: a repaired or deferred row is neither.
-            "removed_count": len(removed_ids),
-            "caption_updated_count": len(caption_updated_picture_ids),
-            "caption_updated_picture_ids": caption_updated_picture_ids,
-            # The subset whose description was read in, for descriptions_changed.
-            "description_updated_picture_ids": description_updated_picture_ids,
-            "imported_picture_ids": imported_picture_ids,
-            "moved_picture_ids": moved_picture_ids,
-            "external_moved_picture_ids": external_moved_picture_ids,
-            # v1.11 Phase 5: which of those were actually queued for
-            # reconciliation review - empty whenever this root has no layout,
-            # even though external_moved_picture_ids is not.
-            "external_moves_queued_for_review": (
-                external_moved_picture_ids if self._layout is not None else []
-            ),
-        }
+        return report("active")
 
     def _on_disk(self, stored: str) -> str:
         """The walked path for a stored ``Picture.file_path``, inverse of :meth:`_stored`."""
@@ -1390,11 +1465,13 @@ class ReferenceFolderScanTask(BaseTask):
 
         current_path = recorded_sidecar(
             file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
+        ) or resolve_typed_sidecar(
+            file_path, sidecar_type, suffix, self._bound, resolved=True
+        )
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
-                raw = read_caption_text(current_path, self._resolved_path)
+                raw = read_caption_text(current_path, self._bound, resolved=True)
                 if raw is None:
                     return
                 content = raw.strip()
@@ -1431,10 +1508,12 @@ class ReferenceFolderScanTask(BaseTask):
             target = writeback_path(file_path, sidecar_type, suffix, None)
             if target is None:
                 return
-            new_mtime = write_sidecar(target, export_content, self._resolved_path)
+            new_mtime = self._write_sidecar(target, export_content)
             if new_mtime is not None:
-                update[path_key] = target
-                update[mtime_key] = new_mtime
+                written = {path_key: target, mtime_key: new_mtime}
+                update.update(written)
+                # Also apart from what was read, for a scan that stops here.
+                update.setdefault("written", {}).update(written)
 
     def _restore_misread_captions(
         self,
@@ -1476,7 +1555,7 @@ class ReferenceFolderScanTask(BaseTask):
             recorded = recorded_sidecar(file_path, stored_path)
             if recorded is None:
                 continue
-            restored = restore(content, recorded, self._resolved_path)
+            restored = restore(content, recorded, self._bound, resolved=True)
             if restored is None:
                 continue
             update[new_key], edited = restored
@@ -1513,10 +1592,18 @@ class ReferenceFolderScanTask(BaseTask):
             )
             if target is None:
                 continue
-            new_mtime = write_sidecar(target, content, self._resolved_path)
+            new_mtime = self._write_sidecar(target, content)
             if new_mtime is not None:
                 setattr(pic_db, path_key, target)
                 setattr(pic_db, f"{path_key}_mtime", new_mtime)
+
+    def _write_sidecar(self, target: str, content: str) -> float | None:
+        """Write one caption file, inside the place the scan was judged by.
+
+        The library's own folder is not bounded: a folder below it may be a
+        link the owner made, and its pictures' captions are written there.
+        """
+        return write_sidecar(target, content, self._bound, resolved=not self._is_root)
 
     def _carry_thumbnail(
         self,
@@ -1892,16 +1979,22 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        if VideoUtils.is_video_file(file_path):
-            created_at = VideoUtils.extract_created_at_from_file(
-                file_path
-            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        if self._is_root:
+            source = open(file_path, "rb")
         else:
-            with open(file_path, "rb") as fh:
+            source = self._open_picture(file_path)
+        with source as fh:
+            if VideoUtils.is_video_file(file_path):
+                created_at = VideoUtils.extract_created_at_from_handle(
+                    fh, file_path
+                ) or datetime.fromtimestamp(
+                    os.fstat(fh.fileno()).st_mtime, tz=timezone.utc
+                )
+            else:
                 image_bytes = fh.read()
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=file_path
-            )
+                created_at = ImageUtils.extract_created_at_from_metadata(
+                    image_bytes, fallback_file_path=file_path
+                )
 
         width = height = None
         img_format = None
@@ -1969,9 +2062,10 @@ class ReferenceFolderScanTask(BaseTask):
         attach_sidecars(
             pic,
             file_path,
-            self._resolved_path,
+            self._bound,
             plan.tags_suffixes,
             plan.description_suffixes,
+            resolved=True,
         )
 
         return pic
@@ -2075,6 +2169,42 @@ class ReferenceFolderScanTask(BaseTask):
             session.commit()
 
         self._db.run_task(update, priority=DBPriority.LOW)
+
+    def _folder_refused(self) -> bool:
+        """Whether this reference folder may no longer be used as it is on disk.
+
+        It may not when it overlaps a folder of PixlStash's own, or leads
+        anywhere else than it did at the start of this scan. Logs the reason and
+        marks the folder like one on an unplugged drive. While PixlStash's own
+        folders cannot be listed the scan stops too, but the folder is not
+        marked: nothing is known to be wrong with it. The library's own folder
+        is always scanned.
+        """
+        if self._is_root:
+            return False
+        place = real_path(self._resolved_path)
+        if place == self._bound:
+            try:
+                refusal = self._root_refusal(self._folder_path, place)
+            except LibraryRootsUnavailable as exc:
+                logger.warning(
+                    "Reference folder %s: the scan stops, because PixlStash's own "
+                    "folders could not be listed: %s",
+                    self._folder_path,
+                    exc,
+                )
+                return True
+        else:
+            refusal = f"it led to {self._bound} when the scan began, now to {place}"
+        if refusal is None:
+            return False
+        logger.warning(
+            "Reference folder %s is not scanned, and its pictures are kept: %s",
+            self._folder_path,
+            refusal,
+        )
+        self._set_status(ReferenceFolderStatus.MOUNT_ERROR)
+        return True
 
     def _set_status(
         self,
