@@ -23,8 +23,8 @@ from pixlstash.scoring.smart_score import (
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.smart_score_invalidation import (
-    anchor_reset_count,
     anomaly_state_signature,
+    score_reset_count,
 )
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.pixl_logging import get_logger
@@ -77,6 +77,8 @@ class SmartScoreTask(BaseTask):
         if not picture_ids:
             return {"changed_count": 0}
 
+        # Read before the settings below, which are scorer inputs too.
+        resets = score_reset_count()
         apply_thresholds = resolve_anomaly_apply_thresholds(self._vault)
         # The owner's table comes from the hub's user row, never from ``self._db`` -
         # that is the vault, and identity does not live there.
@@ -90,6 +92,7 @@ class SmartScoreTask(BaseTask):
                 picture_ids,
                 apply_thresholds,
                 owner_penalised_tags,
+                resets,
             )
         )
         fetch_s = time.perf_counter() - fetch_start
@@ -149,6 +152,7 @@ class SmartScoreTask(BaseTask):
         candidate_ids: list,
         apply_thresholds: dict | None = None,
         owner_penalised_tags: dict | None = None,
+        resets: int | None = None,
     ):
         """Fetch anchors, candidates, and the scorer config for smart score computation.
 
@@ -173,8 +177,12 @@ class SmartScoreTask(BaseTask):
                 :func:`pixlstash.scoring.smart_score.fetch_anomaly_confidences`.
             owner_penalised_tags: The owner's ``{tag: weight}`` table, resolved from the
                 hub by the caller - ``session`` is a vault one and holds no identity.
+            resets: :func:`score_reset_count` as the caller read it before resolving
+                the two settings above; see :meth:`_input_signature`.
         """
-        before_signature = SmartScoreTask._input_signature(session, candidate_ids)
+        before_signature = SmartScoreTask._input_signature(
+            session, candidate_ids, resets
+        )
 
         good_stmt, bad_stmt = smart_score_anchor_selects(
             Picture.image_embedding, Picture.score
@@ -242,15 +250,20 @@ class SmartScoreTask(BaseTask):
         return good, bad, candidates, scorer_config, before_signature
 
     @staticmethod
-    def _input_signature(session: Session, picture_ids: list) -> dict:
-        """``{picture_id: (anchor resets, anomaly signature, main face megapixels)}``.
+    def _input_signature(
+        session: Session, picture_ids: list, resets: int | None = None
+    ) -> dict:
+        """``{picture_id: (score resets, anomaly signature, main face megapixels)}``.
 
         The scorer inputs another writer can move mid-batch: a rating that moves the
-        anchors (its library-wide reset cannot reach pictures that are still NULL), a
-        tag edit, and face extraction or a face edit (the face sets the resolution
-        term).
+        anchors, a penalised-tag weight change or a tagger offset change (their clears
+        cannot reach pictures that are still NULL), a tag edit, and face extraction or
+        a face edit (the face sets the resolution term). *resets* is
+        :func:`score_reset_count` as read before the batch resolved its settings; left
+        out, it is read now.
         """
-        resets = anchor_reset_count()
+        if resets is None:
+            resets = score_reset_count()
         anomaly = anomaly_state_signature(session, picture_ids)
         faces = fetch_main_face_mpx(session, picture_ids)
         return {pid: (resets, anomaly.get(pid), faces.get(pid)) for pid in picture_ids}

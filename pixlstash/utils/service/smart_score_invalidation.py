@@ -355,6 +355,8 @@ def invalidate_for_penalised_tag_change(
 
     Issued as one bulk UPDATE per tag chunk with an ``IN (subquery)``, so no picture ids
     are round-tripped into Python. Does **not** commit - the caller owns the transaction.
+    When any tag moved, the commit raises :func:`score_reset_count`: the UPDATE cannot
+    reach a picture still NULL in a batch scoring with the old weights.
 
     Args:
         session: Active DB session.
@@ -370,6 +372,9 @@ def invalidate_for_penalised_tag_change(
             "no cached scores cleared."
         )
         return 0
+    event.listen(
+        session, "after_commit", functools.partial(_count_score_reset), once=True
+    )
     cleared = 0
     for chunk in chunked(tags):
         tagged = select(Tag.picture_id).where(func.lower(Tag.tag).in_(chunk))
@@ -417,7 +422,9 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
     old threshold can cross it and must be re-evaluated.
 
     Issued as one bulk UPDATE per tag chunk with an ``IN (subquery)``, so no picture ids are
-    round-tripped into Python. Does **not** commit - the caller owns the transaction.
+    round-tripped into Python. Does **not** commit - the caller owns the transaction. The
+    commit raises :func:`score_reset_count`: the UPDATE cannot reach a picture still NULL
+    in a batch scoring with the old offset.
 
     Args:
         session: Active DB session.
@@ -434,6 +441,9 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
             context,
         )
         return 0
+    event.listen(
+        session, "after_commit", functools.partial(_count_score_reset), once=True
+    )
     cleared = 0
     for chunk in chunked(tags):
         predicted = select(TagPrediction.picture_id).where(
@@ -519,23 +529,25 @@ def anchor_set_signature(session: "Session") -> tuple[tuple, tuple]:
     )
 
 
-_anchor_resets = 0
+_score_resets = 0
 
 
-def anchor_reset_count() -> int:
-    """How many anchor resets this process has committed.
+def score_reset_count() -> int:
+    """How many score resets this process has committed.
 
-    A Smart score batch reads this before it reads the anchors and again in
-    its write transaction. A different value means a reset landed in between,
-    and the reset's ``UPDATE`` could not reach the batch's still-NULL pictures,
-    so the batch must not store what it computed from the old anchors.
+    A reset is an anchor change, a penalised-tag weight change or a tagger
+    threshold offset change. A Smart score batch reads this before it resolves
+    its settings and reads the anchors, and again in its write transaction. A
+    different value means a reset landed in between, and the reset's ``UPDATE``
+    could not reach the batch's still-NULL pictures, so the batch must not
+    store what it computed from the old inputs.
     """
-    return _anchor_resets
+    return _score_resets
 
 
-def _count_anchor_reset(session: "Session") -> None:
-    global _anchor_resets
-    _anchor_resets += 1
+def _count_score_reset(session: "Session") -> None:
+    global _score_resets
+    _score_resets += 1
 
 
 @contextmanager
@@ -546,7 +558,7 @@ def invalidate_on_anchor_change(session: "Session", *, context: str):
     snapshots again. Only when the two differ does it clear the library's
     smart scores: a rating that leaves both anchor lists as they were cannot
     change any score (#2875). The caller commits, so the reset shares the
-    rating's transaction, and the commit raises :func:`anchor_reset_count`.
+    rating's transaction, and the commit raises :func:`score_reset_count`.
 
     Args:
         session: Active DB session.
@@ -569,7 +581,7 @@ def invalidate_on_anchor_change(session: "Session", *, context: str):
         # same function again does not re-arm a ``once`` listener that has
         # fired, and one session can commit several resets.
         event.listen(
-            session, "after_commit", functools.partial(_count_anchor_reset), once=True
+            session, "after_commit", functools.partial(_count_score_reset), once=True
         )
         outcome["reset"] = True
 
