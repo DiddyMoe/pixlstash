@@ -115,6 +115,7 @@ from pixlstash.hub.workflow_group_writes import (
     restore_manual_workflow,
     snapshot_manual_workflow,
     is_parameter_address,
+    move_addresses,
     read_changes,
     waiting_counts,
     write_changes,
@@ -242,6 +243,7 @@ from pixlstash.studio_figures import extra as figure_extra
 from pixlstash.studio_figures import graphs as figure_graphs
 from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.services import workflow_run_service as run_service
+from pixlstash.services.workflow_addresses import follow_addresses, followed
 from pixlstash.services.workflow_card_service import (
     BASE_MODEL_KINDS,
     BEST_SCORE,
@@ -251,6 +253,8 @@ from pixlstash.services.workflow_card_service import (
     SHELF_MODEL_GONE,
     SHELF_MODEL_UNNAMED,
     DefaultRecipe,
+    addresses_at,
+    addresses_between,
     converted_manual_document,
     read_grid,
     slot_kind,
@@ -7276,8 +7280,12 @@ def create_router(server) -> APIRouter:
         addressed: bool,
         bindings: list | None = None,
         object_info: dict | None = None,
+        version: int | None = None,
     ) -> list[CardInput]:
         """The picture inputs in *graph*, with the workflow's stored setup over them.
+
+        *version* is the earlier version *graph* is of, ``None`` for the
+        current one: the setup is addressed on that one.
 
         A graph that will not reduce has nothing addressable in it. That is a
         400 only when the request ADDRESSED an input (``_apply_addressed``'s
@@ -7291,6 +7299,17 @@ def create_router(server) -> APIRouter:
             if library_uuid and workflow_id
             else []
         )
+        if stored and version is not None:
+            by_address = {f"{r['slot_label']}/{r['input_name']}": r for r in stored}
+            stored = [
+                {**row, "slot_label": label, "input_name": name}
+                for (label, _, name), row in (
+                    (address.rpartition("/"), row)
+                    for address, row in followed(
+                        by_address, addresses_at(hub, workflow_id, version)[1]
+                    ).items()
+                )
+            ]
         try:
             inputs = card_input_modes(
                 graph,
@@ -7632,7 +7651,7 @@ def create_router(server) -> APIRouter:
         Matched by address and nothing else. A loader's label comes from
         what feeds it, which is nothing, so a lone input keeps its address on
         every topology of the workflow; loaders told apart by what they feed
-        (`_picture_input_labels`) can lose theirs on another topology, and are
+        (`picture_input_labels`) can lose theirs on another topology, and are
         then not guessed between.
         """
         graph = _embedded_graph(picture_id, object_info)
@@ -8559,6 +8578,7 @@ def create_router(server) -> APIRouter:
                 bool(requested),
                 source.bindings,
                 object_info,
+                as_of,
             )
             reached_inputs = True
             addressed.update(item.address for item in card_inputs)
@@ -11037,6 +11057,7 @@ def create_router(server) -> APIRouter:
         bindings: list | None,
         object_info: dict,
         comfyui_url: str,
+        version: int | None = None,
     ) -> dict[str, int]:
         """``{node_id: picture id}`` for each ``LoadImage`` of *graph* whose
         picture this library is known to hold.
@@ -11066,7 +11087,7 @@ def create_router(server) -> APIRouter:
                 if content:
                     wanted[str(node_id)] = content
         for item in _card_inputs(
-            _hub(), workflow_id, graph, False, bindings, object_info
+            _hub(), workflow_id, graph, False, bindings, object_info, version
         ):
             if item.mode == "fixed" and item.pixel_sha:
                 wanted.update(dict.fromkeys(item.node_ids, item.pixel_sha))
@@ -11179,6 +11200,7 @@ def create_router(server) -> APIRouter:
         object_info: dict | None,
         filled: dict[str, int] | None = None,
         trial: bool = False,
+        version: int | None = None,
     ) -> list[dict]:
         """Swap ComfyUI-PixlStash nodes into *graph* for opening in ComfyUI.
 
@@ -11203,6 +11225,9 @@ def create_router(server) -> APIRouter:
 
         *trial* swaps only to see which nodes would be (:func:`_shelf_only`),
         so a stand-in names the shelf: a read must not make its id.
+
+        *version* is the earlier version *graph* is of, ``None`` for the
+        current one.
         """
         if not object_info:
             return []
@@ -11228,6 +11253,7 @@ def create_router(server) -> APIRouter:
                     bindings,
                     object_info,
                     _comfyui_url(_user(request)),
+                    version,
                 ),
                 **(filled or {}),
             }
@@ -15276,7 +15302,12 @@ def create_router(server) -> APIRouter:
         workflow_id = _require_workflow(hub, workflow_id).workflow_id
         try:
             with hub.transaction() as conn:
-                workflow_versions.restore_version(conn, workflow_id, version)
+                now = workflow_versions.restore_version(conn, workflow_id, version)
+                move_addresses(
+                    conn,
+                    workflow_id,
+                    *addresses_between(hub, workflow_id, now - 1, now),
+                )
         except workflow_versions.UnreadableVersion as exc:
             # Kept, but not a document: said as that, not as "no such version".
             raise HTTPException(
@@ -15329,7 +15360,12 @@ def create_router(server) -> APIRouter:
         _require_version_read(source, version)
         own_nodes = deepcopy(graph)
         _with_pack_nodes(
-            request, workflow.workflow_id, graph, source.bindings, object_info
+            request,
+            workflow.workflow_id,
+            graph,
+            source.bindings,
+            object_info,
+            version=version,
         )
         opening = _hold_run_opening(
             workflow.workflow_id,
@@ -15380,17 +15416,22 @@ def create_router(server) -> APIRouter:
                     inputs[name] = kept[name]
 
     def _parameters_a_graph_changes(
-        recipe: DefaultRecipe | None, graph: dict, run_only: set[tuple[str, str]]
+        recipe: DefaultRecipe | None,
+        before: dict,
+        graph: dict,
+        run_only: set[tuple[str, str]],
     ) -> list[tuple[Default, object]]:
         """``[(parameter, the value graph holds)]`` where that is another.
 
         Against the default recipe, which is what the graph was opened with:
-        the value typed for a parameter, else the one read for it. Addressed
-        as a run addresses them (``_apply_addressed``). A wired input holds
+        the value typed for a parameter, else the one read for it. That one is
+        addressed on *before*, the graph this one replaces, so it is followed
+        to the same input here (``follow_addresses``). A wired input holds
         no value, and *run_only* (prompt, seed) is no parameter of a workflow.
         """
         if recipe is None or not recipe.values:
             return []
+        before, graph = (with_stock_loaders(_hub(), g) for g in (before, graph))
         try:
             labels, core = _graph_labels(graph, "parameters")
         except HTTPException as exc:
@@ -15416,10 +15457,15 @@ def create_router(server) -> APIRouter:
                     for label in names:
                         holds.setdefault((label, name), []).append(value)
         changed = []
+        follow = follow_addresses(before, graph)
         for default in recipe.values:
+            address = follow(f"{default.slot_label}/{default.input_name}")
+            if address is None:
+                continue
+            label, _, name = address.rpartition("/")
             other = [
                 value
-                for value in holds.get((default.slot_label, default.input_name), [])
+                for value in holds.get((label, name), [])
                 if value != default.value
             ]
             if other:
@@ -15864,13 +15910,17 @@ def create_router(server) -> APIRouter:
                         if d.provenance == EDITED
                     ],
                 )
-                # Each also as it opens with ComfyUI-PixlStash nodes in it
-                # (`pixlstash_nodes`): saved untouched, that is this graph too.
-                with_pack_nodes = [deepcopy(before.graph), deepcopy(opened)]
-                for candidate in with_pack_nodes:
-                    _with_pack_nodes(
-                        request, workflow_id, candidate, before.bindings, object_info
-                    )
+                # What a save that changes nothing sends, with the prompt and
+                # seed put back as in *graph*. Not the stored graph as well: a
+                # parameter set back to its value there is a change of the one
+                # the owner typed. And as it opens with ComfyUI-PixlStash
+                # nodes in it (`pixlstash_nodes`): untouched, that is it too.
+                untouched = deepcopy(opened)
+                run_service.keep_run_inputs(untouched, before.graph, object_info)
+                with_pack_nodes = deepcopy(untouched)
+                _with_pack_nodes(
+                    request, workflow_id, with_pack_nodes, before.bindings, object_info
+                )
 
                 # As the canvas writes numbers: what was opened has been
                 # through ComfyUI's page, and a default the swap wrote as
@@ -15879,11 +15929,13 @@ def create_router(server) -> APIRouter:
                     return workflow_inbox.content_hash(_as_a_canvas_writes(document))
 
                 unchanged = content(graph) in {
-                    content(candidate)
-                    for candidate in (before.graph, opened, *with_pack_nodes)
+                    content(untouched),
+                    content(with_pack_nodes),
                 }
                 if not unchanged:
-                    changed = _parameters_a_graph_changes(recipe, graph, run_only)
+                    changed = _parameters_a_graph_changes(
+                        recipe, before.graph, graph, run_only
+                    )
         except RecursionError as exc:
             logger.warning(
                 "A graph sent to save over workflow %s nests too deeply to read: %s",
