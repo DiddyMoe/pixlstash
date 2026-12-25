@@ -66,6 +66,7 @@ from pixlstash.services.model_mover import (
     file_digest,
     file_signature,
     is_still_listed,
+    make_folders,
     publish_no_clobber,
     require_as_planned,
     require_space,
@@ -206,7 +207,7 @@ class RunImporter:
             # Containment was checked against the destination above, so this
             # cannot create a folder outside it. Made only after every check has
             # passed, so a refused batch leaves nothing behind.
-            os.makedirs(os.path.join(destination, subfolder), exist_ok=True)
+            make_folders(os.path.join(destination, subfolder), run_dir)
 
         report = ImportReport(run_name=run.name)
         report.stack_id = stack_id or self._create_stack(run.name)
