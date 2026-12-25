@@ -22,7 +22,6 @@ from pixlstash.db_models.reference_folder import (
 )
 from pixlstash.db_models.tag import (
     Tag,
-    TAG_PENDING_SENTINEL,
     description_caption_content,
     is_tag_sentinel,
 )
@@ -57,9 +56,11 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_E
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
+    in_library_data_folder,
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    library_data_folders,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -70,15 +71,21 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within, real_path
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    path_is_within,
+    real_path,
+)
 from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
     open_reference_picture,
-    validate_reference_root,
+    stored_root_refusal,
 )
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
@@ -148,29 +155,6 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     return (
         sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
     )
-
-
-def _merged_with_own_tags(
-    session: Session, picture_id: int, file_tags: list[str]
-) -> list[str]:
-    """*file_tags* added to the picture's own tags, which all stay.
-
-    For a caption file the picture never tracked. With the library's tags
-    switch off, the root indexes a picture without recording the file beside
-    it, and the tagger and the owner tag it. Switching tags on later must not
-    swap those tags for the file's. The pending-tag sentinel is not one of the
-    picture's own tags: a file with tags still stands in for the tagger, as on
-    first indexing.
-    """
-    own = [
-        tag
-        for tag in session.exec(select(Tag.tag).where(Tag.picture_id == picture_id))
-        if tag and not is_tag_sentinel(tag)
-    ]
-    if not own:
-        return file_tags
-    seen = set(own)
-    return own + [tag for tag in file_tags if tag not in seen]
 
 
 class ReferenceFolderScanTask(BaseTask):
@@ -273,9 +257,10 @@ class ReferenceFolderScanTask(BaseTask):
         )
         # ``Vault.reference_root_refusal``: why the folder may not be used now.
         # Without a vault, the same folders are protected as above.
+        own = [database.image_root]
         self._root_refusal = root_refusal or (
-            lambda _, place=None: validate_reference_root(
-                resolved_path, lambda: [database.image_root], place
+            lambda _, place=None: stored_root_refusal(
+                resolved_path, own, lambda: own, place
             )
         )
         # Files the watcher saw change since the folder's last scan; see
@@ -407,6 +392,7 @@ class ReferenceFolderScanTask(BaseTask):
                 skip_dirs |= {
                     os.path.join(resolved, name) for name in _ROOT_INTERNAL_DIRS
                 }
+                skip_dirs |= library_data_folders(resolved)
             detected = detect_folder_suffixes(
                 resolved, skip_dirs=skip_dirs, bound=self._bound
             )
@@ -501,8 +487,10 @@ class ReferenceFolderScanTask(BaseTask):
                     or is_hidden_entry(name)
                     or (
                         self._is_root
-                        and root == resolved
-                        and name in _ROOT_INTERNAL_DIRS
+                        and (
+                            (root == resolved and name in _ROOT_INTERNAL_DIRS)
+                            or in_library_data_folder(full, resolved)
+                        )
                     )
                 ):
                     unscanned_roots.append(full)
@@ -1089,7 +1077,7 @@ class ReferenceFolderScanTask(BaseTask):
                         len(locked),
                         sorted(locked),
                     )
-                deleted: list[int] = []
+                doomed: list[Picture] = []
                 for pic_id, seen_path in decisions:
                     if pic_id in locked:
                         continue
@@ -1106,8 +1094,11 @@ class ReferenceFolderScanTask(BaseTask):
                             pic.file_path,
                         )
                         continue
+                    doomed.append(pic)
+                deleted = [pic.id for pic in doomed]
+                clear_links_to_source_pictures(session, deleted)
+                for pic in doomed:
                     session.delete(pic)
-                    deleted.append(pic_id)
                 session.commit()
                 return deleted
 
@@ -1325,28 +1316,24 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description_file_mtime = u["description_file_mtime"]
                         if "new_description" in u:
                             # Presence, not truthiness: the key is set only after
-                            # a successful read, and None there is the owner
+                            # a successful read, and "" there is the owner
                             # having emptied a sidecar this picture tracks.
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
                         if "new_tags" in u:
-                            tags = u["new_tags"]
-                            if u.get("merge_tags"):
-                                tags = _merged_with_own_tags(session, u["pic_id"], tags)
-                            # Replace tags - an empty list means all tags were removed.
-                            session.exec(
-                                delete(Tag).where(Tag.picture_id == u["pic_id"])
+                            # Replace tags - an empty list means all tags were
+                            # removed. A caption file the picture never tracked
+                            # only adds: with the library's tags switch off, the
+                            # root indexes a picture without recording the file
+                            # beside it, and the tagger and the owner tag it.
+                            # Switching tags on later must not swap those tags
+                            # for the file's.
+                            replace_tags_from_caption_file(
+                                session,
+                                u["pic_id"],
+                                u["new_tags"],
+                                keep_own=bool(u.get("merge_tags")),
                             )
-                            if tags:
-                                session.add_all(
-                                    [Tag(picture_id=u["pic_id"], tag=t) for t in tags]
-                                )
-                            else:
-                                session.add(
-                                    Tag(
-                                        picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
-                                    )
-                                )
                         self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
                     session.flush()
@@ -1465,8 +1452,8 @@ class ReferenceFolderScanTask(BaseTask):
         already had. The root reconciles per kind, not per folder: with
         descriptions on and tags off, a prompt ``.txt`` beside a managed
         picture is not the tag set. A file that will not open is left for the
-        next pass rather than imported as empty, and an empty file the picture
-        was not already tracking is nothing to import, not a cleared caption.
+        next pass rather than imported as empty, and an empty file other than
+        the one the picture tracks is nothing to import, not a cleared caption.
         """
         if self._is_root and not sync:
             return
@@ -1486,7 +1473,10 @@ class ReferenceFolderScanTask(BaseTask):
                 if raw is None:
                     return
                 content = raw.strip()
-                if not content and stored_path is None:
+                # An empty file is a clear only when it is the one the picture
+                # tracks: another one, found because that file is gone, was
+                # never read in.
+                if not content and current_path != stored_path:
                     return
                 update[path_key] = current_path
                 update[mtime_key] = current_mtime
@@ -1500,7 +1490,10 @@ class ReferenceFolderScanTask(BaseTask):
                         # indexing, so a new file there is a reset (#1361).
                         update["merge_tags"] = True
                 else:
-                    update["new_description"] = content or None
+                    # Empty only when the picture tracks this file: an emptied
+                    # one is a cleared description, not NULL ("caption it
+                    # again"), and PixlStash writes one for a clear.
+                    update["new_description"] = content
             return
 
         # No sidecar on disk. Drop a stale stored reference (keep the DB data).
@@ -1956,26 +1949,18 @@ class ReferenceFolderScanTask(BaseTask):
             for pic in pictures_batch:
                 session.refresh(pic)
 
-            sidecar_tags_to_add = []
-            sentinel_tags_to_add = []
             imported_ids: list[int] = []
+            tags_to_add: list[Tag] = []
             for pic in pictures_batch:
-                if pic.id is not None:
-                    imported_ids.append(int(pic.id))
                 if pic.id is None:
                     continue
-                for tag_str in self._plan().tags_to_write(
-                    getattr(pic, "_sidecar_tags", None)
-                ):
-                    target = (
-                        sentinel_tags_to_add
-                        if tag_str == TAG_PENDING_SENTINEL
-                        else sidecar_tags_to_add
-                    )
-                    target.append(Tag(picture_id=pic.id, tag=tag_str))
+                imported_ids.append(int(pic.id))
+                tags_to_add += self._plan().tag_rows(
+                    pic.id, getattr(pic, "_sidecar_tags", None)
+                )
 
-            if sidecar_tags_to_add or sentinel_tags_to_add:
-                session.add_all(sidecar_tags_to_add + sentinel_tags_to_add)
+            if tags_to_add:
+                session.add_all(tags_to_add)
                 session.commit()
             return imported_ids
 
@@ -1997,11 +1982,17 @@ class ReferenceFolderScanTask(BaseTask):
         else:
             source = self._open_picture(file_path)
         with source as fh:
-            image_bytes = fh.read()
-
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=file_path
-        )
+            if VideoUtils.is_video_file(file_path):
+                created_at = VideoUtils.extract_created_at_from_handle(
+                    fh, file_path
+                ) or datetime.fromtimestamp(
+                    os.fstat(fh.fileno()).st_mtime, tz=timezone.utc
+                )
+            else:
+                image_bytes = fh.read()
+                created_at = ImageUtils.extract_created_at_from_metadata(
+                    image_bytes, fallback_file_path=file_path
+                )
 
         width = height = None
         img_format = None
@@ -2180,16 +2171,27 @@ class ReferenceFolderScanTask(BaseTask):
     def _folder_refused(self) -> bool:
         """Whether this reference folder may no longer be used as it is on disk.
 
-        It may not when it leads into a folder of PixlStash's own, or anywhere
-        else than it did at the start of this scan. Logs the reason and marks
-        the folder like one on an unplugged drive. The library's own folder is
-        always scanned.
+        It may not when it overlaps a folder of PixlStash's own, or leads
+        anywhere else than it did at the start of this scan. Logs the reason and
+        marks the folder like one on an unplugged drive. While PixlStash's own
+        folders cannot be listed the scan stops too, but the folder is not
+        marked: nothing is known to be wrong with it. The library's own folder
+        is always scanned.
         """
         if self._is_root:
             return False
         place = real_path(self._resolved_path)
         if place == self._bound:
-            refusal = self._root_refusal(self._folder_path, place)
+            try:
+                refusal = self._root_refusal(self._folder_path, place)
+            except LibraryRootsUnavailable as exc:
+                logger.warning(
+                    "Reference folder %s: the scan stops, because PixlStash's own "
+                    "folders could not be listed: %s",
+                    self._folder_path,
+                    exc,
+                )
+                return True
         else:
             refusal = f"it led to {self._bound} when the scan began, now to {place}"
         if refusal is None:

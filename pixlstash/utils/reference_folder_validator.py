@@ -345,13 +345,8 @@ def replaced_root_refusal(
     """
     if not leads_elsewhere(folder, place):
         return None
-    for own in data_folders:
-        if folder_holding(place, [own]) or folder_holding(own, [place]):
-            return (
-                f"The path is a link to {place}, which overlaps a folder PixlStash "
-                f"keeps its own files in ({own})."
-            )
-    return None
+    refusal = own_folder_refusal(place, data_folders)
+    return f"The path is a link to {place}. {refusal}" if refusal else None
 
 
 def validate_reference_root(
@@ -375,8 +370,7 @@ def validate_reference_root(
     its own files in, or to one that contains such a folder: whoever can write
     beside a reference folder could otherwise replace it with a link and have
     the library, the settings or the hub read as reference pictures. A folder
-    the owner registered inside the settings folder leads nowhere else and is
-    still read.
+    that leads nowhere else is judged by :func:`stored_root_refusal`.
 
     Args:
         path: The candidate, or the stored path.
@@ -398,6 +392,30 @@ def validate_reference_root(
     if error or data_folders is None or not leads_elsewhere(path, real):
         return error
     return replaced_root_refusal(path, real, data_folders())
+
+
+def stored_root_refusal(
+    folder: str,
+    own_folders: Iterable[str],
+    data_folders: Callable[[], Iterable[str]],
+    place: str | None = None,
+) -> str | None:
+    """Why a stored reference folder may not be used now, or ``None``.
+
+    A folder that overlaps one of *own_folders* is refused, link or not. A
+    folder that leads to another place is also refused when that place overlaps
+    one of *data_folders*, which adds the folder of ``server-config.json``: with
+    a custom one, reference folders are often registered beside it.
+
+    Args:
+        folder: The reference folder, as it is looked up on this disk.
+        own_folders: ``Vault.own_folders``.
+        data_folders: ``Vault.data_folders``, read only for a link.
+        place: See :func:`validate_reference_root`.
+    """
+    return validate_reference_root(folder, data_folders, place) or own_folder_refusal(
+        folder if place is None else place, own_folders
+    )
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
@@ -515,6 +533,28 @@ def _is_below(path: str, folder: str) -> bool:
     (``E:\\``) already ends in one, and a second one matched nothing.
     """
     return path.startswith(os.path.join(folder, ""))
+
+
+def own_folder_refusal(path: str, own_folders: Iterable[str]) -> str | None:
+    """Refuse a reference folder that overlaps a folder PixlStash keeps its files in.
+
+    Compared where *path* leads, so a reference folder that was replaced by a
+    link after it was added is judged by its target: a link into the hub or
+    config folder would otherwise serve and index PixlStash's own files. Both
+    ways round are asked of :func:`folder_holding`, as for a single link, so a
+    folder in other letter case and a whole drive are found too.
+
+    Args:
+        path: The reference folder. Any shape; resolved here.
+        own_folders: PixlStash's own folders (``Vault.own_folders``).
+
+    Returns:
+        An error message, or ``None`` when *path* overlaps none of them.
+    """
+    for own in own_folders:
+        if folder_holding(path, [own]) or folder_holding(own, [path]):
+            return f"It overlaps a folder PixlStash keeps its own files in ({own})."
+    return None
 
 
 def validate_reference_folder_conflicts(

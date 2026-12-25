@@ -1,6 +1,6 @@
-- Fixed: a reference folder that is replaced by a link into a library's folder
-  or PixlStash's own settings or data folder is no longer scanned, watched,
-  served, shared or exported, so whoever can write beside the reference folder
-  cannot expose those files. Its pictures keep their records until the folder is
-  put back, and the log says why it is skipped. A link to anywhere else still
-  works.
+- Fixed: a reference folder that is replaced by a link into a library or into
+  PixlStash's own folders is now left alone everywhere, not only by the scan and
+  when a picture is opened. Its caption files are not read or written, it cannot
+  be moved, and its pictures keep their records until the folder is put back.
+  The folder of a settings file you chose yourself is protected as well. A link
+  to anywhere else still works.

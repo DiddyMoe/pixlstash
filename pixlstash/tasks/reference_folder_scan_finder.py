@@ -20,9 +20,10 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import root_import_answered
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
+    stored_root_refusal,
     validate_reference_folder_accessible,
-    validate_reference_root,
 )
 
 logger = get_logger(__name__)
@@ -87,9 +88,10 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._revoke_removed = revoke_removed
         self._open_picture = open_picture
         self._path_mapper = path_mapper
+        own = [database.image_root]
         self._root_refusal = root_refusal or (
-            lambda folder, place=None: validate_reference_root(
-                path_mapper.resolve(folder), lambda: [database.image_root], place
+            lambda folder, place=None: stored_root_refusal(
+                path_mapper.resolve(folder), own, lambda: own, place
             )
         )
         self._image_root = os.path.abspath(image_root) if image_root else None
@@ -179,10 +181,20 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             # 1. Resolve host→container mapping.
             resolved = self._path_mapper.resolve(rf.folder)
 
-            # 2. Refuse a folder that may not be a reference root, or that was
-            # replaced by a link into PixlStash's own folders since it was
-            # added. Its pictures keep their records, as on an unplugged drive.
-            refusal = self._root_refusal(rf.folder)
+            # 2. Refuse a folder that may not be a reference root, or that
+            # overlaps PixlStash's own folders, by a link that replaced it since
+            # it was added or without one. Its pictures keep their records, as
+            # on an unplugged drive.
+            try:
+                refusal = self._root_refusal(rf.folder)
+            except LibraryRootsUnavailable as exc:
+                logger.warning(
+                    "Not scanning reference folder %s: PixlStash's own folders "
+                    "could not be listed: %s",
+                    rf.folder,
+                    exc,
+                )
+                continue
             if refusal:
                 logger.warning(
                     "Reference folder %s (resolved: %s) is not scanned: %s",
