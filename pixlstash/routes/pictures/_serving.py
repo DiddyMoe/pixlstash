@@ -148,10 +148,11 @@ def derived_render(
         # Turned FIRST, so anything composited below lands the right
         # way up. `exif_transposed` also drops the orientation tag it
         # has just applied, so the result cannot be turned twice.
-        # One frame for a HEIC sent as a JPEG, and for a watermark,
-        # which is drawn on the first frame only.
+        # One frame for a format sent as another one (the pages of a TIFF are
+        # no animation), and for a watermark, which is drawn on the first
+        # frame only.
         later_frames = {}
-        if turn and not (is_heic or watermark):
+        if turn and not (transcode_to or watermark):
             pil_img, later_frames = exif_transposed_frames(pil_img)
         elif turn:
             pil_img = exif_transposed(pil_img)
