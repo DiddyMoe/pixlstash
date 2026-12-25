@@ -1599,7 +1599,8 @@ class ReferenceFolderScanTask(BaseTask):
         def store(session: Session, rows: list[tuple[int, str, str, int]]) -> set[int]:
             stored: set[int] = set()
             for pic_id, read_path, pixel_sha, size_bytes in rows:
-                pic = session.get(Picture, pic_id)
+                with session.no_autoflush:
+                    pic = session.get(Picture, pic_id)
                 # Checked at the write, so a picture binned or repointed by
                 # another writer since the scan read it is left alone.
                 if pic is None or pic.deleted or pic.file_path != read_path:
