@@ -1,0 +1,1 @@
+- Fixed: a new edit in a reference folder no longer gets the name of an older edit whose file was deleted outside PixlStash. This gave two pictures for one file.
