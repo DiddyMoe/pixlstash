@@ -198,14 +198,6 @@ def win32() -> types.SimpleNamespace:
             ctypes.c_wchar_p,
             dword,
         ),
-        GetShortPathNameW=bind(
-            kernel32,
-            "GetShortPathNameW",
-            dword,
-            ctypes.c_wchar_p,
-            ctypes.c_wchar_p,
-            dword,
-        ),
         CoCreateInstance=bind(
             ole32,
             "CoCreateInstance",

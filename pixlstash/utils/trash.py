@@ -62,7 +62,6 @@ _COPYENGINE_S_NOT_HANDLED = 0x00270003
 # error that says the same: ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION.
 _COPYENGINE_AS_WIN32 = {0x80270021: 5, 0x80270022: 5, 0x80270027: 32, 0x80270028: 32}
 
-_MAX_PATH = 260
 _GIB = 1 << 30
 _BIN_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
 
@@ -186,7 +185,7 @@ def _deletion_sink() -> _DeletionSink:
 def _recycle(path: str) -> None:
     """Put *path* in the Recycle Bin, or raise and leave it in place."""
     info = os.lstat(path)
-    shell_path = _shell_path(strip_windows_namespace(os.path.abspath(path)))
+    shell_path = strip_windows_namespace(os.path.abspath(path))
     # The shell flags a single file as recyclable whatever its size, and then
     # deletes it when the bin is smaller. A folder it judges by its contents.
     capacity = _bin_capacity(shell_path)
@@ -284,18 +283,6 @@ def _call(com_object: ctypes.c_void_p, slot: int, *args) -> int:
     vtable = ctypes.cast(com_object, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))
     method = _FUNCTYPE(ctypes.c_int32, ctypes.c_void_p, *map(type, args))
     return method(vtable[0][slot])(com_object, *args)
-
-
-def _shell_path(path: str) -> str:
-    """*path* as the shell takes it: over 260 characters, by its short names."""
-    if len(path) < _MAX_PATH:
-        return path
-    unc = path.startswith("\\\\")
-    extended = "\\\\?\\UNC" + path[1:] if unc else "\\\\?\\" + path
-    short = ctypes.create_unicode_buffer(len(extended) + 1)
-    if not win32().GetShortPathNameW(extended, short, len(short)):
-        return path
-    return strip_windows_namespace(short.value)
 
 
 def _bin_capacity(path: str) -> int | None:
