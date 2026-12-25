@@ -7373,7 +7373,10 @@ and updates `file_path` on the existing row instead.
   description already on the picture is kept, and a picture in a locked set
   keeps its own name, date and captions). The scan's row is one outside the
   Scrapheap with the same path, hash and size; a row that shares only the path
-  belongs to an earlier file of that name and is left alone.
+  belongs to an earlier file of that name and is left alone. An edit written
+  beside a reference-folder picture takes the first `{stem}_edit{n}{ext}` that
+  neither a file nor a row holds (`indexed_edit_paths_in_session`), because a
+  row outlives a file deleted outside PixlStash.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
