@@ -303,12 +303,12 @@ class FullRestoreMixin:
         # 2a. The copy becomes the library: its pictures are looked for where
         # their files are now, no directory may have two folders, and no folder
         # may lose a mount point or the protection of its originals.
-        self._follow_live_files(upgraded_snapshot, installs_folders=True)
+        taken_ids = self._follow_live_files(upgraded_snapshot, installs_folders=True)
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
         missing_ids, total_pictures = self._find_missing_file_ids(
-            upgraded_snapshot, vault_root
+            upgraded_snapshot, vault_root, taken_ids
         )
         report.missing_files_count = len(missing_ids)
         if missing_ids:
@@ -1036,13 +1036,15 @@ class FullRestoreMixin:
         )
 
     def _find_missing_file_ids(
-        self, abs_snapshot: str, vault_root: str
+        self, abs_snapshot: str, vault_root: str, taken_ids: set[int]
     ) -> tuple[list[int], int]:
         """Return Picture IDs from the snapshot whose files are absent on disk.
 
         Args:
             abs_snapshot: Absolute path to the (possibly upgraded) snapshot.
             vault_root: Root directory of the vault image files.
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
 
         Returns:
             Tuple of (missing_ids, total_picture_count) so the caller can
@@ -1080,7 +1082,9 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots, mounts):
+                            if pic.id in taken_ids or picture_file_is_gone(
+                                resolved, roots, mounts
+                            ):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(
