@@ -11087,6 +11087,7 @@ def create_router(server) -> APIRouter:
             data, _ext = _download_comfyui_image(
                 comfyui_url,
                 {"filename": filename, "subfolder": subfolder, "type": folder},
+                timeout_s=0,
             )
         except HTTPException as exc:
             logger.info(
