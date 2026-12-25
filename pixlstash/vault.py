@@ -2554,7 +2554,8 @@ class Vault:
             described_ids = result.get("description_updated_picture_ids") or []
             if described_ids:
                 self.notify(
-                    EventType.CHANGED_DESCRIPTIONS, {"picture_ids": described_ids}
+                    EventType.CHANGED_DESCRIPTIONS,
+                    {"picture_ids": described_ids, "history_unchanged": True},
                 )
             return
 
@@ -2595,6 +2596,7 @@ class Vault:
                             "picture_ids": sorted(ids),
                             "fields": ["smart_score"],
                             "origin_client_id": origin,
+                            "history_unchanged": True,
                         },
                     )
                 remaining = int(
@@ -2620,7 +2622,11 @@ class Vault:
                         # smart_score; under any other sort this change is invisible.
                         self.notify(
                             EventType.CHANGED_PICTURES,
-                            {"picture_ids": drain_ids, "fields": ["smart_score"]},
+                            {
+                                "picture_ids": drain_ids,
+                                "fields": ["smart_score"],
+                                "history_unchanged": True,
+                            },
                         )
                     else:
                         logger.debug(
@@ -2695,6 +2701,7 @@ class Vault:
                         "picture_ids": picture_ids,
                         "change_kind": "updated",
                         "fields": ["faces"],
+                        "history_unchanged": True,
                     },
                 )
             return
@@ -2775,7 +2782,8 @@ class Vault:
             self._notify_worker_ids_processed(TaskType.DESCRIPTION, changed)
             picture_ids = [pic_id for _, pic_id, _, _ in changed]
             self.notify(
-                EventType.CHANGED_DESCRIPTIONS, picture_ids if picture_ids else None
+                EventType.CHANGED_DESCRIPTIONS,
+                {"picture_ids": picture_ids, "history_unchanged": True},
             )
             return
 
@@ -2791,6 +2799,7 @@ class Vault:
                         "picture_ids": picture_ids,
                         "change_kind": "updated",
                         "fields": ["ocr_text"],
+                        "history_unchanged": True,
                     },
                 )
             return
@@ -2961,7 +2970,10 @@ class Vault:
             self._changed_tags_pending_ids.clear()
             self._changed_tags_flush_timer = None
         if pending_ids:
-            self.notify(EventType.CHANGED_TAGS, pending_ids)
+            self.notify(
+                EventType.CHANGED_TAGS,
+                {"picture_ids": pending_ids, "history_unchanged": True},
+            )
 
     def _planner_attr_current_value(self, cls: type, object_id: int, attr: str):
         def fetch(session: Session):
