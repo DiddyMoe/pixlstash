@@ -5342,7 +5342,7 @@ def test_full_restore_paths_open_snapshots_through_the_shared_engine_helper(serv
     full_mod.snapshot_engine = _counting
     try:
         # Site 1: the missing-file scan.
-        svc._find_missing_file_ids(legacy_abs, server.vault.image_root)
+        svc._find_missing_file_ids(legacy_abs, server.vault.image_root, set())
         assert len(calls) == 1, (
             f"_find_missing_file_ids did not open the snapshot through "
             f"snapshot_engine: {calls}"
