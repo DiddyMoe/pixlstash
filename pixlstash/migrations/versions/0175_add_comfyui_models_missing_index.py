@@ -8,8 +8,8 @@ the probe of ``MissingComfyUIExtractionFinder`` when the vault has no hub, and
 with or without one. Same shape and column order as ``0095``. Declared on the
 model too, so the create is guarded on the index name.
 
-Revision ID: 0174_add_comfyui_models_missing_index
-Revises: 0173_add_undesired_tags
+Revision ID: 0175_add_comfyui_models_missing_index
+Revises: 0174_add_tag_source
 Create Date: 2026-12-10
 """
 
@@ -19,8 +19,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0174_add_comfyui_models_missing_index"
-down_revision: Union[str, None] = "0173_add_undesired_tags"
+revision: str = "0175_add_comfyui_models_missing_index"
+down_revision: Union[str, None] = "0174_add_tag_source"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
