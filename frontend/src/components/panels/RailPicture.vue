@@ -259,7 +259,7 @@
         <template v-for="row in properties" :key="row.label">
           <dt>{{ row.label }}</dt>
           <dd v-if="row.folder && !isReadOnly" class="rail-picture__file">
-            <span
+            <span :class="{ 'rail-picture__name': row.name }"
               >{{ row.value
               }}<Tooltip v-if="row.path" :text="row.path" activator="parent"
             /></span>
@@ -273,7 +273,9 @@
               <v-icon size="16">mdi-folder-open-outline</v-icon>
             </button>
           </dd>
-          <dd v-else>{{ row.value }}</dd>
+          <dd v-else :class="{ 'rail-picture__name': row.name }"
+            >{{ row.value }}</dd
+          >
         </template>
       </dl>
     </section>
@@ -665,6 +667,7 @@ const properties = computed(() => {
     rows.push({
       label: "File",
       value: file,
+      name: true,
       folder: !!img.file_path,
       path: img.file_path || "",
     });
@@ -1128,6 +1131,12 @@ button.rail-face-edit:hover,
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+
+/* A file name is shown as it is spelled: two spaces stay two, as an export
+   writes them. Long names still wrap. */
+.rail-picture__name {
+  white-space: pre-wrap;
 }
 
 .rail-picture__file {
