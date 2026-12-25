@@ -91,6 +91,28 @@ def _is_same_picture(snap: dict, live: dict) -> bool:
     return False
 
 
+def _on_a_followed_file(
+    image_root: str, pictures: dict[int, dict], followed: set[int], placed: set[int]
+) -> set[int]:
+    """The pictures at a path that is a followed picture's file now.
+
+    Args:
+        image_root: The vault's image root.
+        pictures: The copy's picture rows by id, as the follow step left them.
+        followed: Pictures it gave the place of the live library.
+        placed: Pictures known to be where their row says.
+    """
+
+    def file_of(pid: int) -> str:
+        path = ImageUtils.resolve_picture_path(image_root, pictures[pid]["file_path"])
+        return os.path.normcase(os.path.normpath(path)) if path else ""
+
+    files = {file_of(pid) for pid in followed}
+    return {
+        pid for pid in pictures if files and pid not in placed and file_of(pid) in files
+    }
+
+
 def _bring_folder(
     connection, live: dict, folders: dict[int, dict], kept_ids: set[int]
 ) -> bool:
@@ -364,7 +386,7 @@ class SchemaUpgradeMixin:
 
     def _follow_live_files(
         self, snapshot_path: str, *, installs_folders: bool = False
-    ) -> None:
+    ) -> set[int]:
         """Give the scratch copy's pictures the place their files are in now.
 
         A file moved since the snapshot (a renamed project, another folder
@@ -387,6 +409,10 @@ class SchemaUpgradeMixin:
             installs_folders: True for a full restore and its preview, where the
                 copy's folder rows become the library's. Any other restore writes
                 into the live library, so there the live rows count.
+
+        Returns:
+            The pictures that must count as missing although a file is at their
+            path: a file followed there is another picture's.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -395,7 +421,7 @@ class SchemaUpgradeMixin:
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
         folder, picture = ReferenceFolder.__table__, Picture.__table__
-        followed = 0
+        followed: set[int] = set()
         engine = snapshot_engine(snapshot_path)
         try:
             with engine.begin() as connection:
@@ -466,7 +492,7 @@ class SchemaUpgradeMixin:
                             .where(picture.c.id == pid)
                             .values(changed)
                         )
-                        followed += 1
+                        followed.add(pid)
                     # A file moved back needs its folder at that place. Following
                     # another picture can take the folder away from it.
                     moved = {
@@ -496,10 +522,16 @@ class SchemaUpgradeMixin:
             logger.info(
                 "RestoreService: %d picture(s) moved since the snapshot; "
                 "their rows keep the current place.",
-                followed,
+                len(followed),
             )
         if installs_folders:
             self._merge_readded_folders(snapshot_path)
+        placed = moved_back | {
+            pid
+            for pid, live in same.items()
+            if pictures[pid]["file_path"] == live["file_path"]
+        }
+        return _on_a_followed_file(image_root, pictures, followed, placed)
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.

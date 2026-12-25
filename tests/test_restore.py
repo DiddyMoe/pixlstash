@@ -1204,6 +1204,43 @@ def test_restore_does_not_follow_a_newer_picture_with_the_same_id(server, newer_
     assert _get_picture(server, pid) is None
 
 
+@pytest.mark.parametrize("mode", ["full", "picture", "batch"])
+def test_restore_gives_a_file_to_one_picture_only(server, mode):
+    """A picture whose file was deleted by hand does not come back on the file
+    of another picture that has its old name since."""
+    folder = f"one-file-{mode}"
+    old, new = f"{folder}/cat_upscaled.jpg", f"{folder}/cat.jpg"
+    os.makedirs(os.path.join(server.vault.image_root, folder), exist_ok=True)
+    ids = {}
+    for path in (old, new):
+        _create_file(server, path)
+        ids[path] = _add_picture(server, path, pixel_sha=f"sha-{path}").id
+    service = server.vault.restore_service
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _remove_file(server, new)
+    # As the clean-up at start does it: the row goes and no deletion is logged.
+    server.vault.db.run_task(lambda s: (s.delete(s.get(Picture, ids[new])), s.commit()))
+    _move_picture(server, ids[old], old, new)
+
+    if mode == "full":
+        assert service.preview_full(cp.id).summary["missing_files"] == 1
+        report = service.restore_full(cp.id)
+    elif mode == "picture":
+        assert (
+            f"Picture id={ids[new]} file missing on disk."
+            in service.preview_resource(cp.id, "picture", ids[new]).warnings
+        )
+        report = service.restore_resource(cp.id, "picture", ids[new])
+    else:
+        report = service.restore_batch(
+            cp.id, [{"type": "picture", "id": pid} for pid in ids.values()]
+        )
+
+    assert report.missing_files_count == 1
+    assert _get_picture(server, ids[new]) is None
+    assert _get_picture(server, ids[old]).file_path == new
+
+
 @pytest.mark.parametrize("mode", ["full", "picture"])
 @pytest.mark.parametrize("change", ["added", "relocated", "same"])
 def test_restore_follows_a_file_into_its_reference_folder(
@@ -5686,7 +5723,7 @@ def test_full_restore_paths_open_snapshots_through_the_shared_engine_helper(serv
     full_mod.snapshot_engine = _counting
     try:
         # Site 1: the missing-file scan.
-        svc._find_missing_file_ids(legacy_abs, server.vault.image_root)
+        svc._find_missing_file_ids(legacy_abs, server.vault.image_root, set())
         assert len(calls) == 1, (
             f"_find_missing_file_ids did not open the snapshot through "
             f"snapshot_engine: {calls}"
