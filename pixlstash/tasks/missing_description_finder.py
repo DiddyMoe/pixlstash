@@ -61,7 +61,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
             captioner: The captioner whose wait ends, or None for every one.
         """
         with self._claim_lock:
-            for kept in (self._failed_tries, self._waits_until):
+            for kept in (self._failed_tries, self._waits_until, self._oom_in_a_row):
                 if captioner is None:
                     kept.clear()
                 else:

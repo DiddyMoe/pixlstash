@@ -46,7 +46,8 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
         # Monotonic timestamp of the last check `_due` let through.
         self._last_check_at: Optional[float] = None
         # Per model name (None where a finder has one model): tasks in a row
-        # that ran out of GPU memory.
+        # that ran out of GPU memory. Guarded by the claim lock: `resume` drops
+        # the count from another thread.
         self._oom_in_a_row: dict[Optional[str], int] = {}
 
     def _due(self, interval_s: float) -> bool:
@@ -158,17 +159,19 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
         it back shortly. Several of those in a row mean the model does not fit.
 
         Call it once for each finished task, also one that worked (*error* is
-        None): that one ends the row.
+        None): that one ends the row. Not under the claim lock, it takes it.
         """
         if error is None:
-            self._oom_in_a_row.pop(model, None)
+            with self._claim_lock:
+                self._oom_in_a_row.pop(model, None)
             return False
         if isinstance(error, TaskCancelledError):
             return False
         if not is_vram_oom(error):
             return True
-        self._oom_in_a_row[model] = self._oom_in_a_row.get(model, 0) + 1
-        return self._oom_in_a_row[model] >= OOM_TASKS_BEFORE_WAIT
+        with self._claim_lock:
+            self._oom_in_a_row[model] = self._oom_in_a_row.get(model, 0) + 1
+            return self._oom_in_a_row[model] >= OOM_TASKS_BEFORE_WAIT
 
     def on_task_complete(self, task, error) -> None:
         """Release any picture IDs that were claimed by *task*."""

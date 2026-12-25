@@ -85,6 +85,7 @@ class MissingTagFinder(BaseTaskFinder):
             # Bound whole, never changed in place: a sweep may be reading them.
             self._paused_until = others(self._paused_until)
             self._deferred = others(self._deferred)
+            self._oom_in_a_row = others(self._oom_in_a_row)
             # One of those failing again is a first failure, not a second in a row.
             self._failed_alone = (
                 set() if tagger is None else self._failed_alone - {tagger}

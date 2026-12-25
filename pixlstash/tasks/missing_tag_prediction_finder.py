@@ -106,7 +106,9 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
                 Only the PixlStash tagger's pause is this finder's.
         """
         if tagger in (None, "pixlstash_tagger"):
-            self._paused_until = 0.0
+            with self._claim_lock:
+                self._paused_until = 0.0
+                self._oom_in_a_row.clear()
 
     def on_task_complete(self, task, error) -> None:
         if self._will_fail_again(error):
