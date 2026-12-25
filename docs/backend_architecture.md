@@ -1590,7 +1590,7 @@ PixlStash, a ComfyUI on the same machine and (later) AI-toolkit do not fit in on
 5. **LIGHT** is refused while a heavy lease on its device waits *for memory* (`vram`, `ram`, `exclusive_held`) - not while one waits for a busy ComfyUI, which LIGHT cannot help. URGENT and `submit_and_wait` tasks are fit-checked only.
 6. **ComfyUI must be ours to fill.** A ComfyUI lease waits (`comfyui_busy`) while ComfyUI's `/queue` holds a prompt PixlStash did not submit (a different `client_id` than `RUN_CLIENT_ID`).
 7. **RAM** is checked for leases that state `ram_mb` (training, later).
-8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. ComfyUI is not limited by it.
+8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. A task that needs more than the cap by itself (JoyCaption at the default cap of a 16 GB card) is granted while no other PIXLSTASH lease is held, if the card has the room. ComfyUI is not limited by it.
 
 A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at a time (`unmeasurable`) and LIGHT freely.
 
@@ -2488,9 +2488,10 @@ declared":
   for NF4 and INT8, 16 GB for BF16 and FP16) until they are loaded, and only the batch
   after that. Where the card or the VRAM limit can never hold BF16 or FP16 whole
   (`ResourceArbiter.fits_an_idle_card`), the loader leaves the rest in system memory and
-  the bill stays at 8 GB, since the full one would be refused for ever. The three docstrings that authors read (`base.py`,
-  `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
-  leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
+  the bill stays at 8 GB, since the full one would be refused for ever. The three
+  docstrings that authors read (`base.py`, `plugin_template.py`,
+  `docs/writing-tagger-plugins.md`) state the ambiguity rather than leaving it to be
+  discovered. Distinguishing "unknown" from "genuinely zero" would need
   a new sentinel in the published MIT contract, which is a decision for a separate
   change. **Second**, the tag surface asks too: when the active tag plugin is a
   third-party one, `TaggingWorkflow._active_extra_plugin_vram_mb` adds its figure,

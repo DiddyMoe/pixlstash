@@ -508,6 +508,30 @@ def test_joycaption_charges_the_weights_of_the_chosen_precision_once(
     assert charged("nf4") == 0, "the old weights are freed before the new ones load"
 
 
+def test_joycaption_batches_follow_each_other_on_a_12_gb_card(monkeypatch):
+    """The first batch loads the weights, and they stay on the card."""
+    from pixlstash.tagger_plugins.joycaption import (
+        _BASE_VRAM_MB,
+        JoyCaptionPlugin,
+    )
+
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", 12_288)
+    arb, card, _ = arbiter_fakes.make(thread=False)
+    arb.set_pixlstash_cap_gb(6)  # the default for this card
+    plugin = JoyCaptionPlugin()
+    batch = plugin.effective_batch_size()
+
+    first = arb.try_light("captions", need_mb=plugin.estimated_vram_mb(batch))
+    assert first is not None
+    first.release()
+
+    plugin.setup(device="cuda")
+    plugin._service._model = plugin._service._processor = object()
+    card.used_mb = _BASE_VRAM_MB
+    second = arb.try_light("captions", need_mb=plugin.estimated_vram_mb(batch))
+    assert second is not None, "weights already on the card were charged again"
+
+
 # ----------------------------------------------------------------------
 # 3. A plugin too large for system RAM is never spilled to the CPU
 # ----------------------------------------------------------------------
