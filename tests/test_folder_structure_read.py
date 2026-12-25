@@ -390,6 +390,19 @@ def test_a_caption_beside_every_picture_reads_as_set():
     assert "all 3 pictures" in evidence["text"]
 
 
+def test_captions_of_two_pictures_with_one_name_are_one_convention():
+    """What PixlStash writes for ``a.jpg`` and ``a.png``: both have a caption,
+    and the longer name of the second one is not a suffix of its own."""
+    names = [f"{stem}.{ext}" for stem in "abc" for ext in ("jpg", "png")]
+    captions = [f"{stem}{s}" for stem in "abc" for s in ("_tags.txt", ".png_tags.txt")]
+    with _tree({"": [], "shoot": [*names, *captions]}) as root:
+        result = FolderStructureRead(root).run()
+
+    evidence = _signal(_rows(result, 2)["shoot"]["proposal"], "sidecars")
+    assert evidence["pictures"] == 6 and evidence["with_sidecar"] == 6
+    assert [row["suffix"] for row in result["captions"]] == ["_tags.txt"]
+
+
 def test_a_caption_beside_most_pictures_says_nothing_at_all():
     """`every` picture, not `most`. A signal that cannot state its reason does
     not propose - and 'a caption beside 2 of 3' is not the Set fact. The folder

@@ -65,6 +65,7 @@ from PIL import Image
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
+    full_name_stems,
     is_safe_sidecar_suffix,
     sniff_caption,
 )
@@ -590,7 +591,9 @@ class FolderStructureRead:
         A caption file is a non-media file with a caption extension whose name
         starts with the stem of a media file in the same folder: ``a.txt``,
         ``a_tags.txt`` and ``a.jpg.caption`` beside ``a.jpg`` are the suffixes
-        ``.txt``, ``_tags.txt`` and ``.jpg.caption``. Longest stem wins, so
+        ``.txt``, ``_tags.txt`` and ``.jpg.caption``. Beside ``a.jpg`` *and*
+        ``a.png``, the last one is ``.caption``: the caption of ``a.jpg`` under
+        its full name (`CaptionOwners`). Longest stem wins, so
         ``foo_tags.txt`` beside both ``foo.png`` and ``foo_tags.png`` belongs
         to the latter. Suffixes are grouped case-insensitively under the first
         spelling seen. ``folder.with_sidecar`` (pictures with a caption file,
@@ -601,13 +604,13 @@ class FolderStructureRead:
         differs from its picture's is not paired; fold case here and in the
         import if that shows up.
         """
-        stems = {
-            os.path.splitext(name)[0]
-            for name in filenames
-            if not is_hidden_entry(name) and is_supported_media_file(name)
-        }
-        if not stems:
+        media_by_stem: dict[str, list[str]] = {}
+        for name in filenames:
+            if not is_hidden_entry(name) and is_supported_media_file(name):
+                media_by_stem.setdefault(os.path.splitext(name)[0], []).append(name)
+        if not media_by_stem:
             return
+        stems = media_by_stem.keys() | full_name_stems(media_by_stem)
         captioned: set[str] = set()
         for name in sorted(filenames):
             if (
@@ -638,7 +641,7 @@ class FolderStructureRead:
             ):
                 samples.append(os.path.join(dirpath, name))
         folder.with_sidecar = sum(
-            os.path.splitext(picture)[0] in captioned
+            picture in captioned or os.path.splitext(picture)[0] in captioned
             for picture in folder.direct_pictures
         )
 
