@@ -40,6 +40,12 @@ STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
 # How far before its target ``VideoUtils.frame_at`` first seeks, in ms. It
 # doubles each time a seek lands past the target or past the end.
 _FRAME_AT_MARGIN_MS = 1000.0
+# How many failed ``grab()`` calls ``VideoUtils._read_stopped_early`` makes in
+# search of a frame after a break. One call can pass as little as one damaged
+# frame, so this is over two minutes of damage at 30 fps. The stated number of
+# frames is no limit: long sound after the last frame can make it 100,000 for a
+# clip of 30.
+_READ_ON_MAX_FAILED_GRABS = 4096
 # Frame times are float ms; a frame this close to a moment counts as at it.
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
@@ -571,23 +577,26 @@ class VideoUtils:
         off in a damaged stretch instead of reaching the end of the clip.
 
         ``grab()`` fails the same way for both. Only a break has frames
-        after it, so this reads on from where the read ended and looks for
-        one more than ``_FRAME_AT_MARGIN_MS`` later. A failed ``grab()``
-        moves past what it could not read, so as many as the file says it has
-        frames get past any damage. At the end each one fails without
-        decoding. A seek to the end would not do: when the sound runs on
-        after the last frame, it fails with or without damage. Moves the
-        capture, unless the target is that near.
+        after it, so this looks for one more than ``_FRAME_AT_MARGIN_MS``
+        later, in two ways that each miss some breaks. Reading on passes
+        damaged frames, but not a part of an MP4 whose place in the file is
+        wrong. A seek to the last frame the file says it has passes both, but
+        finds nothing when the sound runs on after the last frame. Less than
+        the margin does not count: a seek can reach a few frames that reading
+        on does not, at the end of a file that was cut off. Moves the capture,
+        unless the target is that near.
         """
         if target_ms - last_ms <= _FRAME_AT_MARGIN_MS:
             return False
-        for _ in range(int(cap.get(cv2.CAP_PROP_FRAME_COUNT))):
-            if (
-                cap.grab()
-                and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
-            ):
+        later_ms = last_ms + _FRAME_AT_MARGIN_MS
+        failed = 0
+        while failed < _READ_ON_MAX_FAILED_GRABS:
+            if not cap.grab():
+                failed += 1
+            elif cap.get(cv2.CAP_PROP_POS_MSEC) > later_ms:
                 return True
-        return False
+        cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) - 1)
+        return cap.grab() and cap.get(cv2.CAP_PROP_POS_MSEC) > later_ms
 
     @staticmethod
     def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:

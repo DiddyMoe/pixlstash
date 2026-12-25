@@ -335,6 +335,61 @@ def test_a_clip_damaged_in_the_middle_makes_no_strip(
     assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
 
 
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_clip_with_a_part_out_of_reach_makes_no_strip(
+    tmp_path, monkeypatch, read_through
+):
+    """An MP4 lists where each part of its picture is. Reading never gets past
+    a place that is outside the file, but a seek reaches the frames after it."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    clip = tmp_path / "parts.mp4"
+    # Sound between the frames puts each frame in a part of its own.
+    cmd = [exe, "-loglevel", "error", "-i", _write_clip(str(tmp_path / "v.mp4"), 30)]
+    cmd += ["-f", "lavfi", "-i", "sine=d=3", "-c:v", "copy", "-c:a", "aac", str(clip)]
+    subprocess.run(cmd, check=True)
+    data = bytearray(clip.read_bytes())
+    parts = data.index(b"stco", data.index(b"vmhd")) + 8
+    assert struct.unpack_from(">I", data, parts)[0] == 30
+    struct.pack_into(">I", data, parts + 4 + 4 * 10, 0x7FFFFFFF)
+    clip.write_bytes(data)
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
+
+
+def test_the_search_for_a_later_frame_ends_long_before_the_stated_length(
+    tmp_path, monkeypatch
+):
+    """A clip can say it has 100,000 frames and hold 30. Each read past the
+    last one fails, and they are not tried one by one up to the stated count."""
+    clip = _with_longer_sound(_write_clip(str(tmp_path / "even.mp4"), 30))
+    data = bytearray(Path(clip).read_bytes())
+    # The Duration element, an 8-byte float: 10,000 s in place of 30 s.
+    at = data.index(b"\x44\x89\x88") + 3
+    struct.pack_into(">d", data, at, struct.unpack_from(">d", data, at)[0] * 1000 / 3)
+    Path(clip).write_bytes(data)
+    assert _reported_length_ms(clip) == pytest.approx(10_000_000, rel=0.01)
+    real = cv2.VideoCapture
+    grabs = []
+
+    class CountsGrabs:
+        def __init__(self, *args):
+            self._cap = real(*args)
+
+        def grab(self):
+            grabs.append(self._cap.grab())
+            return grabs[-1]
+
+        def __getattr__(self, name):
+            return getattr(self._cap, name)
+
+    monkeypatch.setattr(video_utils.cv2, "VideoCapture", CountsGrabs)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert [round(_mean(frame) / 8) for frame in frames] == [0] + [29] * 10
+    assert grabs.count(False) < 10_000
+
+
 def test_tiles_follow_frame_times_put_back_in_order():
     """A time that repeats is one moment, and one that goes back is put where
     it belongs, as a browser shows such frames."""
