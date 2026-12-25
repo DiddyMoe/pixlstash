@@ -122,7 +122,7 @@ function sameBox(box) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  max-width: calc(100% - 2 * var(--space-9));
+  max-width: calc(100% - 2 * var(--space-5));
   padding: var(--space-2);
   background: rgb(var(--v-theme-dark-surface));
   color: rgb(var(--v-theme-on-dark-surface));
@@ -146,10 +146,19 @@ function sameBox(box) {
   color: var(--active-bar);
 }
 
+/* The hints give way before the bar's buttons do, the closing one first. A
+   margin, not padding: a hint with no room left would show a cut letter in it. */
 .paint-options-hint {
-  padding: 0 var(--space-3) 0 var(--space-2);
+  min-width: 0;
+  margin: 0 var(--space-3) 0 var(--space-2);
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paint-options-hint:last-child {
+  flex-shrink: 1000;
 }
 
 .paint-options-range {
