@@ -28,7 +28,11 @@ from sqlalchemy import (
 from sqlalchemy.engine import URL
 
 from pixlstash import schema_compat
-from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.database import (
+    _HASH_SKIP_COLS,
+    CAPTION_MARK_COLUMNS,
+    create_configured_engine,
+)
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
@@ -64,8 +68,7 @@ _LOCATION_COLUMNS = (
     "file_path",
     "reference_folder_id",
     "original_file_name",
-    "tags_file",
-    "description_file",
+    *CAPTION_MARK_COLUMNS,
 )
 
 
@@ -120,6 +123,20 @@ def _bring_folder(
         )
     folders[live["id"]] = live
     return True
+
+
+def _take_live(connection, snap: dict, live: dict, columns: tuple[str, ...]) -> None:
+    """Write the live row's ``columns`` over the copy's row, and into ``snap``."""
+    changed = {name: live[name] for name in columns if live[name] != snap[name]}
+    if not changed:
+        return
+    snap.update(changed)
+    if changed.keys() - _HASH_SKIP_COLS:
+        changed["metadata_hash"] = None
+    picture = Picture.__table__
+    connection.execute(
+        sa_update(picture).where(picture.c.id == snap["id"]).values(changed)
+    )
 
 
 def snapshot_engine(db_path: str):
@@ -365,7 +382,7 @@ class SchemaUpgradeMixin:
     def _follow_live_files(
         self, snapshot_path: str, *, installs_folders: bool = False
     ) -> None:
-        """Give the scratch copy's pictures the place their files are in now.
+        """Tell the scratch copy what the live library knows about the files.
 
         A file moved since the snapshot (a renamed project, another folder
         layout, a move in the file manager) has its new path on the live row
@@ -382,6 +399,10 @@ class SchemaUpgradeMixin:
         No picture protected in the live library may come out of this in a folder
         that allows deleting originals.
 
+        A caption file written since the snapshot is no news either. With the
+        older time stamp from the snapshot, the next scan would read it as an
+        edit made outside, over the restored tags or description.
+
         Args:
             snapshot_path: The upgraded scratch copy.
             installs_folders: True for a full restore and its preview, where the
@@ -394,7 +415,7 @@ class SchemaUpgradeMixin:
         image_root = self._vault.image_root
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
-        folder, picture = ReferenceFolder.__table__, Picture.__table__
+        folder = ReferenceFolder.__table__
         followed = 0
         engine = snapshot_engine(snapshot_path)
         try:
@@ -417,13 +438,14 @@ class SchemaUpgradeMixin:
                 moved_back: set[int] = set()
                 for pid, live in same.items():
                     snap = pictures[pid]
-                    # The folder can differ alone, after a full restore that left
-                    # one row of two.
-                    if live["file_path"] is None or all(
-                        live[name] == snap[name]
-                        for name in ("file_path", "reference_folder_id")
-                    ):
+                    if live["file_path"] is None:
                         continue
+                    if live["file_path"] == snap["file_path"]:
+                        _take_live(connection, snap, live, CAPTION_MARK_COLUMNS)
+                        # The folder can differ alone, after a full restore that
+                        # left one row of two.
+                        if live["reference_folder_id"] == snap["reference_folder_id"]:
+                            continue
                     path = os.path.normpath(
                         ImageUtils.resolve_picture_path(image_root, live["file_path"])
                     )
@@ -453,19 +475,7 @@ class SchemaUpgradeMixin:
                             and installs_folders
                         ):
                             continue
-                        changed = {
-                            name: live[name]
-                            for name in _LOCATION_COLUMNS
-                            if live[name] != snap[name]
-                        }
-                        snap.update(changed)
-                        if changed.keys() - _HASH_SKIP_COLS:
-                            changed["metadata_hash"] = None
-                        connection.execute(
-                            sa_update(picture)
-                            .where(picture.c.id == pid)
-                            .values(changed)
-                        )
+                        _take_live(connection, snap, live, _LOCATION_COLUMNS)
                         followed += 1
                     # A file moved back needs its folder at that place. Following
                     # another picture can take the folder away from it.
