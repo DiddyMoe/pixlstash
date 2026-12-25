@@ -2009,7 +2009,9 @@ def test_a_face_model_that_arrives_ends_the_pause(
         unprocessable_images=UnprocessableImageRegistry(),
         run_immediate_read_task=lambda _fn, *_: looks.append(clock[0]) or [],
     )
-    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+    finder = finder_cls(
+        database=db, engine_getter=lambda: _make_engine("auraface"), resolve_source=None
+    )
     finder.on_task_complete(types.SimpleNamespace(), RuntimeError("no model"))
 
     def looks_for_work():
