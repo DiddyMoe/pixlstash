@@ -1,6 +1,3 @@
-- Fixed: the likeness check compared an uploaded photo as it is stored in the
-  file, not as it is shown. A photo that carries a rotation now gets the same
-  score as it does in the library. A picture with too many pixels is refused.
 - Fixed: a watermark picture that carries a rotation was drawn on its side.
   Upload it again to correct it.
 - Fixed: a Studio 3D-figure shoot stopped with an error when no face was found
