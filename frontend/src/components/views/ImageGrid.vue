@@ -8294,6 +8294,44 @@ function _resetGridState({ keepSelection = false } = {}) {
   initialRender.value = true;
 }
 
+// Watched with the view, not on their own: a gesture that changes both in
+// one turn (Show all pictures also resets every filter) then loads once.
+// They come last there: the indices below count the sources before them.
+const gridFilterSources = [
+  () => filterStore.mediaTypeFilter,
+  () => filterStore.comfyuiModelFilter,
+  () => filterStore.comfyuiLoraFilter,
+  () => filterStore.minScoreFilter,
+  () => filterStore.maxScoreFilter,
+  () => filterStore.unscoredOnlyFilter,
+  () => filterStore.favouriteOnlyFilter,
+  () => filterStore.smartScoreBucketFilter,
+  () => filterStore.resolutionBucketFilter,
+  () => filterStore.tagFilter,
+  () => filterStore.tagRejectedFilter,
+  () => filterStore.tagConfidenceAboveFilter,
+  () => filterStore.tagConfidenceBelowFilter,
+  // The picked colours at the shared amount: the amount alone, with no
+  // swatch picked, narrows nothing and must not refetch (#2151).
+  () => new URLSearchParams(colourFilterParams(filterStore)).toString(),
+  () => filterStore.dateFromFilter,
+  () => filterStore.dateToFilter,
+  () => filterStore.faceBboxFilter,
+  () => filterStore.impossibleSources,
+  () => filterStore.stackStateFilter,
+  () => filterStore.sharedOnlyFilter,
+  () => filterStore.importedFromFilter,
+  () => filterStore.noCharacterFilter,
+  () => filterStore.noSetFilter,
+  // *Show all N pictures* (F7). Without it the chip's × emptied the strip
+  // and left the grid on one workflow's pictures until something unrelated
+  // moved: arrival only ever worked by accident, because `router.push("/")`
+  // remounts this component (it is `v-else` in `App.vue`) and a remount
+  // fetches anyway. Removal has no such accident behind it.
+  () => filterStore.workflowFilter,
+  () => filterStore.faceClusterFilter,
+];
+
 // The view watcher's sources that only reorder the same pictures: the sort,
 // its direction, the person a "Similarity to" sort compares against and the
 // Random sort's seed.
@@ -8514,17 +8552,23 @@ watch(
     () => searchStore.faceSearchFaceId,
     () => searchStore.suggestPerson?.id ?? null,
     () => searchStore.suggestSet?.id ?? null,
+    ...gridFilterSources,
   ],
   (next, prev) => {
     // Only the search changed, and a load for exactly this state has already
     // started: a suggestion search's arm, a clear that reloads by itself, or
-    // the drop below or in the filter watcher, which set this off again.
+    // one of the two drops below, which set this off again.
     if (
       changedOnlyAt(next, prev, SEARCH_WATCH_INDICES) &&
       lastFetchKey.value === buildGridFetchKey()
     ) {
       return;
     }
+    const firstFilter = next.length - gridFilterSources.length;
+    const changedIn = (from, to) =>
+      next.slice(from, to).some((value, i) => value !== prev?.[from + i]);
+    const viewChanged = changedIn(0, firstFilter);
+    const filtersChanged = changedIn(firstFilter);
     // Dropping the armed searches has to happen HERE, before the refetch below,
     // and not in a watcher of its own: `fetchAllGridImages` picks its fetchMode
     // synchronously, so a later watcher would clear the search only after this
@@ -8536,6 +8580,12 @@ watch(
     if (VIEW_WATCH_INDICES.some((i) => next[i] !== prev?.[i])) {
       dropSearchesForViewChange();
     }
+    // The filters do not apply to a search that stands in for the view (#4271),
+    // so a filter change under one, Clear all included, changed nothing on
+    // screen. It ends the search instead, before the load below reads it, and
+    // the grid shows the filtered place. A text search is narrowed by the
+    // filters, and stays.
+    if (filtersChanged) resetFaceAndImageSearches();
     // A new sort mostly shows the same pictures in a new order, so the
     // selection stays, and the pictures it no longer shows drop out of it once
     // the grid is rebuilt (a "Similarity to" sort can show fewer). Anything
@@ -8546,22 +8596,30 @@ watch(
       !lightboxOpen.value &&
       selectedImageIds.value.some((id) => gridCardById.value.has(String(id)));
     if (!roundSelection) {
-      if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
+      if (viewChanged && scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
       _resetGridState({ keepSelection: sortOnly });
     }
-    updateSelectedGroupName();
+    if (viewChanged) updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
     if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {
       fetchAllPicturesCount();
     }
-    debouncedFetchAllGridImages.cancel();
+    // After this flush, not now: a gesture that also bumps gridVersion in the
+    // same turn (clearing a search does) queues its debounced reload after
+    // this watcher has run, and the load below already covers it.
+    nextTick(() => debouncedFetchAllGridImages.cancel());
+    if (filtersChanged) {
+      visibleStart.value = 0;
+      visibleEnd.value = 0;
+    }
     const fetchKey = buildGridFetchKey();
     const fetched = roundSelection
       ? resortRoundSelection()
       : fetchAllGridImages({ force: true, showProgress: true }).then(
           (result) => ({ result, swapped: false }),
         );
+    if (filtersChanged) fetched.then(() => updateVisibleThumbnails());
     if (sortOnly) {
       fetched.then(({ result, swapped }) => {
         // A newer view change owns the grid now, and it prunes or clears the
@@ -8578,57 +8636,6 @@ watch(
         }
       });
     }
-  },
-);
-
-watch(
-  [
-    () => filterStore.mediaTypeFilter,
-    () => filterStore.comfyuiModelFilter,
-    () => filterStore.comfyuiLoraFilter,
-    () => filterStore.minScoreFilter,
-    () => filterStore.maxScoreFilter,
-    () => filterStore.unscoredOnlyFilter,
-    () => filterStore.favouriteOnlyFilter,
-    () => filterStore.smartScoreBucketFilter,
-    () => filterStore.resolutionBucketFilter,
-    () => filterStore.tagFilter,
-    () => filterStore.tagRejectedFilter,
-    () => filterStore.tagConfidenceAboveFilter,
-    () => filterStore.tagConfidenceBelowFilter,
-    // The picked colours at the shared amount: the amount alone, with no
-    // swatch picked, narrows nothing and must not refetch (#2151).
-    () => new URLSearchParams(colourFilterParams(filterStore)).toString(),
-    () => filterStore.dateFromFilter,
-    () => filterStore.dateToFilter,
-    () => filterStore.faceBboxFilter,
-    () => filterStore.impossibleSources,
-    () => filterStore.stackStateFilter,
-    () => filterStore.sharedOnlyFilter,
-    () => filterStore.importedFromFilter,
-    () => filterStore.noCharacterFilter,
-    () => filterStore.noSetFilter,
-    // *Show all N pictures* (F7). Without it the chip's × emptied the strip
-    // and left the grid on one workflow's pictures until something unrelated
-    // moved: arrival only ever worked by accident, because `router.push("/")`
-    // remounts this component (it is `v-else` in `App.vue`) and a remount
-    // fetches anyway. Removal has no such accident behind it.
-    () => filterStore.workflowFilter,
-    () => filterStore.faceClusterFilter,
-  ],
-  () => {
-    // The filters do not apply to a search that stands in for the view (#4271),
-    // so a filter change under one, Clear all included, changed nothing on
-    // screen. It ends the search instead, before the load below reads it, and
-    // the grid shows the filtered place. A text search is narrowed by the
-    // filters, and stays.
-    resetFaceAndImageSearches();
-    _resetGridState();
-    visibleStart.value = 0;
-    visibleEnd.value = 0;
-    fetchAllGridImages({ force: true, showProgress: true }).then(() => {
-      updateVisibleThumbnails();
-    });
   },
 );
 
