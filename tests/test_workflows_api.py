@@ -29683,9 +29683,11 @@ def every_kind(saving):
         ("7", "VAELoader", {"vae_name": "plain.safetensors"}),
         ("8", "VAEDecode", {"samples": ["3", 0], "vae": ["7", 0]}),
         ("10", "ImageScaleBy", {"image": ["8", 0], "scale_by": 2}),
+        ("13", "EmptyLatentImage", {"width": 512, "height": 512, "batch_size": 1}),
     ]:
         document[node_id] = {"class_type": class_type, "inputs": inputs}
     document["4"]["inputs"]["images"] = ["10", 0]
+    document["3"]["inputs"]["latent_image"] = ["13", 0]
 
     info = _listing("realvisxl.safetensors", "krea.safetensors")
     for class_type, inputs, output in [
@@ -29693,6 +29695,13 @@ def every_kind(saving):
         ("VAEDecode", {"samples": ["LATENT"], "vae": ["VAE"]}, "IMAGE"),
         ("ImageScaleBy", {"image": ["IMAGE"], "scale_by": ["FLOAT", {}]}, "IMAGE"),
         ("PrimitiveFloat", {"value": ["FLOAT", {}]}, "FLOAT"),
+        ("PrimitiveInt", {"value": ["INT", {}]}, "INT"),
+        ("StringConstant", {"string": ["STRING", {}]}, "STRING"),
+        (
+            "EmptyLatentImage",
+            {name: ["INT", {}] for name in ("width", "height", "batch_size")},
+            "LATENT",
+        ),
     ]:
         info[class_type] = {"input": {"required": inputs}, "output": [output]}
     info["SaveImage"]["input"]["required"]["images"] = ["IMAGE"]
@@ -29936,7 +29945,9 @@ def test_saving_a_run_as_a_new_workflow_clears_the_same_edit_made_after_it(sampl
     assert _waits(sampled, manual) == {"values": [at("steps", 40)]}
 
 
-@pytest.mark.parametrize("gone", ["loader", "stage", "vae loader", "wire"])
+@pytest.mark.parametrize(
+    "gone", ["loader", "stage", "vae loader", "wire", "wired strength", "wired LoRA"]
+)
 @pytest.mark.parametrize("alone", [False, True], ids=["beside another", "alone"])
 def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
     every_kind, gone, alone
@@ -29951,6 +29962,8 @@ def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
         "stage": env.edits["stages"],
         "vae loader": env.edits["models"],
         "wire": {"values": [env.at("cfg", 3.5)]},
+        "wired strength": env.edits["loras"],
+        "wired LoRA": env.edits["loras"],
     }[gone]
     held = json.loads(json.dumps(held))
     if not alone:
@@ -29965,9 +29978,16 @@ def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
     elif gone == "vae loader":
         del graph["7"]
         graph["8"]["inputs"]["vae"] = ["1", 2]
+    elif gone == "wired LoRA":
+        graph["12"] = {"class_type": "StringConstant", "inputs": {"string": "x"}}
+        graph["2"]["inputs"]["lora_name"] = ["12", 0]
     else:
-        graph["12"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 7.0}}
-        graph["3"]["inputs"]["cfg"] = ["12", 0]
+        graph["12"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 0.8}}
+        node_id, names = {
+            "wire": ("3", ["cfg"]),
+            "wired strength": ("2", ["strength_model", "strength_clip"]),
+        }[gone]
+        graph[node_id]["inputs"].update({name: ["12", 0] for name in names})
     assert _save_from_comfyui(env, manual, opened, graph)["version"] == 2
 
     state = _changes(env, manual)
@@ -29982,6 +30002,76 @@ def test_an_edit_whose_node_is_gone_does_not_hold_up_the_others(
     r = _save(env, manual, version=2)
     assert r.status_code == 200, r.text
     assert _run(env, workflow_id=manual)["3"]["inputs"]["steps"] == 40
+
+
+@pytest.mark.parametrize("wired", ["width", "one strength"])
+def test_an_edit_a_run_can_make_beside_a_wire_is_usable_after_the_save(
+    every_kind, wired
+):
+    """The canvas wired an input an edit is for, and a run can still make the
+    edit: a run's size cuts its wire, and of two strengths one has none."""
+    env, manual = every_kind, every_kind.manual
+    held, node_id, now = {
+        "width": ({"values": [env.at("width", 640)]}, "13", {"width": 640}),
+        "one strength": (
+            env.edits["loras"],
+            "2",
+            {"strength_model": ["12", 0], "strength_clip": 0.3},
+        ),
+    }[wired]
+    _put_changes(env, manual, **held)
+    graph = json.loads(json.dumps(env.document))
+    kind, value = ("Int", 768) if wired == "width" else ("Float", 0.7)
+    graph["12"] = {"class_type": f"Primitive{kind}", "inputs": {"value": value}}
+    graph[node_id]["inputs"][next(iter(now))] = ["12", 0]
+    assert _save_from_comfyui(env, manual, {"version": 1}, graph)["version"] == 2
+
+    state = _changes(env, manual)
+    assert (state["count"], state["stale"], state["version"]) == (1, False, 2)
+    r = _save(env, manual, version=2)
+    assert r.status_code == 200 and _unsaved(env, manual) == 0, r.text
+    ran = _run(env, workflow_id=manual)[node_id]["inputs"]
+    assert {name: ran[name] for name in now} == now
+
+
+def test_a_size_the_saved_graph_has_by_wire_is_cleared(every_kind):
+    """Wrong if width still waits: the wire of the canvas carries the same."""
+    env, manual = every_kind, every_kind.manual
+    _put_changes(env, manual, values=[env.at("width", 768), env.at("height", 640)])
+    graph = json.loads(json.dumps(env.document))
+    graph["12"] = {"class_type": "PrimitiveInt", "inputs": {"value": 768}}
+    graph["13"]["inputs"].update({"width": ["12", 0], "height": ["12", 0]})
+    _save_from_comfyui(env, manual, {"version": 1}, graph)
+    waits = _waits(env, manual)["values"]
+    assert [(v["input_name"], v["value"]) for v in waits] == [("height", 640)]
+
+
+def test_a_save_reads_the_graph_as_often_whatever_waits(every_kind):
+    """What waits is judged inside the save's write, which others wait for.
+    Wrong if each parameter has the whole graph labelled again."""
+    env, manual, calls = every_kind, every_kind.manual, []
+    label = workflows_routes.topology_node_labels
+    env.monkeypatch.setattr(
+        workflows_routes,
+        "topology_node_labels",
+        lambda document: calls.append(document) or label(document),
+    )
+
+    def labelled(version: int, **typed) -> int:
+        """How often a save over *version* labels a graph, *typed* waiting."""
+        _put_changes(env, manual, values=[env.at(n, v) for n, v in typed.items()])
+        graph = json.loads(json.dumps(env.document))
+        graph["10"]["inputs"]["scale_by"] = 2 + version
+        calls.clear()
+        _save_from_comfyui(env, manual, {"version": version}, graph)
+        count = len(calls)
+        waits = _waits(env, manual)["values"]
+        assert {v["input_name"]: v["value"] for v in waits} == typed
+        return count
+
+    one = labelled(1, steps=30)
+    assert one, "nothing was counted"
+    assert labelled(2, steps=30, cfg=3.5, width=640, height=640) == one
 
 
 def _hold_run(env, **body):

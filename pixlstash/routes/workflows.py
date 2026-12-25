@@ -159,6 +159,7 @@ from pixlstash.services.comfyui_recipe_service import (
     live_lora_targets,
     live_node_ids,
     lora_display_name,
+    lora_strength_input,
     model_filename_fields,
     plan_loader_rewrites,
     plan_lora_chain,
@@ -361,7 +362,11 @@ from pixlstash.services.workflow_io import (
     api_graph,
     with_converted_graph,
 )
-from pixlstash.services.workflow_parameters import set_latent_size, size_inputs
+from pixlstash.services.workflow_parameters import (
+    linked_size,
+    set_latent_size,
+    size_inputs,
+)
 from pixlstash.services.workflow_library_service import (
     read_best_picture_ids,
     read_card_picture_ids,
@@ -14759,6 +14764,8 @@ def create_router(server) -> APIRouter:
         holds. No graph shows a stage, so that is never done. *Lost* has no
         place in *now*: the node, its input or the stage is gone, or the input
         is wired since. *Done* and *lost* are as *changes* has them.
+
+        Runs inside a save's write, so each graph is labelled once.
         """
         kept, done, lost = WorkflowChanges(), WorkflowChanges(), WorkflowChanges()
         if not changes.count():
@@ -14774,23 +14781,34 @@ def create_router(server) -> APIRouter:
         at = node_addresses(*_graph_labels(was, "changes"))
         node_of = {name: node_id for node_id, names in at.items() for name in names}
         named = node_addresses(*_graph_labels(now, "changes"))
+        sized = size_inputs(now)
+
+        def wired_since(node_id: str, name: str) -> bool:
+            """Whether *now* wired that input, and a run leaves the wire alone.
+
+            It cuts one only for the size (``_apply_addressed``).
+            """
+            value = inputs_at.get(node_id, {}).get(name)
+            before = was.get(node_id, {}).get("inputs", {}).get(name)
+            return (
+                isinstance(value, list)
+                and value != before
+                and (node_id, name) not in sized
+            )
 
         def follow(label: str, name: str) -> tuple[str, object]:
             """The label of that node in *now*, and what its input *name* holds."""
             node_id = node_of.get(label)
-            value = inputs_at.get(node_id, {}).get(name)
             if (
                 node_id not in named
                 or now[node_id]["class_type"] != was[node_id]["class_type"]
-                # Wired since: a run would leave the wire alone.
-                or isinstance(value, list)
-                and value != was[node_id]["inputs"].get(name)
+                or wired_since(node_id, name)
             ):
                 return label, None
             if label not in named[node_id]:
                 core = label.startswith(CORE_ADDRESS_PREFIX)
                 label = named[node_id][0 if core else -1]
-            return label, value
+            return label, inputs_at.get(node_id, {}).get(name)
 
         files = _shelf_files_of(hub, changes.models)
         for item in changes.models:
@@ -14810,12 +14828,13 @@ def create_router(server) -> APIRouter:
             if value is None:
                 lost.values.append(item)
                 continue
-            moved = item.model_copy(update={"slot_label": label})
-            typed = deepcopy(now)
-            _apply_addressed(typed, [moved])
-            if shown and typed == now:
+            if isinstance(value, list):
+                # The number a wired size carries: a run asking it cuts nothing.
+                value = linked_size(now, value)
+            if shown and value == item.value:
                 done.values.append(item)
             else:
+                moved = item.model_copy(update={"slot_label": label})
                 kept.values.append(moved)
 
         slots = {
@@ -14833,19 +14852,27 @@ def create_router(server) -> APIRouter:
             if isinstance(item, RunLoraSlot):
                 here = kept if field in inputs else done
                 here.skip_loras.append(moved if field in inputs else item)
-            elif field not in inputs:
+            elif (item.node_id, field) not in slots:
+                # Its field is gone, or wired: no slot a run can fill.
                 lost.loras.append(item)
             else:
-                slot = (item.node_id, field)
-                held = slots.get(slot, {}).get("strengths", {})
-                same = digests.get(slot) == item.sha256.strip().lower() and all(
-                    asked in (None, held.get(kind, asked))
-                    for kind, asked in (
-                        ("model", item.strength_model),
-                        ("clip", item.strength_clip),
-                    )
-                )
-                (done if same else kept).loras.append(item if same else moved)
+                asks = {
+                    lora_strength_input(inputs, field, "model"): item.strength_model,
+                    lora_strength_input(inputs, field, "clip"): item.strength_clip,
+                }
+                others = [
+                    name
+                    for name, asked in asks.items()
+                    if name and asked is not None and inputs[name] != asked
+                ]
+                loaded = digests.get((item.node_id, field))
+                same = loaded == item.sha256.strip().lower()
+                if same and not others:
+                    done.loras.append(item)
+                elif same and all(wired_since(item.node_id, name) for name in others):
+                    lost.loras.append(item)
+                else:
+                    kept.loras.append(moved)
 
         has = special_groups(structural_document(now))
         for stage, on in changes.stages.items():

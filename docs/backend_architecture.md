@@ -4516,9 +4516,10 @@ model or of a parameter changes with what is around its node, a LoRA loader
 removed or a pass added too. So does a later save of the same opening
 (`opening`, without `waiting_applied`), so an edit made between two saves does
 not go stale. An edit the saved graph has no place for is never applied to
-another node. It goes, said in the log, when others wait beside it, since what
-waits has one version; where it is all that waits it stays on its old version,
-stale: shown, with the reason.
+another node: its node is gone, or its input is wired since. (Not a size: a run
+cuts that wire, `size_inputs`.) It goes, said in the log, when others wait
+beside it, since what waits has one version; where it is all that waits it
+stays on its old version, stale: shown, with the reason.
 
 **The canvas is the workflow, less what belongs to a run.** The graph that
 comes back holds whatever the canvas held, so the write decides what of it is
