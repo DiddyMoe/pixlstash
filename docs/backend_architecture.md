@@ -2450,17 +2450,20 @@ declared":
   over-charge; for a GPU model that returned 0 merely because it was not resident yet it
   is the under-charge the budget exists to prevent, which is exactly what
   `JoyCaptionPlugin` used to do — it now bills its full 8 GB footprint until its weights
-  are actually on the CPU. The three docstrings that authors read (`base.py`,
-  `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
-  leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
+  are in memory, and then only the pictures: the host compares the figure with the memory
+  free beside those weights, so a second charge would hold back every later batch. The
+  three docstrings that authors read (`base.py`, `plugin_template.py`,
+  `docs/writing-tagger-plugins.md`) state the ambiguity rather than leaving it to be
+  discovered. Distinguishing "unknown" from "genuinely zero" would need
   a new sentinel in the published MIT contract, which is a decision for a separate
   change. **Second**, the tag surface asks too: when the active tag plugin is a
   third-party one, `TaggingWorkflow._active_extra_plugin_vram_mb` adds its figure,
   capped at its own batch, to both `estimated_vram_mb` and the
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
-  is billed as before. The plugin's figure includes its weights, so while it is resident
-  the incremental charge is an over-charge, the safe direction.
+  is billed as before. A plugin whose figure still includes its weights while it is resident
+  is over-charged there, and on a small card its next batch can wait for memory that is
+  already its own.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 

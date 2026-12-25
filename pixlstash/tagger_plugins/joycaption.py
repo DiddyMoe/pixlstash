@@ -891,6 +891,10 @@ class JoyCaptionPlugin(TaggerPlugin):
         allocated, which is the OOM the budget exists to prevent (#967). Only a
         model already sitting on the CPU costs nothing.
 
+        Weights already on the card are not charged again: the host compares
+        this with the memory that is free *beside* them, so a second charge
+        could hold back every batch after the first.
+
         Args:
             image_count: Number of images.
             parameters: Plugin parameters (uses ``precision``).
@@ -900,7 +904,8 @@ class JoyCaptionPlugin(TaggerPlugin):
         """
         if self._service is not None and str(self._service._model_device) == "cpu":
             return 0
-        return _BASE_VRAM_MB + _PER_IMAGE_VRAM_MB * max(1, image_count)
+        weights = 0 if self.is_loaded() else _BASE_VRAM_MB
+        return weights + _PER_IMAGE_VRAM_MB * max(1, image_count)
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""
