@@ -2522,6 +2522,41 @@ def test_a_directory_copy_that_cannot_be_flushed_is_dropped(
     }
 
 
+def test_a_directory_copy_that_can_neither_be_saved_nor_taken_back_is_named(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """A drive that stops taking writes refuses the flush and then the rename
+    back. The next try finds the name taken, so the answer says by what."""
+    destination_dir = dir_tree["destination_dir"]
+    copy = os.path.join(destination_dir, "sdxl")
+    flush, rename = mover_module._fsync_directory, os.rename
+
+    def flush_refused(path):
+        if path == str(destination_dir):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        flush(path)
+
+    def rename_refused(source, destination, **kwargs):
+        if source == copy:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), source)
+        rename(source, destination, **kwargs)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", flush_refused)
+    monkeypatch.setattr(mover_module.os, "rename", rename_refused)
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED
+    assert f"was copied to {copy}, but" in outcome.detail
+    assert os.strerror(errno.EIO) in outcome.detail
+    assert os.strerror(errno.EROFS) in outcome.detail
+    source = dir_tree["source_dir"] / "sdxl"
+    assert sorted(os.listdir(copy)) == sorted(os.listdir(source))
+    assert set(locations(dir_tree["hub"])) == {
+        (dir_tree["source_id"], dir_tree["relpath"])
+    }
+
+
 def test_a_folder_swapped_for_a_link_during_a_directory_copy_is_left_alone(
     dir_tree, dir_cross_device, tmp_path, monkeypatch
 ):
