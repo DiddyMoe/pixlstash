@@ -2486,12 +2486,13 @@ declared":
   is the under-charge the budget exists to prevent, which is exactly what
   `JoyCaptionPlugin` used to do — it now bills its full 8 GB footprint until its weights
   are in memory, and then only the pictures: the host compares the figure with the memory
-  free beside those weights, so a second charge would hold back every later batch. The
-  three docstrings that authors read (`base.py`, `plugin_template.py`,
-  `docs/writing-tagger-plugins.md`) state the ambiguity rather than leaving it to be
-  discovered. Distinguishing "unknown" from "genuinely zero" would need
-  a new sentinel in the published MIT contract, which is a decision for a separate
-  change. **Second**, the tag surface asks too: when the active tag plugin is a
+  free beside those weights, so a second charge would hold back every later batch. BF16 and
+  FP16 that the loader split between the card and system memory are billed one picture: the
+  loader leaves less room than a batch and the safety margin. The three docstrings that
+  authors read (`base.py`, `plugin_template.py`, `docs/writing-tagger-plugins.md`) state
+  the ambiguity rather than leaving it to be discovered. Distinguishing "unknown" from
+  "genuinely zero" would need a new sentinel in the published MIT contract, which is a
+  decision for a separate change. **Second**, the tag surface asks too: when the active tag plugin is a
   third-party one, `TaggingWorkflow._active_extra_plugin_vram_mb` adds its figure,
   capped at its own batch, to both `estimated_vram_mb` and the
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
