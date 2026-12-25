@@ -1666,16 +1666,31 @@ def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
 @pytest.mark.parametrize(
     ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
 )
-def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext, fmt):
-    """Brightness gets each frame without its alpha and the service puts that
-    frame's own alpha back, so the clear strip stays clear in every frame."""
+@pytest.mark.parametrize(
+    ("name", "transparency", "params", "expected"),
+    [
+        # 200 at half brightness.
+        (
+            "brightness_contrast",
+            "rgba",
+            {"brightness": 0.5, "contrast": 1.0},
+            (100, 100, 100),
+        ),
+        # Warm raises red and lowers blue by a tenth.
+        ("colour_filter", "restore", {"mode": "warm"}, (220, 200, 180)),
+    ],
+)
+def test_a_colour_filter_keeps_the_transparency_of_every_frame(
+    monkeypatch, name, transparency, params, expected, ext, fmt
+):
+    """Brightness gets each frame with its alpha and answers with it. The colour
+    filter gets each frame without it and the service puts that frame's own alpha
+    back. Either way the clear strip stays clear in every frame."""
     from pixlstash.image_plugins.registry import get_image_plugin_manager
 
-    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
-    assert plugin.transparency == "restore"
-    [(data, out_ext)] = _run_on_animation(
-        monkeypatch, plugin, ext, fmt, {"brightness": 0.5, "contrast": 1.0}
-    )
+    plugin = get_image_plugin_manager().get_plugin(name)
+    assert plugin.transparency == transparency
+    [(data, out_ext)] = _run_on_animation(monkeypatch, plugin, ext, fmt, params)
 
     assert out_ext == ext
     with Image.open(BytesIO(data)) as out:
@@ -1685,8 +1700,7 @@ def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext,
             frame = out.convert("RGBA")
             assert out.info.get("duration") == (index + 1) * 100
             assert (frame.getpixel((12, 8))[3], frame.getpixel((4, 8))[3]) == (0, 255)
-            # 200 at half brightness.
-            assert abs(frame.getpixel((4, 8))[index] - 100) < 12
+            assert abs(frame.getpixel((4, 8))[index] - expected[index]) < 12
 
 
 @pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
