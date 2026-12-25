@@ -914,7 +914,9 @@ def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -986,7 +988,9 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
         set_caption_sync(db, sync_tags=True, sync_descriptions=True)
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1120,7 +1124,9 @@ def test_a_flaw_tag_the_import_adds_clears_the_scanned_rows_smart_score(
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
         set_caption_sync(db, sync_tags=True)
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1304,7 +1310,7 @@ def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -1397,7 +1403,7 @@ def _scan_with_a_new_finder(server, monkeypatch, rows):
     """Scan *rows* with a finder that has seen nothing, as after a restart, and
     run the import it hands out."""
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-        server.vault.db
+        server.vault.db, server.vault.library_picture_path
     )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     finder._find_task_from_db(rows)
@@ -2065,7 +2071,7 @@ def test_a_watched_caption_files_tags_are_a_persons(tmp_path, monkeypatch):
     with Server(str(tmp_path / "server-config.json")) as server:
         _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2416,7 +2422,7 @@ def test_a_watch_folder_reads_no_prompt_file_while_the_caption_switch_is_off(
             if read_captions:
                 _read_captions(server)
             finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-                server.vault.db
+                server.vault.db, server.vault.library_picture_path
             )
             monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
             finder._find_task_from_db(rows)
@@ -2463,7 +2469,7 @@ def test_a_watch_folder_reads_tags_by_the_librarys_stored_suffix(
             sync_descriptions=False,
         )
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)

@@ -2163,6 +2163,7 @@ def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             description_batch_size=lambda: 8,
             generate_captions_batch=generate_captions_batch,
         ),
@@ -2207,6 +2208,7 @@ def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
         tagger_settings={"active_description_plugin": "florence2"},
         ensure_captioning_ready=lambda: None,
         florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
             description_batch_size=lambda: 8,
             generate_captions_batch=lambda paths, stop_event=None: {
                 path: "a caption" for path in paths
