@@ -2732,6 +2732,78 @@ def test_a_restored_person_is_not_filed_under_a_newer_project_with_the_old_id(
     assert _filed_under(server, person, album) == [(None, [])] * 2
 
 
+def _add_reference_picture_of_a_person_in_a_project(server):
+    """Snapshot a picture in Ada's reference set, Ada in a project, then delete
+    all but the picture. Returns the snapshot and the picture, person, set and
+    project ids."""
+    (trip,) = _add_projects(server, "Trip")
+    _create_file(server, "reference.jpg")
+    pic = _add_picture(server, filename="reference.jpg")
+    person, reference_set = _add_person_with_reference_set(
+        server, "Ada", project_id=trip
+    )
+
+    def _file(session):
+        session.add(CharacterProjectMember(character_id=person, project_id=trip))
+        session.add(PictureSetMember(picture_id=pic.id, set_id=reference_set))
+        session.commit()
+
+    server.vault.db.run_task(_file)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_with_reference_set(server, person, reference_set)
+    server.vault.db.run_task(delete_projects, [trip])
+    return cp, pic.id, person, reference_set, trip
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_a_deleted_reference_set_comes_back_together_with_its_person(server, batch):
+    """Without a face, only the set ties the picture to its person. Alone the
+    set would come back as an ordinary one, which nobody asked for."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    cp, pic, person, reference_set, trip = (
+        _add_reference_picture_of_a_person_in_a_project(server)
+    )
+
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        _restore_picture(server, cp.id, pic, batch)
+    assert exc_info.value.missing == {
+        "characters": [person],
+        "picture_sets": [reference_set],
+        "projects": [trip],
+    }
+
+    report = _restore_picture(server, cp.id, pic, batch, confirm=True)
+    assert not report.errors, report.errors
+    own_set, filed = server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.get(Character, person).reference_picture_set_id,
+            s.exec(select(PictureSetMember.set_id, PictureSetMember.picture_id)).all(),
+        )
+    )
+    assert (own_set, filed) == (reference_set, [(reference_set, pic)])
+    assert _filed_under(server, person, own_set) == [(trip, [trip]), (None, [])]
+
+
+def test_a_batch_refuses_a_reference_picture_whose_persons_project_id_was_reused(
+    server,
+):
+    """The batch brings back neither the person nor their set, and says so for
+    the picture."""
+    cp, pic, person, reference_set, trip = (
+        _add_reference_picture_of_a_person_in_a_project(server)
+    )
+    let_next_insert_reuse_id(server, Project, trip)
+    assert _add_projects(server, "Newer") == [trip]
+
+    report = _restore_picture(server, cp.id, pic, batch=True, confirm=True)
+    (error,) = report.errors
+    assert str({"projects": [trip]}) in error
+    assert server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person), s.get(PictureSet, reference_set))
+    ) == (None, None)
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_restore_leaves_out_pictures_of_a_removed_reference_folder(
     server, tmp_path, batch

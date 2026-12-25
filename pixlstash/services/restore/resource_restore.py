@@ -66,6 +66,10 @@ _PROJECT_IDS_KEY = "__project_ids"
 # The same for a person's reference set, which is deleted along with them.
 _REFERENCE_SET_KEY = "__reference_set"
 
+# On a picture set's dict: the row of the person whose reference set it was, or
+# None. Nothing but the person tells such a set from an ordinary one.
+_PERSON_KEY = "__person"
+
 # What tells a snapshot row from a different live row that took its id (SQLite
 # reuses a deleted row's id), first field both sides carry wins. Only projects
 # and pictures record when their row was created; sets and people record
@@ -247,12 +251,14 @@ def _in_removed_reference_folder(picture: Picture, folder_ids: set[int]) -> bool
 
 
 def _project_ids_of(parent: dict) -> set[int]:
-    """Return every project a candidate person or set is filed under."""
+    """Return every project a candidate person or set is filed under. A
+    reference set has those of its person, who comes back with it."""
+    person = parent.get(_PERSON_KEY)
     return {
         pid
         for pid in (parent["project_id"], *parent[_PROJECT_IDS_KEY])
         if pid is not None
-    }
+    } | (_project_ids_of(person) if person else set())
 
 
 def _column_values(obj) -> dict | None:
@@ -605,7 +611,7 @@ class ResourceRestoreMixin:
                                 for parent in union_candidates[key]
                                 if _project_ids_of(parent).isdisjoint(taken)
                             ]
-                        self._add_projects_of_missing_parents(session, union_candidates)
+                        self._add_parents_of_missing_parents(session, union_candidates)
                         return self._find_missing_parent_ids(session, union_candidates)
 
                     batch_missing = self._vault.db.run_immediate_read_task(_preflight)
@@ -839,7 +845,7 @@ class ResourceRestoreMixin:
         # mid-flight failure rolls back both the parent inserts and the
         # subsequent upsert.
         def _check_deps_and_upsert(session):
-            self._add_projects_of_missing_parents(session, candidate_parents)
+            self._add_parents_of_missing_parents(session, candidate_parents)
             # Before anything is written: a different object holding one of
             # the ids would be overwritten, and its share links would open
             # what is restored.
@@ -1004,7 +1010,8 @@ class ResourceRestoreMixin:
               "projects": [...], "projects_of_parents": [...]}`` - one dict per
             parent referenced anywhere in ``snap_rows``, and the projects those
             characters and picture sets are filed under, which matter only if
-            they are missing: see :meth:`_add_projects_of_missing_parents`.
+            they are missing: see :meth:`_add_parents_of_missing_parents`. So
+            does the person of a reference set, under :data:`_PERSON_KEY`.
             Character and picture-set dicts carry an extra
             :data:`_PROJECT_IDS_KEY` entry holding the entity's project
             membership from the snapshot; :meth:`_restore_parent_rows` pops it
@@ -1042,8 +1049,9 @@ class ResourceRestoreMixin:
             )
             return row
 
-        characters = []
-        for cid in sorted(char_ids):
+        owners = snap_rows.get("reference_set_owners", {})
+        people = {}
+        for cid in sorted(char_ids.union(owners.values())):
             character = snap_session.get(Character, cid)
             if character is None:
                 continue
@@ -1054,7 +1062,8 @@ class ResourceRestoreMixin:
                 cid,
             )
             row[_REFERENCE_SET_KEY] = _reference_set_fields(snap_session, character)
-            characters.append(row)
+            people[cid] = row
+        characters = [row for cid, row in people.items() if cid in char_ids]
         picture_sets = [
             _with_project_ids(
                 _column_values(snap_session.get(PictureSet, sid)),
@@ -1065,6 +1074,8 @@ class ResourceRestoreMixin:
             for sid in sorted(set_ids)
             if snap_session.get(PictureSet, sid) is not None
         ]
+        for picture_set in picture_sets:
+            picture_set[_PERSON_KEY] = people.get(owners.get(picture_set["id"]))
 
         def _projects(project_ids):
             rows = [
@@ -1086,21 +1097,31 @@ class ResourceRestoreMixin:
             ),
         }
 
-    def _add_projects_of_missing_parents(
+    def _add_parents_of_missing_parents(
         self, live_session: Session, candidate_parents: dict[str, list[dict]]
     ) -> None:
-        """Make the projects of a missing person or set candidates themselves.
+        """Make what a missing person or set needs a candidate itself.
 
         Bringing one back writes its project links as well, so these projects
-        are parents just like the picture's own. A person or set that is still
-        there is not written, and the project it was in may stay deleted.
+        are parents just like the picture's own. A missing reference set also
+        needs its person: without them it is an ordinary set. A person or set
+        that is still there is not written, and the project it was in may stay
+        deleted.
 
         Args:
             live_session: Session on the live DB.
             candidate_parents: Output of ``_collect_candidate_parents``; its
-                ``projects`` list is extended in place.
+                ``characters`` and ``projects`` lists are extended in place.
         """
         missing = self._find_missing_parent_ids(live_session, candidate_parents)
+        known = {person["id"] for person in candidate_parents["characters"]}
+        candidate_parents["characters"].extend(
+            picture_set[_PERSON_KEY]
+            for picture_set in candidate_parents["picture_sets"]
+            if picture_set["id"] in missing.get("picture_sets", ())
+            and picture_set[_PERSON_KEY] is not None
+            and picture_set[_PERSON_KEY]["id"] not in known
+        )
         wanted = {
             pid
             for key in ("characters", "picture_sets")
@@ -1196,6 +1217,7 @@ class ResourceRestoreMixin:
                 fields = dict(parent)
                 project_ids = fields.pop(_PROJECT_IDS_KEY, None)
                 reference_set = fields.pop(_REFERENCE_SET_KEY, None)
+                fields.pop(_PERSON_KEY, None)
                 if reference_set is not None:
                     fields["reference_picture_set_id"] = _restore_reference_set(
                         live_session, fields["id"], reference_set
