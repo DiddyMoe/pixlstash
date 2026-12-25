@@ -1930,6 +1930,13 @@ def test_the_likeness_sort_lists_a_projects_no_character_view_like_the_default_s
     } == {"listed": default, "counted": 1, "counted without a reference": 1}
 
 
+def _tag_sources(server, picture_id):
+    rows = server.vault.db.run_task(
+        lambda s: s.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
+    )
+    return {row.tag: row.source for row in rows}
+
+
 @pytest.fixture
 def caption_tags_on(server):
     """The library's caption tags switch, on for one test. A ``.txt`` beside
@@ -1951,7 +1958,7 @@ def caption_tags_on(server):
         )
 
 
-def test_import_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
+def test_import_sidecar_txt_tags_for_matching_image(server, client, caption_tags_on):
     """Import should apply matching sidecar .txt tags and ignore orphan .txt files."""
     image_name = "sidecar_sample.png"
     files = [
@@ -1989,6 +1996,8 @@ def test_import_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
     assert "1girl" in tags
     assert "blue eyes" in tags
     assert "smiling" in tags
+    # #3910: a caption file's tag is a person's, so Reset tags keeps it.
+    assert _tag_sources(server, picture_id)["blue eyes"] == "human"
 
 
 def test_import_zip_sidecar_txt_tags_for_matching_image(client, caption_tags_on):
@@ -2050,6 +2059,12 @@ def test_duplicate_import_with_sidecar_replaces_existing_tags(
         json={"tag": "legacy tag"},
     )
     assert add_resp.status_code == 200
+    server.vault.db.run_task(
+        lambda s: (
+            s.add(Tag(picture_id=picture_id, tag="smiling", source="model")),
+            s.commit(),
+        )
+    )
     # A tag task that read the picture before the sidecar replaced its tags.
     stale = TagTask(
         database=server.vault.db,
@@ -2084,6 +2099,12 @@ def test_duplicate_import_with_sidecar_replaces_existing_tags(
     assert "1girl" in tags
     assert "blue eyes" in tags
     assert "smiling" in tags
+    # #3910: the file's tags are a person's, except one the tagger already wrote.
+    assert _tag_sources(server, picture_id) == {
+        "1girl": "human",
+        "blue eyes": "human",
+        "smiling": "model",
+    }
     # #1361: the replacement is a reset, so the older task's write is dropped.
     assert (
         server.vault.db.run_task(
