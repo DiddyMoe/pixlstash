@@ -289,6 +289,7 @@ def _extract(archive: str, scratch: str) -> int:
     staged = os.path.join(scratch, "library")
     os.makedirs(staged, exist_ok=True)
     count = 0
+    written: set[str] = set()
     # The library files unpacked so far, by member name: all a hard link may name.
     unpacked: dict[str, str] = {}
     try:
@@ -321,6 +322,14 @@ def _extract(archive: str, scratch: str) -> int:
                     bar.update(max(0, min(handle.tell(), archive_size) - bar.n))
                     if target is None:
                         continue
+                    # The plan was read from the first copy of a name, and
+                    # writing every copy would install the last.
+                    if target in written:
+                        raise RestoreError(
+                            f"Refusing {member.name}, which appears twice in "
+                            f"{archive}: it is not clear which copy to restore."
+                        )
+                    written.add(target)
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     if member.islnk():
                         # PixlStash 2.1.1 and older stored a file's second name
