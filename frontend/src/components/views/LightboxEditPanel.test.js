@@ -1560,6 +1560,34 @@ describe("the Edit tab's What and Scope", () => {
     expect(wrapper.find(".pane-quick").exists()).toBe(false);
   });
 
+  // Body freckles are drawn in the selection and need no ComfyUI.
+  it.each([
+    ["ComfyUI", false],
+    ["an edit workflow", true],
+  ])("without %s, Skin has the mark tools, Clear and Undo stroke, but no Extend", async (_, comfyuiConfigured) => {
+    listWorkflowCards.mockResolvedValue({ cards: [] });
+    const paint = fakePaint([RECT]);
+    const wrapper = await mountPanel({
+      paint,
+      comfyuiConfigured,
+      what: "skin",
+      slots: { skin: SKIN },
+    });
+    await wrapper.get('[aria-label="Brush (B)"]').trigger("click");
+    expect(paint.setTool).toHaveBeenCalledWith("brush");
+    expect(wrapper.find('[aria-label="Extend (X)"]').exists()).toBe(false);
+    const clear = wrapper.findAll("button").find((b) => b.text() === "Clear");
+    await clear.trigger("click");
+    expect(paint.clear).toHaveBeenCalled();
+    await wrapper.get(".edit-undo").trigger("click");
+    expect(paint.undo).toHaveBeenCalled();
+    // Nothing to run, so no Run.
+    expect(wrapper.text()).not.toContain("Run edit");
+    // Change has no toolbox to put the brush down with.
+    await wrapper.setProps({ what: "change" });
+    expect(paint.setTool).toHaveBeenLastCalledWith(null);
+  });
+
   it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {
     const wrapper = await mountPanel({ paint: fakePaint([RECT, RECT]), what: "skin", slots: { skin: SKIN } });
     expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Selection · 2 areas");
