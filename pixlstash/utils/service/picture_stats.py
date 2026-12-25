@@ -160,16 +160,22 @@ def _build_filtered_picture_subquery(
     if params.scoped_picture_ids is not None:
         if not params.scoped_picture_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
+        in_token_scope = Picture.id.in_(
+            scope_id_subquery(session, params.scoped_picture_ids)
+        )
+        pic_q = pic_q.where(in_token_scope)
         if params.stack_state in ("stacked", "unstacked", "unresolved"):
-            stack_scope = Picture.id.in_(
-                scope_id_subquery(session, params.scoped_picture_ids)
-            )
+            stack_scope = in_token_scope
 
     # Like the grid, these narrow the pictures but not the stack scope.
-    for picture_ids in (params.face_cluster_ids, params.shared_picture_ids):
+    for picture_ids, table in (
+        (params.face_cluster_ids, "_pixlstash_stats_cluster_ids"),
+        (params.shared_picture_ids, "_pixlstash_stats_shared_ids"),
+    ):
         if picture_ids is not None:
-            pic_q = pic_q.where(Picture.id.in_(picture_ids))
+            pic_q = pic_q.where(
+                Picture.id.in_(scope_id_subquery(session, picture_ids, name=table))
+            )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
@@ -180,7 +186,13 @@ def _build_filtered_picture_subquery(
         )
         if not candidate_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
+        pic_q = pic_q.where(
+            Picture.id.in_(
+                scope_id_subquery(
+                    session, candidate_ids, name="_pixlstash_stats_candidate_ids"
+                )
+            )
+        )
     elif params.character_id_list:
         rows = session.exec(
             select(Face.character_id, Face.picture_id).where(
@@ -228,7 +240,13 @@ def _build_filtered_picture_subquery(
 
         if not candidate_ids:
             return None
-        pic_q = pic_q.where(Picture.id.in_(candidate_ids))
+        pic_q = pic_q.where(
+            Picture.id.in_(
+                scope_id_subquery(
+                    session, candidate_ids, name="_pixlstash_stats_candidate_ids"
+                )
+            )
+        )
     elif params.character_id_raw == "UNASSIGNED":
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (
