@@ -782,6 +782,7 @@
 
 import {
   computed,
+  inject,
   nextTick,
   onMounted,
   onUnmounted,
@@ -807,6 +808,8 @@ import { useTasksStore } from "../../stores/useTasksStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { setOfSheetRun } from "../../utils/trainingSetBuild";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
+import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { isReadOnly } from "../../utils/apiClient";
 import {
   changesWord,
@@ -1253,6 +1256,10 @@ const runDialog = useRunDialogStore();
 const workflows = useWorkflowsStore();
 const route = useRoute();
 const router = useRouter();
+const reviewSessions = useReviewSessionsStore();
+const openInLightbox = useOpenInLightbox();
+/** Whether the picture grid is behind the panel. App.vue provides it. */
+const gridOnScreen = inject("grid-on-screen", ref(true));
 const whyId = useId();
 /** How many of a run's pictures its row shows. */
 const TILES = 4;
@@ -1420,12 +1427,18 @@ async function clearFinished() {
 
 /**
  * Open one of a run's pictures in the lightbox. The Workflows view opens it
- * itself (it parks its place first); everywhere else the grid behind the
- * panel opens whatever `?overlay=` names.
+ * itself (it parks its place first). The grid behind the panel opens whatever
+ * `?overlay=` names; a screen without the grid opens it over All Pictures and
+ * comes back when it closes.
  */
 function openPicture(pictureId) {
-  if (route?.name === "workflows") {
+  // Tags to review takes the Workflows view's place on its own route.
+  if (route?.name === "workflows" && !reviewSessions.overlayOpen) {
     workflows.requestOpenPicture(pictureId);
+    return;
+  }
+  if (!gridOnScreen.value) {
+    openInLightbox(pictureId);
     return;
   }
   router?.push({ query: { ...route?.query, overlay: String(pictureId) } });
