@@ -10,13 +10,14 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlmodel import select
 
-from pixlstash.database import _compute_picture_metadata_hash
+from pixlstash.database import DBPriority, _compute_picture_metadata_hash
 from pixlstash.db_models import Picture, User
 from pixlstash.db_models.picture_likeness import (
     PictureLikeness,
@@ -190,9 +191,10 @@ def test_snapshot_picture_count_matches(server):
 
 def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
     """A library upgraded across the hash resets keeps NULL ``metadata_hash``
-    on untouched pictures, and every snapshot hashes them. 1,080 NULL rows (three batches of 500), interleaved with stored
-    ones, must cost a handful of statements, not five per picture, and the
-    sidecar must still hold the per-picture helper's digest for each one."""
+    on untouched pictures until a snapshot hashes them. 1,080 NULL rows (three
+    batches of 500), interleaved with stored ones, must cost a handful of
+    statements, not five per picture, and the sidecar must still hold the
+    per-picture helper's digest for each one."""
     _add_pictures(server, count=1200)
     table = Picture.__table__
 
@@ -224,6 +226,27 @@ def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
 
     assert len(statements) <= 40, f"{len(statements)} statements for 1,080 NULLs"
     assert server.vault.snapshot_service.load_picture_hashes(snapshot.id) == expected
+
+
+def test_a_snapshot_stores_the_hashes_it_computes(server):
+    """The hashes a snapshot computes for NULL rows are stored on the live
+    rows, so the next snapshot and the restore preview read them instead of
+    hashing the whole library again."""
+    _add_pictures(server, count=3)
+
+    def _null_all_hashes(session):
+        session.execute(sa_update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_all_hashes)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    stored = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id, Picture.metadata_hash)).all()
+    )
+    assert {str(pid): h for pid, h in stored} == (
+        server.vault.snapshot_service.load_picture_hashes(snapshot.id)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -338,8 +361,9 @@ def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step
             server.vault.snapshot_service.create_snapshot("MANUAL")
         assert _snapshot_files(server) == set()
         assert _count_db_snapshots(server) == 0
+        assert layer.exists(), "the clean-up removed the live skin-detail map"
     finally:
-        layer.unlink()
+        layer.unlink(missing_ok=True)
 
 
 def test_a_snapshot_whose_library_closes_while_it_compresses_leaves_no_files(
@@ -449,6 +473,44 @@ def test_a_write_lands_while_a_snapshot_copies_the_database_and_stays_out_of_it(
     assert archived == sorted(manifest["picture_ids"])
 
 
+def test_a_write_lands_between_the_batches_that_store_missing_hashes(
+    server, monkeypatch
+):
+    """The hashes are stored before the copy, one short write per batch, so an
+    edit waits for one batch at most and the archive carries every hash."""
+    _add_pictures(server, count=4)
+
+    def _clear(session):
+        session.execute(sa_update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+    compute = snapshot_service._compute_picture_metadata_hashes
+    order = []
+    edits = []
+
+    def _recorded(session, picture_ids):
+        order.append(len(picture_ids))
+        if not edits:
+            edits.append(
+                server.vault.db.submit_task(
+                    lambda _session: order.append("edit"),
+                    priority=DBPriority.IMMEDIATE,
+                )
+            )
+        return compute(session, picture_ids)
+
+    monkeypatch.setattr(snapshot_service, "_NULL_HASH_BATCH", 2)
+    monkeypatch.setattr(snapshot_service, "_compute_picture_metadata_hashes", _recorded)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    assert order == [2, "edit", 2]
+    with _open_snapshot(server, snapshot) as connection:
+        archived = connection.execute("SELECT metadata_hash FROM picture").fetchall()
+    assert len(archived) == 4
+    assert all(row[0] for row in archived)
+
+
 def test_a_restore_swap_waits_for_a_running_snapshot_copy(server, monkeypatch):
     copying = threading.Event()
     release = threading.Event()
@@ -508,6 +570,69 @@ def test_a_second_snapshot_returns_only_once_the_first_has_its_row(server, monke
         first.result(timeout=60)
 
     assert rows_when_second_returned == rows_before + 2
+
+
+def test_a_purge_warning_names_a_snapshot_still_being_archived(server, monkeypatch):
+    _add_pictures(server, count=1)
+    ids = server.vault.db.run_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    service = server.vault.snapshot_service
+    compressing = threading.Event()
+    release = threading.Event()
+    compress = snapshot_service.compress_snapshot
+
+    def _held_compress(src_sqlite_path, dst_zst_path):
+        compressing.set()
+        release.wait(60)
+        return compress(src_sqlite_path, dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _held_compress)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = pool.submit(service.create_snapshot, "MANUAL")
+        try:
+            assert compressing.wait(60)
+            named = pool.submit(service.snapshots_containing, ids)
+            wait([named], timeout=1)
+        finally:
+            release.set()
+        snapshot = taken.result(timeout=60)
+        assert snapshot.id in [entry["id"] for entry in named.result(timeout=60)]
+
+
+def test_a_failed_automatic_snapshot_waits_before_it_is_tried_again(
+    server, monkeypatch
+):
+    # A failed snapshot records no row, so its tier stays due. A failure that
+    # does not go away by itself, such as a full disk, must not cost a whole
+    # snapshot attempt at every five-minute check.
+    from pixlstash.tasks import base_task_finder, ensure_gfs_snapshot_finder
+    from pixlstash.tasks.ensure_gfs_snapshot_finder import (
+        _CHECK_INTERVAL_S,
+        EnsureGfsSnapshotFinder,
+    )
+
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(base_task_finder, "time", clock)
+    monkeypatch.setattr(ensure_gfs_snapshot_finder, "time", clock, raising=False)
+
+    def _disk_full(src_sqlite_path, dst_zst_path):
+        raise OSError(errno.ENOSPC, "No space left on device", dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _disk_full)
+
+    finder = EnsureGfsSnapshotFinder(server.vault)
+    task = finder.find_task()
+    with pytest.raises(OSError) as failure:
+        task.run()
+    finder.on_task_complete(task, failure.value)
+
+    now[0] += _CHECK_INTERVAL_S
+    assert finder.find_task() is None, "the failed snapshot was tried again at once"
+
+    now[0] += 24 * 3600
+    assert finder.find_task() is not None, "the failed snapshot was never tried again"
 
 
 # ---------------------------------------------------------------------------

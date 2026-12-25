@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy import bindparam as sa_bindparam, update as sa_update
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
@@ -53,9 +54,10 @@ OPPORTUNISTIC_MIN_HOURS: float = 1.0
 # The vault folder holding the skin-detail freckle maps (see services/skin_detail_service.py).
 SKIN_DETAIL_DIR = "skin_detail"
 
-# Pictures per call when the manifest hashes rows whose ``metadata_hash`` is
-# NULL. The batched helper holds every picture it was asked for (embedding
-# blobs included) until it returns, so the batch bounds that memory.
+# Pictures per call when a snapshot hashes rows whose ``metadata_hash`` is NULL.
+# The batched helper holds every picture it was asked for (embedding blobs
+# included) until it returns, so the batch bounds that memory. It also bounds
+# how long another write waits for one batch to be stored.
 _NULL_HASH_BATCH = 500
 
 
@@ -188,7 +190,12 @@ class SnapshotService:
     # Public API
     # ------------------------------------------------------------------
 
-    def create_snapshot(self, kind: str, label: Optional[str] = None) -> Snapshot:
+    def create_snapshot(
+        self,
+        kind: str,
+        label: Optional[str] = None,
+        keep_snapshot_id: Optional[int] = None,
+    ) -> Snapshot:
         """Create a full SQLite snapshot of the live vault database.
 
         The snapshot is written to
@@ -203,6 +210,8 @@ class SnapshotService:
                 ``'MANUAL'``, or ``'OPPORTUNISTIC'``.
             label: Optional user label (only meaningful for MANUAL
                 snapshots).
+            keep_snapshot_id: A snapshot this run's retention must not remove:
+                the one a restore is about to read.
 
         Returns:
             The newly created ``Snapshot`` row.
@@ -321,6 +330,8 @@ class SnapshotService:
         with self._create_lock:
             try:
                 try:
+                    # Before the copy, so the archive carries the hashes too.
+                    self._store_missing_hashes()
                     db.run_immediate_read_task(_copy)
                     copy_engine = snapshot_engine(tmp_sqlite)
                     try:
@@ -356,7 +367,7 @@ class SnapshotService:
                 raise
 
         # --- GFS retention ------------------------------------------------
-        self._apply_gfs_retention(now)
+        self._apply_gfs_retention(now, keep_snapshot_id)
 
         # --- Emit event ---------------------------------------------------
         try:
@@ -423,8 +434,12 @@ class SnapshotService:
         wanted = {int(p) for p in picture_ids if p is not None}
         if not wanted:
             return []
+        # A snapshot still being archived may hold the pictures and has no row
+        # yet, so wait for it.
+        with self._create_lock:
+            snapshots = self.list_snapshots()
         result: list[dict] = []
-        for cp in self.list_snapshots():
+        for cp in snapshots:
             manifest = self.load_manifest(cp.id)
             manifest_ids = manifest.get("picture_ids") or []
             matched = wanted.intersection(manifest_ids)
@@ -670,6 +685,42 @@ class SnapshotService:
     # Private helpers
     # ------------------------------------------------------------------
 
+    def _store_missing_hashes(self) -> None:
+        """Compute and store the hash of every picture that has none.
+
+        Bulk edits and upgrades leave ``metadata_hash`` NULL. Storing the
+        hashes lets later snapshots and restore previews read them instead of
+        hashing the same pictures again. One writer task per batch, so other
+        writes run in between. A hash is computed and stored in the same task,
+        so it always belongs to the row as it is then.
+        """
+        db = self._vault.db
+        null_ids = db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(Picture.id).where(Picture.metadata_hash.is_(None))
+            ).all()
+        )
+
+        def _store_batch(session, picture_ids):
+            computed = _compute_picture_metadata_hashes(session, picture_ids)
+            if not computed:
+                return
+            table = Picture.__table__
+            session.execute(
+                sa_update(table)
+                .where(table.c.id == sa_bindparam("_pid"))
+                .values(metadata_hash=sa_bindparam("_hash")),
+                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
+            )
+            session.commit()
+
+        for start in range(0, len(null_ids), _NULL_HASH_BATCH):
+            db.run_task(
+                _store_batch,
+                null_ids[start : start + _NULL_HASH_BATCH],
+                priority=DBPriority.IMMEDIATE,
+            )
+
     def _vacuum_into(self, abs_snapshot: str) -> None:
         """Write a clean copy of the live DB to *abs_snapshot* via ``VACUUM INTO``.
 
@@ -820,9 +871,9 @@ class SnapshotService:
 
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and
-        # never decompress the snapshot archive. NULL hashes (legacy rows the
-        # after_flush hook hasn't stamped yet) are computed on the spot, in
-        # batches, so the map is complete.
+        # never decompress the snapshot archive. A row whose hash is still NULL
+        # in the copy (edited after ``_store_missing_hashes`` read it) is
+        # hashed on the spot, in batches, so the map is complete.
         hash_rows = session.exec(select(Picture.id, Picture.metadata_hash)).all()
         picture_ids: list[int] = [row[0] for row in hash_rows]
         null_ids = [pid for pid, h in hash_rows if h is None]
@@ -866,7 +917,9 @@ class SnapshotService:
         }
         return manifest, picture_hashes
 
-    def _apply_gfs_retention(self, now: datetime) -> None:
+    def _apply_gfs_retention(
+        self, now: datetime, keep_snapshot_id: Optional[int] = None
+    ) -> None:
         """Prune snapshots beyond GFS retention limits.
 
         Keeps:
@@ -878,6 +931,8 @@ class SnapshotService:
 
         Args:
             now: Current UTC datetime (used only for logging).
+            keep_snapshot_id: A snapshot to keep even beyond its limit. A
+                later run removes it as usual.
         """
 
         def _prune(session):
@@ -892,7 +947,7 @@ class SnapshotService:
                     .where(Snapshot.kind == kind)
                     .order_by(Snapshot.created_at.desc())
                 ).all()
-                to_delete = rows[keep:]
+                to_delete = [cp for cp in rows[keep:] if cp.id != keep_snapshot_id]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
                     _remove_snapshot_maps(
