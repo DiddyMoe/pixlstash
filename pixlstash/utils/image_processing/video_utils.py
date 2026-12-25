@@ -571,18 +571,23 @@ class VideoUtils:
         off in a damaged stretch instead of reaching the end of the clip.
 
         ``grab()`` fails the same way for both. Only a break has frames
-        after it, so this seeks to the end and looks for one more than
-        ``_FRAME_AT_MARGIN_MS`` later. Less does not count: a seek can reach
-        a few frames that reading on does not, at the end of a file that was
-        cut off. Moves the capture, unless the target is that near.
+        after it, so this reads on from where the read ended and looks for
+        one more than ``_FRAME_AT_MARGIN_MS`` later. A failed ``grab()``
+        moves past what it could not read, so as many as the file says it has
+        frames get past any damage. At the end each one fails without
+        decoding. A seek to the end would not do: when the sound runs on
+        after the last frame, it fails with or without damage. Moves the
+        capture, unless the target is that near.
         """
         if target_ms - last_ms <= _FRAME_AT_MARGIN_MS:
             return False
-        cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) - 1)
-        return (
-            cap.grab()
-            and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
-        )
+        for _ in range(int(cap.get(cv2.CAP_PROP_FRAME_COUNT))):
+            if (
+                cap.grab()
+                and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
+            ):
+                return True
+        return False
 
     @staticmethod
     def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
@@ -748,9 +753,17 @@ class VideoUtils:
                 )
                 return []
             first = cap.get(cv2.CAP_PROP_POS_MSEC)
-            by_time = {}
+            # From the last tile to the first. A frame that is on screen at one
+            # moment and began before an earlier one is on screen there too, so
+            # it is not searched for again. A file can say it is much longer
+            # than its frames are; each search past the last one would decode
+            # the end of the clip.
             tiles = []
-            for moment in moments:
+            landed = None
+            for moment in reversed(moments):
+                if landed is not None and landed <= first + moment:
+                    tiles.append(tiles[-1])
+                    continue
                 found = VideoUtils.frame_at(cap, first + moment)
                 if found is None:
                     logger.warning(
@@ -761,12 +774,8 @@ class VideoUtils:
                     )
                     return []
                 frame, landed = found
-                if landed not in by_time:
-                    by_time[landed] = Image.fromarray(
-                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    )
-                tiles.append(by_time[landed])
-            return tiles
+                tiles.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+            return tiles[::-1]
         finally:
             cap.release()
 
