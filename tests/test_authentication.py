@@ -597,28 +597,25 @@ def test_a_password_replaced_mid_login_leaves_no_usable_session(
 ):
     """A password changed or removed during the sign-in window ends the session.
 
-    The password twin of the token test above, pinned the same way: the change
-    is fired from inside the verification step, so it has ended every session
-    before the login registers one.
+    The password twin of the token test above. The change lands right before
+    the login registers its session: too early to find that session and end
+    it, and too late for any check made earlier in the sign-in to see it.
     """
     with TestClient(server.api) as owner:
         _claim_owner(owner)
 
-        real_verify = auth_module.bcrypt.verify
+        real_register = server.auth._register_session
         fired = []
 
-        def verify_then_replace(secret, hashed):
-            matched = real_verify(secret, hashed)
-            # Fire once: the change checks the current password here as well.
-            if matched and not fired:
-                fired.append(ending)
-                if ending == "changed":
-                    _change_password(owner, "testpassword", "example-new-pw")
-                else:
-                    server.auth.remove_password_hash()
-            return matched
+        def replace_then_register(*args, **kwargs):
+            fired.append(ending)
+            if ending == "changed":
+                _change_password(owner, "testpassword", "example-new-pw")
+            else:
+                server.auth.remove_password_hash()
+            real_register(*args, **kwargs)
 
-        monkeypatch.setattr(auth_module.bcrypt, "verify", verify_then_replace)
+        monkeypatch.setattr(server.auth, "_register_session", replace_then_register)
 
         with TestClient(server.api) as racer:
             response = racer.post(
