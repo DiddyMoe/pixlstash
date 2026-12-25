@@ -29,7 +29,16 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import select
 
-from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    PictureStack,
+    Tag,
+)
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
@@ -40,6 +49,7 @@ from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
@@ -905,6 +915,117 @@ def test_project_id_still_associates(owner_server):
     assert (
         srv.vault.db.run_task(lambda s: s.get(Picture, pic_id).project_id) == project_id
     )
+
+
+def _picture_ids(srv) -> list[int]:
+    return srv.vault.db.run_task(
+        lambda s: s.exec(select(Picture.id).order_by(Picture.id)).all()
+    )
+
+
+def test_a_known_file_joins_the_target_it_is_dropped_on(owner_server):
+    """A file the library already has joins the set and the project like a new
+    one, with its whole stack, and one Undo takes all of them out again."""
+    srv, client = owner_server
+    _import_one(client, {}, data=_png_bytes((10, 20, 30)))
+    _import_one(client, {}, data=_png_bytes((30, 20, 10)))
+    known, stack_mate = _picture_ids(srv)
+
+    def stack_them(session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for position, picture_id in enumerate((known, stack_mate)):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = stack.id
+            picture.stack_position = position
+        session.commit()
+
+    srv.vault.db.run_task(stack_them)
+    set_id = _make_set(srv)
+    project_id = srv.vault.db.run_task(_make_project)
+
+    def project_members():
+        return sorted(
+            srv.vault.db.run_task(
+                lambda s: s.exec(
+                    select(PictureProjectMember.picture_id).where(
+                        PictureProjectMember.project_id == project_id
+                    )
+                ).all()
+            )
+        )
+
+    target = {"set_id": set_id, "project_id": project_id}
+    for _again in range(2):
+        _import_one(client, target, data=_png_bytes((10, 20, 30)))
+        assert _picture_ids(srv) == [known, stack_mate]
+        assert _set_member_ids(srv, set_id) == {known, stack_mate}
+        assert project_members() == [known, stack_mate]
+
+    r = client.post(f"{API}/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _set_member_ids(srv, set_id) == set()
+    assert project_members() == []
+
+
+def test_a_known_file_joins_the_person_it_is_dropped_on(owner_server, monkeypatch):
+    """Nothing reads the pending id of a picture whose faces are already in, so
+    its face takes the person during the import, whoever it named. Undo gives
+    the face back."""
+    srv, client = owner_server
+    # The finder has to stay registered, or the import is refused. It only must
+    # not look at this test's pictures.
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    _import_one(client, {}, data=_png_bytes((10, 20, 30)))
+    _import_one(client, {}, data=_png_bytes((30, 20, 10)))
+    extracted, waiting = _picture_ids(srv)
+    other = _make_character(srv, "somebody-else")
+    person = _make_character(srv)
+
+    def add_face(session):
+        session.add(
+            Face(
+                picture_id=extracted,
+                face_index=0,
+                character_id=other,
+                bbox=[0, 0, 10, 10],
+            )
+        )
+        session.commit()
+
+    srv.vault.db.run_task(add_face)
+
+    def people():
+        def read(session):
+            face = session.exec(
+                select(Face.character_id).where(Face.picture_id == extracted)
+            ).one()
+            return (
+                face,
+                session.get(Picture, extracted).pending_character_id,
+                session.get(Picture, waiting).pending_character_id,
+            )
+
+        return srv.vault.db.run_task(read)
+
+    staging_id = client.post(
+        f"{API}/pictures/import/staging", json={"character_id": person}
+    ).json()["staging_id"]
+    for name, color in (("a.png", (10, 20, 30)), ("b.png", (30, 20, 10))):
+        r = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files=[("file", (name, _png_bytes(color), "image/png"))],
+        )
+        assert r.status_code == 200, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+    assert people() == (person, None, person)
+
+    r = client.post(f"{API}/operations/undo")
+    assert r.status_code == 200, r.text
+    assert people() == (other, None, None)
 
 
 def _make_project(session):
