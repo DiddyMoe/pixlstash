@@ -464,6 +464,20 @@ def test_light_is_refused_while_heavy_waits_for_memory_but_not_for_a_busy_comfyu
     heavy.release()
 
 
+def test_fits_an_idle_card_answers_as_try_light_would_on_one():
+    arb, fake, _ = make(thread=False)
+    for limit_gb, most in ((None, budget(TOTAL)), (12, 12 * 1024)):
+        arb.set_pixlstash_cap_gb(limit_gb)
+        for need, fits in ((most, True), (most + 1, False)):
+            lease = arb.try_light("captions", need_mb=need)
+            assert (lease is not None) is fits
+            if lease is not None:
+                lease.release()
+            assert arb.fits_an_idle_card(need) is fits
+    fake.used_mb = TOTAL - 2048
+    assert arb.fits_an_idle_card(12 * 1024), "a busy card is not a small one"
+
+
 def test_a_light_lease_with_no_card_is_on_the_cpu():
     arb, _fake, _ = make()
     arb.set_pixlstash_on_gpu(False)

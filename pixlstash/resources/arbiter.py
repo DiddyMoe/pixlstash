@@ -460,6 +460,22 @@ class ResourceArbiter:
                 )
             return self._admit_light(lease, "fits")
 
+    def fits_an_idle_card(self, need_mb: int) -> bool:
+        """Whether ``try_light`` could ever grant *need_mb*: on PixlStash's
+        card with nothing else on it, and under the VRAM limit.
+
+        False too where the card cannot be measured.
+        """
+        self._refresh(cached=True, probes=False)
+        with self._lock:
+            uuid = self._tenant_device(Tenant.PIXLSTASH)
+            reading = next((d for d in self._devices if d.uuid == uuid), None)
+            if reading is None or not reading.measurable:
+                return False
+            if self._pixlstash_cap_mb is not None and need_mb > self._pixlstash_cap_mb:
+                return False
+            return need_mb <= reading.total_mb - safety_margin_mb(reading.total_mb)
+
     def note_on_cpu(self, label: str, worker_type: str | None = None) -> Lease:
         """Record a PixlStash task that spilled to the CPU, for the snapshot."""
         lease = Lease(

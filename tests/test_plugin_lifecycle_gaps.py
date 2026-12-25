@@ -28,6 +28,7 @@ from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tagger_plugins.florence2 import FLORENCE_PER_IMAGE_VRAM_MB
+from tests import arbiter_fakes
 
 
 class _StubPlugin(TaggerPlugin):
@@ -446,6 +447,65 @@ def test_joycaption_charges_for_a_cold_start():
     assert cold.estimated_vram_mb(1) == 0, (
         "a model already sitting on the CPU occupies no VRAM"
     )
+
+
+@pytest.mark.parametrize(
+    "card_mb, limit_gb, holds_it",
+    [
+        pytest.param(24_564, None, True, id="24 GB card"),
+        pytest.param(16_376, None, False, id="16 GB card"),
+        pytest.param(24_564, 12, False, id="24 GB card limited to 12 GB"),
+        pytest.param(0, None, False, id="unreadable card"),
+    ],
+)
+def test_joycaption_charges_the_weights_of_the_chosen_precision_once(
+    monkeypatch, card_mb, limit_gb, holds_it
+):
+    """BF16 was billed as NF4, half of what it loads. And weights already on
+    the card were billed again, beside themselves: with NF4 resident a 12 GB
+    card never had room for a second batch.
+
+    A card that can never hold BF16 whole runs part of it from system memory,
+    so it keeps the NF4 charge: the full one would be refused for ever."""
+    from pixlstash.resources import arbiter as arbiter_module
+    from pixlstash.tagger_plugins.joycaption import (
+        _BASE_VRAM_MB,
+        _PER_IMAGE_VRAM_MB,
+        _UNQUANTISED_VRAM_MB,
+        JoyCaptionPlugin,
+    )
+
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", card_mb)
+    arb, _, _ = arbiter_fakes.make(measurable=card_mb > 0, thread=False)
+    arb.set_pixlstash_cap_gb(limit_gb)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
+    unquantised = _UNQUANTISED_VRAM_MB if holds_it else _BASE_VRAM_MB
+    plugin = JoyCaptionPlugin()
+
+    def charged(precision):
+        """What a batch of two costs beyond its two pictures."""
+        need = plugin.estimated_vram_mb(2, {"precision": precision})
+        lease = arb.try_light("captions", need_mb=need)
+        assert lease is not None, f"{precision} never starts on an idle card"
+        lease.release()
+        return need - 2 * _PER_IMAGE_VRAM_MB
+
+    assert [charged(p) for p in ("nf4", "int8", "bf16", "fp16")] == [
+        _BASE_VRAM_MB,
+        _BASE_VRAM_MB,
+        unquantised,
+        unquantised,
+    ]
+
+    plugin.setup(device="cuda")
+    service = plugin._service
+    service._model = service._processor = object()
+    service._precision = "nf4"
+    assert charged("nf4") == 0, "weights already on the card were billed again"
+    assert charged("bf16") == unquantised - _BASE_VRAM_MB
+    service._precision = "bf16"
+    assert charged("bf16") == 0
+    assert charged("nf4") == 0, "the old weights are freed before the new ones load"
 
 
 # ----------------------------------------------------------------------
