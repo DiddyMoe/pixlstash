@@ -178,6 +178,32 @@ describe('main.js status tokens', () => {
     )
   })
 
+  it('draws "Missing a file" on a set card in ink its photo chip carries', () => {
+    // The chip is dark in both themes and lies on any photo. A white one is
+    // the worst case for light ink.
+    const read = (file) => readFileSync(resolve(HERE, file), 'utf8')
+    const rule = (source, selector) =>
+      source.slice(source.indexOf(`\n${selector} {`)).split('}')[0]
+    const chip = rule(read('../components/widgets/cardCover.css'), '.msc__badge')
+    const warn = rule(
+      read('../components/widgets/ModelSetCard.vue'),
+      '.msc__badge--warn',
+    )
+    const ink = warn.match(/ color: rgb\(var\(--v-theme-([\w-]+)\)\)/)[1]
+    const scrim = /background: var\((--scrim-[\w-]+)\)/
+    const [, token] = warn.match(scrim) ?? chip.match(scrim)
+    const [, alpha] = read('../styles/design-tokens.css').match(
+      new RegExp(`${token}: rgba\\(var\\(--v-theme-scrim\\), ([\\d.]+)\\)`),
+    )
+    for (const theme of ['light', 'dark']) {
+      const ground = composite(themes[theme].scrim, '#ffffff', Number(alpha))
+      expect(
+        contrastRatio(themes[theme][ink], ground),
+        `${ink} on ${token} (${theme})`,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
   it('measures the not-finite loss marker on the chart grounds at the text floor', () => {
     const rows = auditContrast(themes)
     for (const theme of ['light', 'dark']) {
