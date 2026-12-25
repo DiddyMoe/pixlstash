@@ -323,6 +323,48 @@ describe("CharacterSheetStep: an outfit", () => {
     wrapper.unmount();
   });
 
+  it("keeps a better sheet that arrives later, until the user ticks one", async () => {
+    api.runWorkflowCard.mockResolvedValue({
+      prompts: ["r1", "r2", "r3"].map((run_id) => ({ run_id, status: "queued" })),
+    });
+    const drawn = { r1: 41 };
+    api.getRunOutcome.mockImplementation(async (key) =>
+      drawn[key]
+        ? { status: "completed", picture_ids: [drawn[key]] }
+        : { status: "running" },
+    );
+    const { sheets } = await api.rankItemSheets();
+    const agreement = { 41: 0.7, 42: 0.9, 43: 0.95 };
+    api.rankItemSheets.mockImplementation(async (kind, ids) => ({
+      sheets: ids.map((id) => ({
+        ...sheets[0],
+        picture_id: id,
+        agreement: agreement[id],
+      })),
+    }));
+    const arrives = async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    };
+    const wrapper = mountOutfit();
+    await flushPromises();
+    await drawOne(wrapper);
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 1");
+
+    drawn.r2 = 42;
+    await arrives();
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 2");
+
+    // The user's own ticks stand, whatever arrives after them.
+    await wrapper.findAll('[data-testid="cs-sheet"]')[0].trigger("click");
+    expect(wrapper.vm.footer.primary.label).toBe("Use 2 sheets");
+    drawn.r3 = 43;
+    await arrives();
+    expect(wrapper.vm.phase).toBe("pick");
+    expect(wrapper.vm.footer.primary.label).toBe("Use 2 sheets");
+    wrapper.unmount();
+  });
+
   it("offers only PixlStash's own until the owner ticks one of theirs", async () => {
     objectMenu([]);
     const wrapper = mountOutfit();
