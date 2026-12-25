@@ -1483,7 +1483,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union). A failed task pauses the work of its tagger 10 min; an active plugin that is not installed fails the task too. A cancel or a GPU out-of-memory error is no pause. `Vault.resume_tagging` ends the pause early: a tagger settings save ends every tagger's, a finished `POST /taggers/{name}/download` ends that tagger's. |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. Pauses 10 min after a failed task, by the `TAGGER` rule, and `Vault.resume_tagging` ends that pause too. |
 | `DESCRIPTION` | GPU | `MissingDescriptionFinder` | Image caption generation |
-| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`, so a flush that changes a picture's description empties it (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
+| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`. The embedding reads the first 256 tokens only and the prompt comes after the description, so search also matches the prompt's exact words (`database.prompt_text_match`). A flush that changes a picture's description empties the embedding (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
 | `IMAGE_EMBEDDING` | GPU | `MissingImageEmbeddingFinder` | CLIP image embedding. Only `EmbeddingBackendError` pauses the finder 10 min: no backend loads, or CLIP fails on each of two or more pictures alone. A batch CLIP fails on is encoded one image at a time, and a picture none of whose images goes through is set aside for the session (`_deferred`), also when it is alone in its batch. The frames of one video count as one picture. Any other failed batch is set aside the same way. A cancel or a GPU out-of-memory error neither pauses nor sets aside. The pause ends only on its timer. |
 | `LIKENESS` | GPU | `MissingLikenessFinder` | Pairwise CLIP similarity |
 | `LIKENESS_PARAMETERS` | CPU | `MissingLikenessParametersFinder` | Per-character similarity params |
@@ -14860,8 +14860,8 @@ weakest pair within a sheet 0.36 against 0.28); and `5k`, 5280×3168, about
 17 megapixels, for MiniMax H3 and H3 Image; and `6k`, 6240×3744, about 23
 megapixels, the nearest 5:3 to 6K on the grid, for H3 Image only (one probe
 sheet took 40 s and about 30 GB, its faces no closer than at 5K); the step
-offers each model only its own, and the MiniMax H3 Image sheet built-ins
-draw at 4K); the layout is drawn on
+offers each model only its own, and the MiniMax H3 Image sheet from a
+reference draws at 4K); the layout is drawn on
 2560×1536 and scaled. Text pins down a type, not a person, so each sheet is a slightly
 different person, but the six faces within one sheet agree: the user keeps
 one or more sheets and their panels become the character's pictures. **A sheet
@@ -14871,7 +14871,7 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   Qwen-Image, FLUX.2 Klein, MiniMax H3 or MiniMax H3 Image `txt2img` workflow
   (PixlStash ships six, #2700: `data/comfyui-workflows/built-in/Qwen-Image 2.1 Sheet*.json` and
   `FLUX.2 Klein 9B Sheet*.json`, a text and a `from Reference` one of each, and
-  `MiniMax H3 Image Sheet (PixlStash).json` with its `from Reference` twin, a text and a reference one for MiniMax H3
+  `MiniMax H3 Image T2I (PixlStash).json` and `MiniMax H3 Image Sheet from Reference (PixlStash).json`, a text and a reference one for MiniMax H3
   Image, whose `MiniMaxH3ImageConditioning` takes the picture as
   `<Picture 1>`, and which draw with `SamplerLCM` (`s_noise` 1.1 easing to
   0.9) through `SamplerCustomAdvanced`, not the template's euler, which draws
@@ -14887,10 +14887,11 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   `PrimitiveStringMultiline` prompt. It stays text to image with no reference
   input, and a blank picture's size is no card default unless it sizes the run
   (`workflow_parameters.BLANK_PICTURE_CLASSES`), so the sheet step does not grow
-  it. `MiniMax H3 Image T2I (PixlStash).json` has the same shape.
+  it.
   The MiniMax H3 Image built-ins all load the template's int8 text encoder; no
   NVFP4 twin ships. In every shipped sheet workflow each
-  size but that blank's is a literal 2560×1536 and the encoder and VAE loaded by digest; they
+  size but that blank's is a literal 2560×1536 (3840×2304 in the MiniMax H3 Image sheet from
+  a reference, 4096×4096 in its T2I) and the encoder and VAE loaded by digest; they
   are cards from start-up, like every built-in) through `POST /workflows/run` with the prompt, negative and canvas
   `POST /character-sheets/prompt` hands it (the width and height go in as
   `values` at the workflow's own size addresses), an optional character LoRA in
