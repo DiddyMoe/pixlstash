@@ -12,6 +12,7 @@ fakes, and standing an environment up would cost ~1.35 s per test for nothing.
 import asyncio
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,10 +27,23 @@ from pixlstash import task_runner as task_runner_module
 from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
-from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tasks.base_task import (
+    BaseTask,
+    QueueType,
+    TaskCancelledError,
+    TaskStatus,
+)
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
+from pixlstash.tasks.missing_face_model_refresh_finder import (
+    MissingFaceModelRefreshFinder,
+)
+from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
 
@@ -560,3 +574,59 @@ def test_the_notice_names_nobody_without_nvml(monkeypatch):
     events = _run_through_the_worker(task, monkeypatch)
 
     assert all(data["other_processes"] == [] for _, data in events)
+
+
+def _wait_left(finder) -> float:
+    """Seconds until *finder* hands out work for the model under test again."""
+    if isinstance(finder, MissingDescriptionFinder):
+        until = finder._waits_until.get("model-a", 0.0)
+    elif isinstance(finder, MissingTagFinder):
+        until = finder._paused_until.get("model-a", 0.0)
+    else:
+        until = finder._paused_until
+    return max(0.0, until - time.monotonic())
+
+
+@pytest.mark.parametrize(
+    "finder_class",
+    [
+        MissingDescriptionFinder,
+        MissingFaceExtractionFinder,
+        MissingFaceModelRefreshFinder,
+        MissingImageEmbeddingFinder,
+        MissingTagFinder,
+        MissingTagPredictionFinder,
+    ],
+)
+def test_a_finder_waits_once_several_tasks_in_a_row_ran_out_of_gpu_memory(
+    finder_class,
+):
+    """One full card is retried at once: another program may free it any moment.
+    A model that never fits used to be loaded three times per task for ever."""
+    finder = finder_class(None, lambda: None)
+
+    def finish(error, model="model-a"):
+        finder.on_task_complete(
+            SimpleNamespace(
+                params={"picture_ids": [1]},
+                captioner=model,
+                tagger=model,
+                pending_writes=[],
+                result=None,
+            ),
+            error,
+        )
+
+    for error in (_FakeOom(), _FakeOom(), None, _FakeOom(), _FakeOom()):
+        finish(error)
+        assert _wait_left(finder) == 0, "a full card was not tried again at once"
+
+    finish(TaskCancelledError("the GPU was taken for ComfyUI"))
+    assert _wait_left(finder) == 0, "a cancel counted as an out-of-memory task"
+
+    for _ in range(4):
+        finish(_FakeOom())
+        # Under an hour: never the wait for a restart.
+        assert 500 < _wait_left(finder) < 3600
+    # The pictures are fine, so they are not put aside for this run.
+    assert not getattr(finder, "_deferred", None)
