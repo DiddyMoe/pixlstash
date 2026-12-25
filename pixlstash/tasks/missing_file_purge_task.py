@@ -11,6 +11,7 @@ from pixlstash.services.move_reconciliation_service import (
 )
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.stacking import repair_stack_order
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -461,8 +462,10 @@ class MissingFilePurgeTask(BaseTask):
                 doomed.append(db_pic)
 
         purged = [int(pic.id) for pic in doomed]
+        stack_ids = {pic.stack_id for pic in doomed} - {None}
         clear_links_to_source_pictures(session, purged)
         for db_pic in doomed:
             session.delete(db_pic)
+        repair_stack_order(session, stack_ids)
         session.commit()
         return purged
