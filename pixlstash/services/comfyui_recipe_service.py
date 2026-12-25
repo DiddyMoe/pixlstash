@@ -318,7 +318,10 @@ def fetch_object_info(base_url: str) -> dict:
 def _get_object_info_text(base_url: str) -> str:
     """The body of one ``GET /object_info``, unparsed."""
     # Here, not at the top: comfyui_service imports this module.
-    from pixlstash.services.comfyui_service import NO_PROXY
+    from pixlstash.services.comfyui_service import (
+        NO_PROXY,
+        mac_local_network_advice,
+    )
 
     url = f"{base_url}/object_info"
     try:
@@ -340,7 +343,10 @@ def _get_object_info_text(base_url: str) -> str:
         ) from exc
     except requests.RequestException as exc:
         logger.warning("ComfyUI object_info request failed (%s): %s", url, exc)
-        raise RuntimeError(f"Could not reach ComfyUI at {base_url}") from exc
+        advice = mac_local_network_advice(exc)
+        raise RuntimeError(
+            f"Could not reach ComfyUI at {base_url}" + (f". {advice}" if advice else "")
+        ) from exc
     if response.status_code >= 300:
         detail = (response.text or "").strip()[:200]
         logger.warning(
