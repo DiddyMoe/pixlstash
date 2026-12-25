@@ -10,16 +10,16 @@ import numpy as np
 
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO, Collection, Optional
+from typing import BinaryIO, Callable, Collection, Optional
 from concurrent.futures import Future
 
-from sqlmodel import Session, delete, select
+from platformdirs import user_config_dir, user_data_dir
+from sqlmodel import Session, select
 from sqlalchemy import func, and_, or_, update
 
 
 from .database import DBPriority, VaultDatabase
 from .db_models import (
-    AdapterAttachment,
     MetaData,
     Character,
     Face,
@@ -101,13 +101,15 @@ from pixlstash.services.managed_model_store import (
     refused_by_path_rules,
 )
 from pixlstash.services.model_shelf_service import (
-    UnknownAttachmentEntityError,
-    replace_attachments_in_session,
+    AttachmentKey,
+    move_attachment,
+    undo_attachment_move,
 )
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
-from pixlstash.hub.registry import VAULT_FILENAME
+from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.library_roots import library_folders
 from pixlstash.utils.path_utils import (
     LibraryRootsUnavailable,
     is_within,
@@ -115,7 +117,10 @@ from pixlstash.utils.path_utils import (
     open_within,
     real_path,
 )
-from pixlstash.utils.reference_folder_validator import validate_reference_root
+from pixlstash.utils.reference_folder_validator import (
+    own_folder_refusal,
+    validate_reference_root,
+)
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
@@ -175,106 +180,23 @@ def _face_where_the_source_has(
     return best
 
 
-def _trained_entity(run: dict) -> Optional[tuple[str, int]]:
-    """The attachment a trained run's LoRA carries: the run's character, else
-    its set; None for a run of neither."""
-    if run.get("character_id") is not None:
-        return (ENTITY_CHARACTER, run["character_id"])
-    if run.get("set_id") is not None:
-        return (ENTITY_SET, run["set_id"])
-    return None
-
-
 def _move_trained_attachment(
     vault, run: dict, old_shas: Collection[str], new_sha: str
-) -> list[tuple[str, bool]]:
+) -> tuple[list[AttachmentKey], list[AttachmentKey]]:
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
-    Every other attachment each model carries is kept: each write is a full
-    replacement, so it is built from what the model holds now. The reads and
-    the writes are one writer task, so no other attachment write lands between
-    them. A write that names a set or character gone from the vault is refused,
-    and the refusal undoes the others. A run of neither a set nor a character
-    attaches nothing.
-
-    Returns:
-        Each model written, and whether it held the run's set or character
-        before, for `_put_back_trained_attachment`.
+    Every other attachment each model carries is kept, and the move is one
+    writer task, so an edit made while the run finishes is not undone. A run of
+    neither a set nor a character attaches nothing. Returns what
+    `move_attachment` does.
     """
-    entity = _trained_entity(run)
-    if entity is None:
-        return []
-
-    def write(session: Session) -> list[tuple[str, bool]]:
-        def held_by(sha256: str) -> list[tuple[str, int]]:
-            return [
-                tuple(row)
-                for row in session.exec(
-                    select(
-                        AdapterAttachment.entity_type, AdapterAttachment.entity_id
-                    ).where(AdapterAttachment.adapter_sha256 == sha256)
-                ).all()
-            ]
-
-        writes, before = [], []
-        kept = held_by(new_sha)
-        if entity not in kept:
-            writes.append((new_sha, kept + [entity]))
-            before.append((new_sha, False))
-        for old_sha in old_shas:
-            kept = held_by(old_sha)
-            if entity in kept:
-                writes.append((old_sha, [e for e in kept if e != entity]))
-                before.append((old_sha, True))
-        for sha256, wanted in writes:
-            replace_attachments_in_session(session, sha256, wanted)
-        session.commit()
-        return before
-
-    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
-
-
-def _put_back_trained_attachment(
-    vault, run: dict, before: list[tuple[str, bool]]
-) -> None:
-    """Give each model in *before* the run's set or character back if it held
-    it, or take it off if it did not, in one transaction.
-
-    Only that attachment's row is written. The model's other rows are left as
-    they are: an edit another request made since the move stays, and the row of
-    a set deleted since (deleting a set leaves its rows) does not refuse the
-    write-back.
-
-    Raises:
-        UnknownAttachmentEntityError: The run's own set or character is gone
-            from the vault; nothing is written.
-    """
-    entity = _trained_entity(run)
-
-    def write(session: Session) -> None:
-        for sha256, held in before:
-            session.exec(
-                delete(AdapterAttachment).where(
-                    AdapterAttachment.adapter_sha256 == sha256,
-                    AdapterAttachment.entity_type == entity[0],
-                    AdapterAttachment.entity_id == entity[1],
-                )
-            )
-            if held:
-                table = Character if entity[0] == ENTITY_CHARACTER else PictureSet
-                if session.get(table, entity[1]) is None:
-                    raise UnknownAttachmentEntityError(*entity)
-                session.add(
-                    AdapterAttachment(
-                        adapter_sha256=sha256,
-                        entity_type=entity[0],
-                        entity_id=entity[1],
-                        created_at=datetime.datetime.now(datetime.timezone.utc),
-                    )
-                )
-        session.commit()
-
-    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+    if run.get("character_id") is not None:
+        entity = (ENTITY_CHARACTER, run["character_id"])
+    elif run.get("set_id") is not None:
+        entity = (ENTITY_SET, run["set_id"])
+    else:
+        return [], []
+    return move_attachment(vault, entity, old_shas, new_sha)
 
 
 def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
@@ -289,12 +211,12 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
     with vault._cover_pick_lock:
         # The attachment before the cover, so a refused move leaves the cover
         # where it was too.
-        before = []
+        moved = ([], [])
         if target["sha256"]:
             # Every other model of the run, not the cover of the target's
             # stack: a final already on the shelf keeps the stack it was in.
             others = {row["sha256"] for row in rows} - {target["sha256"], None}
-            before = _move_trained_attachment(vault, run, others, target["sha256"])
+            moved = _move_trained_attachment(vault, run, others, target["sha256"])
         try:
             return set_cover(vault._hub, target["stack_id"], target["id"])
         except Exception:
@@ -302,7 +224,7 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
             # model left its stack after the caller read it (another request
             # unstacked or released it), or the hub stayed locked. The run's
             # set or character goes back to the models that held it.
-            _put_back_trained_attachment(vault, run, before)
+            undo_attachment_move(vault, *moved)
             raise
 
 
@@ -396,7 +318,9 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
     return cover_row["sha256"]
 
 
-def _load_search_models(engine: InferenceEngine) -> None:
+def _load_search_models(
+    engine: InferenceEngine, stop_requested: Callable[[], bool]
+) -> None:
     """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
 
     Left to the first search after start-up, the load ran on that request's
@@ -408,6 +332,9 @@ def _load_search_models(engine: InferenceEngine) -> None:
     nor on Metal, whose searches use CPU copies that load anyway. A model that
     fails here is logged and stays unloaded; the first search that needs it
     tries the load again, as it did before.
+
+    A first start downloads both here, so neither is begun once
+    *stop_requested* says the library is closing: the close waits for them.
     """
     if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
         return
@@ -415,6 +342,8 @@ def _load_search_models(engine: InferenceEngine) -> None:
         ("CLIP", engine.clip_service),
         ("SBERT", engine.sbert_service),
     ):
+        if stop_requested():
+            return
         try:
             service.ensure_ready()
         except Exception:
@@ -571,6 +500,7 @@ class Vault:
         self._wd14_threshold = None
         self._pixlstash_tagger_threshold_offset = None
         self._tagger_settings: dict | None = None
+        self._undesired_tags: list[str] = []
         # Single-entry memo for resolve_anomaly_apply_thresholds: (key, resolved_map),
         # keyed on (meta_path, offset, default_threshold) so it self-invalidates when any
         # of those move. Declared before the disable_background_workers early-return so
@@ -668,6 +598,8 @@ class Vault:
             reference_folder_mount_points=self.reference_folder_mount_points,
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
+            # The reference scan refuses a folder that leads into one of these.
+            own_folders=self.own_folders,
         )
         # A picture is held while its library folder is unreachable, judged by
         # the same folders as the purge, so a picture is held exactly when the
@@ -882,7 +814,7 @@ class Vault:
                 return
             engine = self._create_engine()
             if load_search_models:
-                _load_search_models(engine)
+                _load_search_models(engine, lambda: self._closed)
             self._engine = engine
             self._bind_engine_services()
             self._reapply_engine_settings()
@@ -973,8 +905,9 @@ class Vault:
             keep_models_in_memory=self._keep_models_in_memory,
             insightface_model_pack=self._insightface_model_pack,
             tagger_settings=self._tagger_settings,
+            stop_requested=lambda: self._closed,
         )
-        if engine.query_encoders is not None:
+        if engine.query_encoders is not None and not self._closed:
             engine.query_encoders.load()
         return engine
 
@@ -983,6 +916,11 @@ class Vault:
         started = time.perf_counter()
         try:
             self.ensure_ready(load_search_models=True)
+        except KeyboardInterrupt:
+            # huggingface_hub stops its own download on Ctrl-C and raises this
+            # here, on the build thread. The server is stopping too.
+            logger.info("A model download was stopped by Ctrl-C.")
+            return
         except Exception:
             logger.exception(
                 "Could not build the inference engine after %.1fs; the library "
@@ -1017,6 +955,7 @@ class Vault:
             engine.set_tagger_settings(self._tagger_settings)
         engine.set_keep_models_in_memory(self._keep_models_in_memory)
         engine.set_max_vram_usage_gb(self._max_vram_gb)
+        engine.set_undesired_tags(self._undesired_tags)
         engine.set_wd14_tagger_enabled(self._wd14_tagger_enabled)
         engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
         wd14_threshold = self._wd14_threshold
@@ -1189,7 +1128,8 @@ class Vault:
 
         Args:
             validated: True (the default) drops any row that fails
-                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`,
+                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`
+                or that leads into or holds one of :meth:`own_folders`,
                 for the allowlists: a root that may not exist is not one a
                 delete or a serve may follow a path into. False keeps every
                 row, for the blocklists and the "is this location reachable"
@@ -1228,13 +1168,28 @@ class Vault:
                 f"Could not read the reference folders of {self.image_root}: {exc}"
             ) from exc
 
+        own = self.own_folders() if validated else ()
         roots: list[str] = []
         for folder in folders:
+            mapped = (
+                self._path_mapper.resolve(folder)
+                if self._path_mapper is not None
+                else folder
+            )
             # Every consumer reads this as the set of places a file may be
             # deleted from or served out of, so a stored row is checked here
             # rather than trusted: a restored archive can carry any row it
-            # likes, and the add-time check never ran on it.
-            refusal = validate_reference_root(folder) if validated else None
+            # likes, the add-time check never ran on it, and a folder can be
+            # swapped for a link after it was added.
+            refusal = (
+                validate_reference_root(folder)
+                or own_folder_refusal(folder, own)
+                # In Docker the stored host path does not exist; its mapped form
+                # is where a link would lead.
+                or own_folder_refusal(mapped, own)
+                if validated
+                else None
+            )
             if refusal:
                 logger.warning(
                     "Not using reference folder %s as a library root: %s",
@@ -1243,11 +1198,34 @@ class Vault:
                 )
                 continue
             roots.append(folder)
-            if self._path_mapper is not None:
-                mapped = self._path_mapper.resolve(folder)
-                if mapped != folder:
-                    roots.append(mapped)
+            if mapped != folder:
+                roots.append(mapped)
         return tuple(roots)
+
+    def own_folders(self) -> list[str]:
+        """Every folder PixlStash keeps its own files in.
+
+        Every registered library's folder, and the per-user configuration and
+        data folders, the desktop app's included. Not the folder of a custom
+        ``--server-config``: that is any folder the owner chose, often the
+        parent of their photos, and the files PixlStash keeps there beside a
+        library (``hub.db``, the config) are not pictures a scan would index. A vault opened without a hub (the CLI, most tests)
+        knows no other library than its own.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
+        if self._hub is None:
+            folders = [self.image_root]
+        else:
+            folders = library_folders(LibraryRegistry(self._hub), self)
+        return [
+            *folders,
+            user_config_dir("pixlstash"),
+            # Electron keeps its folder in the roaming profile on Windows.
+            user_config_dir("pixlstash-desktop", appauthor=False, roaming=True),
+            user_data_dir("pixlstash"),
+        ]
 
     def reference_folder_mount_points(self) -> tuple[str, ...]:
         """The mount points the reference-folder scan has recorded, as absolute paths.
@@ -1609,6 +1587,11 @@ class Vault:
         # own thread). Its models are released here, before a library switch
         # brings up the next library, and never flushed beside that library's
         # model loads, which on Metal kills the process.
+        if self._engine_build_lock.locked():
+            logger.info(
+                "Closing the library: waiting for the AI model that is being "
+                "downloaded or loaded. On a first start this can take minutes."
+            )
         with self._engine_build_lock:
             # Suspended for a training run, releasing a model is a CUDA call
             # that blocks until the run ends; they were unloaded before the
@@ -2272,23 +2255,38 @@ class Vault:
             self._pixlstash_tagger_threshold_offset = float(threshold_offset)
         if self._engine:
             self._engine.set_tagger_settings(settings)
-        # A tagger turned back on, or set up anew, may load now.
+        # A tagger or captioner turned back on, or set up anew, may load now.
         self.resume_tagging()
 
     def resume_tagging(self, tagger: Optional[str] = None) -> None:
-        """End the pause a failed load put on tagging, and wake the planner.
+        """End the pause a failure put on tagging or captioning, and wake the planner.
 
-        Called when the tagger settings are saved and when a tagger's download
-        finishes, so the work starts then rather than when the pause runs out.
+        Called when the tagger settings, which hold the captioner's too, are
+        saved and when a plugin's download finishes, so the work starts then
+        rather than when the pause runs out.
 
         Args:
-            tagger: The tagger that may load now, or None for every tagger.
+            tagger: The plugin that may load now, or None for every one.
         """
-        for task_type in (TaskType.TAGGER, TaskType.TAG_PREDICTION_BACKFILL):
+        for task_type in (
+            TaskType.TAGGER,
+            TaskType.TAG_PREDICTION_BACKFILL,
+            TaskType.DESCRIPTION,
+        ):
             finder = self._planner_work_finders.get(task_type)
             if finder is not None:
                 finder.resume(tagger)
         self.wake()
+
+    def set_undesired_tags(self, tags: list[str]) -> None:
+        """The tags auto-tagging never adds (the owner's ``undesired_tags``).
+
+        Pictures tagged before keep their tags until they are re-tagged; a
+        re-tag deletes a picture's tags first, so they are gone after it.
+        """
+        self._undesired_tags = list(tags or [])
+        if self._engine:
+            self._engine.set_undesired_tags(self._undesired_tags)
 
     def set_wd14_tagger_enabled(self, enabled: bool):
         self._wd14_tagger_enabled = bool(enabled)
@@ -2740,18 +2738,22 @@ class Vault:
 
         if task.type == "FaceModelRefreshTask" and task.params.get("redetect"):
             picture_ids = result.get("picture_ids") or []
-            if picture_ids:
+            # The asking tab waits for every request of a large selection. A
+            # request that read no picture still answers, with what it asked.
+            asked_ids = picture_ids or task.params.get("picture_ids") or []
+            if asked_ids:
                 # "faces" is card content: the grid re-reads the boxes in place.
                 self.notify(
                     EventType.CHANGED_PICTURES,
                     {
-                        "picture_ids": picture_ids,
+                        "picture_ids": asked_ids,
                         "change_kind": "updated",
                         "fields": ["faces"],
                         "origin_client_id": task.params.get("origin_client_id"),
                         "new_faces": result.get("new_faces", 0),
                     },
                 )
+            if picture_ids:
                 self.notify(EventType.CHANGED_FACES)
             return
 

@@ -390,6 +390,22 @@ def test_a_subfolder_that_does_not_exist_yet_is_created_for_the_import(shelf):
     assert_no_dangling_rows(shelf["hub"])
 
 
+def test_a_subfolder_made_for_an_import_from_another_drive_is_flushed(
+    shelf, monkeypatch
+):
+    """The import may delete the run's files next, and the new subfolder's name
+    is all that leads to their copies."""
+    flushed = []
+    monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    monkeypatch.setattr(mover_module, "_fsync_directory", flushed.append)
+
+    RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], subfolder="loras"
+    )
+
+    assert flushed == [str(shelf["destination_dir"])]
+
+
 def test_a_refused_subfolder_import_creates_no_folder(shelf, monkeypatch):
     """The subfolder is made only once every check has passed."""
 
@@ -1200,19 +1216,6 @@ def test_a_chosen_step_the_trainer_pruned_leaves_the_final_the_cover(shelf):
     assert _cover_of(shelf["hub"], run_id) is None
 
 
-def _writes_at_once(held):
-    """A stand-in vault's database over *held*, ``sha256 -> [(entity_type,
-    entity_id), ...]``: it runs a write at once, in a session that reads a
-    model's attachments from *held* and has nothing to commit."""
-
-    def read(statement):
-        attachments = held.get(statement.whereclause.right.value, [])
-        return SimpleNamespace(all=lambda: attachments)
-
-    session = SimpleNamespace(exec=read, commit=lambda: None)
-    return SimpleNamespace(run_task=lambda write, priority: write(session))
-
-
 def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     shelf, monkeypatch
 ):
@@ -1222,13 +1225,15 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     _download_target(shelf)
     held: dict[str, list] = {}
 
-    def replace(session, sha256, wanted):
-        held[sha256] = list(wanted)
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
-    stand_in = SimpleNamespace(
-        _hub=shelf["hub"], db=_writes_at_once(held), _cover_pick_lock=threading.Lock()
-    )
+    monkeypatch.setattr(vault_module, "move_attachment", move)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], _cover_pick_lock=threading.Lock())
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
     shas = {
@@ -1286,13 +1291,15 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
     final_sha = _final_in_another_stack(shelf, final_position)
     held: dict[str, list] = {}
 
-    def replace(session, sha256, wanted):
-        held[sha256] = list(wanted)
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
-    stand_in = SimpleNamespace(
-        _hub=shelf["hub"], db=_writes_at_once(held), _cover_pick_lock=threading.Lock()
-    )
+    monkeypatch.setattr(vault_module, "move_attachment", move)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], _cover_pick_lock=threading.Lock())
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 
     result = Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)

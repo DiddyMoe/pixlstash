@@ -30,7 +30,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import func
 from sqlmodel import Session, delete, select
@@ -106,6 +106,9 @@ logger = get_logger(__name__)
 _ENTITY_MODELS = {ENTITY_CHARACTER: Character, ENTITY_SET: PictureSet}
 
 ENTITY_TYPES = tuple(_ENTITY_MODELS)
+
+#: One attachment row, as its primary key: ``(sha256, entity_type, entity_id)``.
+AttachmentKey = tuple[str, str, int]
 
 
 class UnknownAttachmentEntityError(LookupError):
@@ -2183,36 +2186,6 @@ def _nobody_fits_note(family: Optional[str], base_model: Optional[str]) -> str:
     return "PixlStash has no LoRAs for this model."
 
 
-def replace_attachments_in_session(
-    session: Session, sha256: str, wanted: list[tuple[str, int]]
-) -> None:
-    """`replace_attachments`' write, inside the caller's transaction.
-
-    Nothing is committed, so a caller that writes several models in one session
-    commits all of them or, when one is refused, none.
-
-    Raises:
-        UnknownAttachmentEntityError: An entity id names no row in this library.
-    """
-    for entity_type, entity_id in wanted:
-        model = _ENTITY_MODELS[entity_type]
-        if session.get(model, entity_id) is None:
-            raise UnknownAttachmentEntityError(entity_type, entity_id)
-    session.exec(
-        delete(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == sha256)
-    )
-    now = datetime.now(timezone.utc)
-    for entity_type, entity_id in dict.fromkeys(wanted):
-        session.add(
-            AdapterAttachment(
-                adapter_sha256=sha256,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                created_at=now,
-            )
-        )
-
-
 def replace_attachments(
     vault, sha256: str, wanted: list[tuple[str, int]]
 ) -> list[dict]:
@@ -2242,7 +2215,23 @@ def replace_attachments(
     """
 
     def write(session: Session):
-        replace_attachments_in_session(session, sha256, wanted)
+        for entity_type, entity_id in wanted:
+            model = _ENTITY_MODELS[entity_type]
+            if session.get(model, entity_id) is None:
+                raise UnknownAttachmentEntityError(entity_type, entity_id)
+        session.exec(
+            delete(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == sha256)
+        )
+        now = datetime.now(timezone.utc)
+        for entity_type, entity_id in dict.fromkeys(wanted):
+            session.add(
+                AdapterAttachment(
+                    adapter_sha256=sha256,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    created_at=now,
+                )
+            )
         session.commit()
         return [
             {"entity_type": row.entity_type, "entity_id": row.entity_id}
@@ -2254,6 +2243,98 @@ def replace_attachments(
         ]
 
     return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def move_attachment(
+    vault, entity: tuple[str, int], old_shas: Iterable[str], new_sha: str
+) -> tuple[list[AttachmentKey], list[AttachmentKey]]:
+    """Attach *entity* to *new_sha* and detach it from each of *old_shas*.
+
+    Only *entity*'s own rows are touched, in one writer task. A read followed by
+    a :func:`replace_attachments` would write back the list it read, undoing any
+    attachment edit queued between the two.
+
+    Returns:
+        The rows removed and the rows added, for :func:`undo_attachment_move`.
+
+    Raises:
+        UnknownAttachmentEntityError: *new_sha* lacks the attachment and
+            *entity* names no row in this library.
+    """
+    entity_type, entity_id = entity
+    olds = [sha for sha in old_shas if sha != new_sha]
+
+    def write(session: Session):
+        removed, added = [], []
+        is_entity = (AdapterAttachment.entity_type == entity_type) & (
+            AdapterAttachment.entity_id == entity_id
+        )
+        if olds:
+            from_olds = AdapterAttachment.adapter_sha256.in_(olds) & is_entity
+            removed = [
+                (sha, entity_type, entity_id)
+                for sha in session.exec(
+                    select(AdapterAttachment.adapter_sha256).where(from_olds)
+                ).all()
+            ]
+            session.exec(delete(AdapterAttachment).where(from_olds))
+        held = session.exec(
+            select(AdapterAttachment).where(
+                AdapterAttachment.adapter_sha256 == new_sha, is_entity
+            )
+        ).first()
+        if held is None:
+            if session.get(_ENTITY_MODELS[entity_type], entity_id) is None:
+                raise UnknownAttachmentEntityError(entity_type, entity_id)
+            session.add(
+                AdapterAttachment(
+                    adapter_sha256=new_sha,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+            added.append((new_sha, entity_type, entity_id))
+        session.commit()
+        return removed, added
+
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def undo_attachment_move(
+    vault, removed: list[AttachmentKey], added: list[AttachmentKey]
+) -> None:
+    """Put back the rows an attachment move removed, and take off those it added.
+
+    Only these rows are written, in one writer task, so any other attachment
+    edit made since the move stays. The row of a set deleted since goes back, as
+    deleting a set leaves its rows. The row of a person deleted since does not:
+    deleting a person removes their rows, and their id can go to the next one.
+    """
+
+    def write(session: Session):
+        for key in added:
+            row = session.get(AdapterAttachment, key)
+            if row is not None:
+                session.delete(row)
+        for key in removed:
+            sha256, entity_type, entity_id = key
+            if entity_type == ENTITY_CHARACTER and not session.get(
+                Character, entity_id
+            ):
+                continue
+            if session.get(AdapterAttachment, key) is None:
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=sha256,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+        session.commit()
+
+    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
 # The columns a person may edit, and the only ones the verb layer writes. Every
