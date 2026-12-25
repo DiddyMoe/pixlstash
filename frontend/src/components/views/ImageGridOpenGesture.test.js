@@ -177,6 +177,33 @@ describe("grid open gesture", () => {
   });
 });
 
+describe("grid cards under a large selection", () => {
+  it("look the selection up without a pass over it per card", async () => {
+    const wrapper = mountGrid();
+    const cards = 40;
+    const ids = Array.from({ length: 5000 }, (_, i) => 100_000 + i);
+    let reads = 0;
+    useSelectionStore().selectedImageIds = new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    wrapper.vm.allGridImages = Array.from({ length: cards }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      thumbnail: null,
+      tags: [],
+    }));
+    wrapper.vm.visibleStart = 0;
+    wrapper.vm.visibleEnd = cards;
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.findAll(".image-card")).toHaveLength(cards);
+    expect(reads).toBeLessThan(cards * ids.length);
+  });
+});
+
 // The review board is a separate overlay from the lightbox, and the grid's keys
 // and drag go inert under it through the REVIEW store's own flag. The keyboard
 // and drag-drop tests inject that flag as a mock ref, so only a real store can
