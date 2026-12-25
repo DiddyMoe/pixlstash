@@ -276,6 +276,36 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
+def test_a_spilled_caption_reads_the_open_librarys_picture(
+    monkeypatch, install_plugins, tmp_path
+):
+    """Libraries are switched in-process and both can hold the same file name,
+    so a spillover engine kept from the first must not read its folder."""
+    from pixlstash.inference.engine import InferenceEngine
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    class _PathCaptioner(_StubPlugin):
+        def generate_descriptions(self, image_paths, parameters, stop_event=None):
+            return {path: f"caption of {path}" for path in image_paths}
+
+    def _bare_engine(image_root=None, **_kwargs):
+        return InferenceEngine(
+            "cpu", None, None, None, None, None, None, None, image_root=image_root
+        )
+
+    install_plugins(_PathCaptioner("example_captioner"))
+    monkeypatch.setattr(InferenceEngine, "create", staticmethod(_bare_engine))
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
+    settings = {"active_description_plugin": "example_captioner"}
+    picture = types.SimpleNamespace(id=1, file_path="a.png")
+
+    for library in ("first", "second"):
+        root = tmp_path / library
+        engine = DescriptionTask._acquire_cpu_spillover_engine(str(root), settings)
+        captions = engine.description_workflow.generate_batch([picture])
+        assert captions == {1: f"caption of {root / 'a.png'}"}
+
+
 # ----------------------------------------------------------------------
 # 2. estimated_vram_mb() is consulted
 # ----------------------------------------------------------------------
