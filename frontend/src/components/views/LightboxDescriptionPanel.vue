@@ -317,6 +317,7 @@
               @click="!readOnly && startEditDescription()"
               @keydown.enter="onFieldEnter"
               @keydown="handleDescriptionEditorKey"
+              @input="onDraftInputWhileComposing"
               @blur="onFieldBlur"
               @scroll="syncMarkScroll"
             ></textarea>
@@ -1023,6 +1024,16 @@ function handleDescriptionEditorKey(event) {
     event.preventDefault();
     saveDescription();
   }
+}
+
+/**
+ * v-model takes the field's text only when an input method commits it, but
+ * the field already shows the characters being composed ("にほんご" before it
+ * is converted). Take them as they come, so the count and the title's mark
+ * follow what is on screen. The commit's own input lands through v-model.
+ */
+function onDraftInputWhileComposing(event) {
+  if (event.isComposing) descriptionDraft.value = event.target.value;
 }
 
 defineExpose({
