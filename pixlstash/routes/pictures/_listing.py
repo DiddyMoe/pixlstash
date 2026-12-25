@@ -40,6 +40,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
     collect_set_filter_ids,
@@ -1641,7 +1642,13 @@ def select_pictures_for_listing(
                     def _get_project_unassigned_ids(session, ids):
                         rows = session.exec(
                             select(Picture.id).where(
-                                Picture.id.in_(ids),
+                                Picture.id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_person_project_ids",
+                                    )
+                                ),
                                 project_unassigned_clause(Picture),
                             )
                         ).all()
@@ -1660,7 +1667,13 @@ def select_pictures_for_listing(
                         def _get_project_member_ids(session, ids, pid):
                             rows = session.exec(
                                 select(PictureProjectMember.picture_id).where(
-                                    PictureProjectMember.picture_id.in_(ids),
+                                    PictureProjectMember.picture_id.in_(
+                                        scope_id_subquery(
+                                            session,
+                                            ids,
+                                            name="_pixlstash_person_project_ids",
+                                        )
+                                    ),
                                     PictureProjectMember.project_id == pid,
                                 )
                             ).all()
@@ -1737,7 +1750,13 @@ def select_pictures_for_listing(
                     def _get_project_unassigned_ids_multi(session, ids):
                         rows = session.exec(
                             select(Picture.id).where(
-                                Picture.id.in_(ids),
+                                Picture.id.in_(
+                                    scope_id_subquery(
+                                        session,
+                                        ids,
+                                        name="_pixlstash_person_project_ids",
+                                    )
+                                ),
                                 project_unassigned_clause(Picture),
                             )
                         ).all()
@@ -1756,7 +1775,13 @@ def select_pictures_for_listing(
                         def _get_project_member_ids_multi(session, ids, pid):
                             rows = session.exec(
                                 select(PictureProjectMember.picture_id).where(
-                                    PictureProjectMember.picture_id.in_(ids),
+                                    PictureProjectMember.picture_id.in_(
+                                        scope_id_subquery(
+                                            session,
+                                            ids,
+                                            name="_pixlstash_person_project_ids",
+                                        )
+                                    ),
                                     PictureProjectMember.project_id == pid,
                                 )
                             ).all()
