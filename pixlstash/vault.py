@@ -102,6 +102,7 @@ from pixlstash.services.managed_model_store import (
 )
 from pixlstash.services.model_shelf_service import (
     AttachmentKey,
+    move_all_attachments,
     move_attachment,
     undo_attachment_move,
 )
@@ -2123,8 +2124,10 @@ class Vault:
 
         On a model of one of this library's training runs, the run's LoRA
         attachment moves to it as :meth:`choose_training_cover` moves it. Any
-        other model only takes the cover; so does a run of another library,
-        whose set and character ids name nothing in this vault.
+        other model, a model of another library's run too, takes every set and
+        character the old cover is attached to; the row of a set deleted since
+        stays where it is, and so do the other members' rows. When the cover
+        cannot move, the rows moved go back.
 
         Returns:
             The stack's member ids in their new order, cover first.
@@ -2144,7 +2147,20 @@ class Vault:
                 hub, self._library_uuid, target["training_run_id"]
             )
         if run is None:
-            return set_cover(hub, stack_id, model_id)
+            cover = hub.fetchone(
+                "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+                (stack_id,),
+            )
+            old_sha = cover["sha256"] if cover is not None else None
+            new_sha = target["sha256"] if target is not None else None
+            if not old_sha or not new_sha or old_sha == new_sha:
+                return set_cover(hub, stack_id, model_id)
+            moved = move_all_attachments(self, old_sha, new_sha)
+            try:
+                return set_cover(hub, stack_id, model_id)
+            except Exception:
+                undo_attachment_move(self, *moved)
+                raise
         rows = hub.fetchall(
             "SELECT sha256 FROM model WHERE training_run_id = ?", (run["id"],)
         )

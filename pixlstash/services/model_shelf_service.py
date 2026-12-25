@@ -2301,6 +2301,46 @@ def move_attachment(
     return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
+def move_all_attachments(
+    vault, old_sha: str, new_sha: str
+) -> tuple[list[AttachmentKey], list[AttachmentKey]]:
+    """Move every set and character *old_sha* is attached to onto *new_sha*.
+
+    One writer task. *new_sha* keeps the rows it carries. The row of a set
+    deleted since (deleting a set leaves its rows) neither refuses the move nor
+    moves: it stays on the model that carries it.
+
+    Returns:
+        The rows removed and the rows added, for :func:`undo_attachment_move`.
+    """
+
+    def write(session: Session):
+        removed, added = [], []
+        rows = session.exec(
+            select(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == old_sha)
+        ).all()
+        for row in rows:
+            entity = (row.entity_type, row.entity_id)
+            if session.get(_ENTITY_MODELS[row.entity_type], row.entity_id) is None:
+                continue
+            if session.get(AdapterAttachment, (new_sha, *entity)) is None:
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=new_sha,
+                        entity_type=row.entity_type,
+                        entity_id=row.entity_id,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+                added.append((new_sha, *entity))
+            session.delete(row)
+            removed.append((old_sha, *entity))
+        session.commit()
+        return removed, added
+
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
 def undo_attachment_move(
     vault, removed: list[AttachmentKey], added: list[AttachmentKey]
 ) -> None:
