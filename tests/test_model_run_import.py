@@ -619,6 +619,58 @@ def test_a_name_already_in_the_destination_is_refused_before_anything_copies(she
     assert models(shelf["hub"]) == {}
 
 
+def _the_final_is_listed(shelf, state):
+    """Another model's row at the final's name, with no file behind it."""
+    with shelf["hub"].transaction() as conn:
+        model_id = int(
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, filename, "
+                "display_name, provenance, file_size, created_at) VALUES "
+                "('adapter', 'lora', ?, 'gone.safetensors', 'Named by its owner', "
+                "'external', 10, '2026-08-09T00:00:00+00:00')",
+                ("e" * 64,),
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO model_file (model_id, model_folder_id, relpath, state, "
+            "seen_at) VALUES (?, ?, 'Clementine.safetensors', ?, "
+            "'2026-08-09T00:00:00+00:00')",
+            (model_id, shelf["destination_id"], state),
+        )
+    return model_id
+
+
+@pytest.mark.parametrize("state", ["missing", "removed"])
+def test_a_run_lands_on_a_name_whose_file_is_gone(shelf, state):
+    """No scan ever deletes that row, so refusing on it refused the run for good."""
+    hub = shelf["hub"]
+    listed = _the_final_is_listed(shelf, state)
+
+    report = RunImporter(hub).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_IMPORTED]
+    row = hub.fetchone(
+        "SELECT model_id, state FROM model_file WHERE relpath = "
+        "'Clementine.safetensors'"
+    )
+    assert row["model_id"] == models(hub)["Clementine.safetensors"]["id"]
+    assert row["state"] == "present"
+    kept = hub.fetchone("SELECT display_name FROM model WHERE id = ?", (listed,))
+    assert kept["display_name"] == "Named by its owner"
+
+
+@pytest.mark.parametrize("state", ["present", "unreachable"])
+def test_a_run_is_refused_a_name_whose_file_nobody_could_look_for(shelf, state):
+    _the_final_is_listed(shelf, state)
+    with pytest.raises(MoveRefused, match="connect the drive"):
+        RunImporter(shelf["hub"]).import_run(
+            str(shelf["run_dir"]), shelf["destination_id"]
+        )
+    assert os.listdir(shelf["destination_dir"]) == []
+
+
 def test_a_file_that_lands_on_the_destination_name_mid_copy_is_not_overwritten(
     shelf, monkeypatch
 ):
@@ -690,7 +742,7 @@ def test_a_destination_row_registered_mid_copy_fails_the_file_and_leaves_it_alon
                 conn.execute(
                     "INSERT INTO model_file (model_id, model_folder_id, relpath, "
                     "state, seen_at) VALUES (?, ?, 'Clementine.safetensors', "
-                    "'missing', '2026-08-09T00:00:00+00:00')",
+                    "'present', '2026-08-09T00:00:00+00:00')",
                     (gatecrasher["model_id"], shelf["destination_id"]),
                 )
         return real_digest(path)
@@ -710,7 +762,7 @@ def test_a_destination_row_registered_mid_copy_fails_the_file_and_leaves_it_alon
     assert row["model_id"] == gatecrasher["model_id"], (
         "the import repointed a location row it did not create"
     )
-    assert row["state"] == "missing", "the racing writer's row was rewritten"
+    assert row["state"] == "present", "the racing writer's row was rewritten"
     assert list(models(hub)) == ["Clementine.safetensors"], (
         "the failed import left a content row behind"
     )
