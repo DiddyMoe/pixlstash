@@ -2861,6 +2861,10 @@ onUnmounted(() => {
     clearTimeout(wsTagFullRefreshTimer);
     wsTagFullRefreshTimer = null;
   }
+  // A pending thumbnail fetch or retry, or a shared-badge fetch, would
+  // otherwise send its request after the grid is gone.
+  resetThumbnailState();
+  clearTimeout(_sharedIdsFetchTimeout);
 });
 
 watch(
