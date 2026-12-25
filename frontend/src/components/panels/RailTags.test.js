@@ -209,6 +209,16 @@ describe("several pictures' tags", () => {
     expect(document.activeElement).toBe(input.element);
   });
 
+  it("complete a tag typed with an underscore to the stored spelling", async () => {
+    const wrapper = await mountTags([1, 2, 3]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("Film_G");
+    await flush();
+    const options = wrapper.findAll('[role="option"]');
+    expect(options.map((o) => o.text())).toEqual(["film grain412Tab"]);
+  });
+
   it("leave an input method's Tab to it", async () => {
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");
@@ -632,6 +642,21 @@ describe("selecting tags", () => {
     await flush();
     expect(chip(wrapper, "desk").exists()).toBe(false);
     expect(chip(wrapper, "lamp").exists()).toBe(true);
+  });
+
+  it("keeps a just-added tag in sight in the form the server stored it", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.hiddenTags = ["long hair"];
+    prefs.applyTagFilter = true;
+    const wrapper = await mountTags([5]);
+    // The server stores "Long_Hair" as "long hair".
+    bulkFetchTags.mockResolvedValue([
+      { id: 5, tags: [{ id: 51, tag: "rain" }, { id: 55, tag: "long hair" }] },
+    ]);
+    await wrapper.find(".rail-tags__input").setValue("Long_Hair");
+    await wrapper.find(".rail-tags__input").trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(chip(wrapper, "long hair").exists()).toBe(true);
   });
 });
 
@@ -1119,6 +1144,26 @@ describe("the library's tag list", () => {
     expect(optionTexts(wrapper)).toEqual(["film noir2Tab"]);
   });
 
+  it("offers no other spelling of a tag the whole selection has", async () => {
+    notifySessionReset("test");
+    vi.mocked(listTags).mockResolvedValueOnce([
+      { tag: "long hair", count: 9 },
+      { tag: "long_hair", count: 4 },
+      { tag: "long_sleeves", count: 2 },
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([
+      { id: 1, tags: [{ id: 11, tag: "long hair" }] },
+      { id: 2, tags: [{ id: 21, tag: "long_hair" }] },
+    ]);
+    const wrapper = await mountTags([1, 2]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("long");
+    await flush();
+
+    expect(optionTexts(wrapper)).toEqual(["long_sleeves2Tab"]);
+  });
+
   it("keeps a just-added tag when the mount's older read lands last", async () => {
     let answerMount;
     vi.mocked(listTags)
@@ -1163,6 +1208,16 @@ describe("the library's tag list", () => {
   });
 });
 
+// A tag of the selection summary. `any` is the count over every spelling of the
+// tag, which differs from its own count only where a tag has several.
+const summaryRow = (tag, count, locked, any = [count, locked]) => ({
+  tag,
+  count,
+  locked,
+  any_spelling: any[0],
+  any_spelling_locked: any[1],
+});
+
 describe("a large selection's tags (#3323)", () => {
   const ids = Array.from({ length: 600 }, (_, i) => i + 1);
 
@@ -1180,8 +1235,8 @@ describe("a large selection's tags (#3323)", () => {
     fetchTagSummary.mockReset().mockResolvedValue({
       total: 600,
       tags: [
-        { tag: "output", count: 600, locked: 0 },
-        { tag: "night", count: 550, locked: 0 },
+        summaryRow("output", 600, 0),
+        summaryRow("night", 550, 0),
       ],
     });
   });
