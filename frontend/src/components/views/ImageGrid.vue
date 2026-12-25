@@ -1539,7 +1539,6 @@ import { nextSetAppearance } from "../../utils/setAppearance.js";
 import { smartSetSummary } from "../../utils/smartSets.js";
 import { getEntityProjectIds } from "../../utils/projectMembership.js";
 import {
-  getPictureSet,
   bulkAddPicturesToSet,
   listPictureSets,
   removePictureFromSet,
@@ -1600,6 +1599,7 @@ import {
 } from "../../utils/scrollAnchor";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
+import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useWsStore } from "../../stores/useWsStore";
@@ -7683,6 +7683,7 @@ _stackOps.syncExpandAllStacksFromFetchedImages =
 _stackOps.reloadStackMembers = reloadStackMembers;
 _stackOps.refreshExpandedStacksAfterFetch = refreshExpandedStacksAfterFetch;
 
+const entityNames = useEntityNamesStore();
 const selectedGroupName = ref("");
 
 async function updateSelectedGroupName() {
@@ -7704,12 +7705,7 @@ async function updateSelectedGroupName() {
       selectedGroupName.value = `Set Overlap (${normalizedSelectedSetIds.value.length})`;
       return;
     }
-    try {
-      const set = await getPictureSet(primarySelectedSetId.value);
-      name = set.set.name || "";
-    } catch (e) {
-      console.error("Set fetch failed:", e);
-    }
+    name = entityNames.setNames[primarySelectedSetId.value] ?? "";
   }
   selectedGroupName.value = name;
 }
@@ -7719,6 +7715,9 @@ watch(
     () => selectionStore.selectedCharacter,
     () => selectionStore.selectedSet,
     () => selectionStore.selectedSetIds,
+    // The sidebar publishes set names after its own read, which a deep link
+    // to a set can beat.
+    () => entityNames.setNames[primarySelectedSetId.value],
   ],
   () => {
     updateSelectedGroupName();
