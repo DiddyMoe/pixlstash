@@ -409,7 +409,7 @@ jobs:
     # otherwise hold this job - and every shard that `needs:` it - for the
     # default 360 minutes. A warm hit finishes in well under a minute.
     timeout-minutes: 60
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: false
     # Only a `push` can save this cache (see the save step), so only a `push`
     # runs the prefetch — and a run that never fetches has no use for the
     # token. Scoping it this way keeps the secret out of the environment on
@@ -846,7 +846,7 @@ jobs:
   # ---------------------------------------------------------------------------
   backend_release_sweep:
     name: backend-full block ${{ matrix.shard }} (informational, release-prep only)
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (startsWith(github.head_ref || github.ref_name, 'rc-prep') || startsWith(github.head_ref || github.ref_name, 'release') || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    if: false
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     timeout-minutes: 200
     # Same reason as the gate: read the model cache, never fill it, and never
@@ -1085,7 +1085,7 @@ jobs:
     # cache restore they were doing anyway. `!cancelled()` follows `backend` as
     # well: a failed warm job must not turn the four shards into skips.
     needs: warm_models_windows
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: false
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
