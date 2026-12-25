@@ -7272,7 +7272,30 @@ and updates `file_path` on the existing row instead.
   keeps the pending-tag sentinel beside a caption's tags (`tags_to_write`), so
   the tagger adds its own; `TagTask` keeps tags it did not write. Reference
   folders keep their own per-folder fields and still read on first indexing.
-  **The root scan
+- **A caption file belongs to one picture.** `photo.jpg` and `photo.mov` in one
+  folder both name their tags file `photo_tags.txt`, so a file read or written
+  for both gives one picture the other's text. `caption_file_utils.CaptionOwners`
+  answers whose file it is, from the paths and mtimes the rows already record,
+  and every reader, writer and mover asks it: the scan (read, export and
+  `_restore_misread_captions`), an edit (`sync_picture_sidecar`,
+  `read_in_outside_description`), the metadata export and import, the move to
+  another folder, and the layout move with its undo (`_sidecar_plan`). The file
+  is the picture's that recorded it. When several rows recorded it, as
+  earlier builds could, it is the one whose recorded mtime is the file's, then
+  the latest, then a picture that is not in the Scrapheap, then the lowest id.
+  **The other picture's captions go under its full file name**
+  (`photo.mov_tags.txt`, the `own_ext` that comes before the suffix), so its
+  text is on disk as well and is not replaced by a file its partner leaves
+  behind. No existing file is renamed, and a record of another picture's file is
+  kept but not used. With sync off the other picture gets no file: its text
+  stays in the library only. First indexing (`attach_sidecars`) prefers the file
+  under the full name when another picture has the stem, else both read the
+  short one, as before. `detect_folder_suffixes`, `_collect_captions` and the
+  watch folder's link check know the longer name too. A picture that shares its
+  stem with no other file is answered as before, at the cost of
+  `has_same_name_media`: a few `isfile` calls per edit or moved picture, because
+  the caption columns and `file_path` have no index.
+- **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures
@@ -9481,7 +9504,9 @@ against `faces` (the two still narrow to candidates).
 **The walk also collects the caption files themselves** (`_collect_captions`):
 every non-media file with a text extension whose name starts with the stem of
 a media file in the same folder, grouped case-insensitively by the suffix
-after the stem, longest stem winning. Up to `CAPTION_SAMPLES` files per suffix
+after the stem, longest stem winning (a file that shares its stem with another
+one counts with its full name as a stem too, so `photo.mov_tags.txt` is
+`_tags.txt`). Up to `CAPTION_SAMPLES` files per suffix
 (at most two from any one folder) are kept, and `_caption_patterns` sniffs
 them once the walk is over (`caption_file_utils.sniff_caption`, the one place
 a kind is decided from a file: NUL bytes, JSON and markup are not captions, an
@@ -10324,7 +10349,9 @@ The suffix reaches the picture's sidecars too, because a sidecar pairs with its
 picture by *stem* — `0001.txt` travelling unchanged would land beside
 `0001-2.png`, naming nothing, on top of the sidecar of whatever file was
 already there. It is the only case in which a layout move changes a file name
-at all, which is why `_sidecar_plan` had to learn about it.
+at all, which is why `_sidecar_plan` had to learn about it. A caption file that
+belongs to another picture of the same stem stays where it is (`CaptionOwners`,
+§18.7).
 
 **Cross-volume detection, and the answer the plan did not predict.** The plan
 assumed a mount point inside the library turns a rename into a *copy* — minutes
