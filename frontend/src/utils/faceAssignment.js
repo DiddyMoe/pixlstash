@@ -42,11 +42,13 @@ export function idsThatJoined(ids, outcome) {
 }
 
 /**
- * What to say about the pictures with no face: "" when there were none,
+ * What to say about the pictures that did not join: "" when they all did,
  * "No face found in this picture" when nothing joined, otherwise
- * "2 have no face".
+ * "2 have no face". The route leaves out a picture that is no longer in the
+ * library, so an answer that lists none means they are all gone.
  */
 export function noFaceNote({ joined, noFace, total }) {
+  if (!total) return "These pictures are no longer in the library";
   if (!noFace) return "";
   if (!joined) {
     return total === 1
@@ -58,11 +60,10 @@ export function noFaceNote({ joined, noFace, total }) {
 
 /**
  * The short status for an assignment to `name`: "Assigned to Wren",
- * "Assigned 2 of 3 to Wren; 1 has no face", or the no-face sentence when
- * nothing joined.
+ * "Assigned 2 of 3 to Wren; 1 has no face", or why nothing joined.
  */
 export function assignmentMessage(outcome, name) {
-  if (!outcome.noFace) return `Assigned to ${name}`;
   if (!outcome.joined) return noFaceNote(outcome);
+  if (!outcome.noFace) return `Assigned to ${name}`;
   return `Assigned ${outcome.joined} of ${outcome.total} to ${name}; ${noFaceNote(outcome)}`;
 }
