@@ -643,9 +643,9 @@ class FolderStructureRead:
                 < _CAPTION_SAMPLES_PER_FOLDER
             ):
                 samples.append(os.path.join(dirpath, name))
+        by_full_name = captioned & full_names
         folder.with_sidecar = sum(
-            picture in captioned & full_names
-            or os.path.splitext(picture)[0] in captioned
+            picture in by_full_name or os.path.splitext(picture)[0] in captioned
             for picture in folder.direct_pictures
         )
 
