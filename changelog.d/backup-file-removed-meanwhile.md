@@ -2,5 +2,3 @@
   snapshot, a cached thumbnail or a temporary file while the backup runs.
 - Fixed: a library backup now stops when a file uploaded to a project is missing.
   Before, the backup went on without it.
-- Fixed: `libraries backup --skip-orphans` left out pictures uploaded to a
-  project.
