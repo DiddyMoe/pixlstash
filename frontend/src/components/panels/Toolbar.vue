@@ -267,6 +267,7 @@
               <button
                 class="tbm-btn tbm-btn--compact"
                 :class="{ 'tbm-btn--on': gbCompactModeModel }"
+                :aria-pressed="String(gbCompactModeModel)"
                 type="button"
                 @click="gbCompactModeModel = !gbCompactModeModel"
               >
@@ -328,6 +329,7 @@
                   :key="ovl.key"
                   class="tbm-toggle tbm-toggle--vertical"
                   :class="{ 'tbm-toggle--on': ovl.model.value }"
+                  :aria-pressed="String(ovl.model.value)"
                   :title="ovl.label"
                   type="button"
                   @click="ovl.model.value = !ovl.model.value"
