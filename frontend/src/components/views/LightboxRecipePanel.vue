@@ -271,7 +271,7 @@
              not crowd the reading above it. -->
         <details class="recipe-details" @toggle="onWorkflowToggle">
           <summary class="recipe-summary">
-            <span class="recipe-summary-title">{{
+            <span :id="workflowTitleId" class="recipe-summary-title">{{
               graph && graph.isApiFormat ? "API Workflow JSON" : "Workflow JSON"
             }}</span>
             <span class="recipe-summary-actions">
@@ -308,6 +308,7 @@
             v-else
             class="recipe-textarea"
             readonly
+            :aria-labelledby="workflowTitleId"
             :value="workflowJson"
           ></textarea>
         </details>
@@ -496,6 +497,7 @@ const emit = defineEmits(["run", "use-as-input"]);
 const runReasonId = useId();
 const inputReasonId = useId();
 const problemsId = useId();
+const workflowTitleId = useId();
 
 /**
  * Why this recipe cannot be run again, or null when it can.
