@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash import auth as auth_module
 from pixlstash.auth import _MAX_LOGIN_SOURCES
@@ -1016,6 +1017,116 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
         SimpleNamespace(current_password="firstpass", new_password="secondpass"),
     )
     assert result["status"] == "success"
+
+
+@contextmanager
+def _just_before_the_password_is_stored(server, other_request):
+    """Run *other_request* once, when a first request is about to write.
+
+    By then the first request has passed every check that comes before its
+    write, so only a condition in the write itself can still refuse it.
+    """
+    pending = [other_request]
+
+    def before_statement(conn, cursor, statement, params, context, many):
+        if pending and statement.startswith("UPDATE") and "password_hash" in statement:
+            pending.pop()()
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", before_statement)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", before_statement)
+    assert not pending
+
+
+@pytest.fixture
+def set_password(server, monkeypatch):
+    """Three ways to set the password, for requests that run at the same time.
+
+    Each checks the account the way it was before any of them ran.
+    """
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: "127.0.0.1")
+    before = {}
+    monkeypatch.setattr(
+        server.auth, "get_user_for_request", lambda request: before["user"]
+    )
+
+    def change(password):
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(current_password=before["password"], new_password=password),
+        )
+
+    def first_sign_in(password):
+        server.auth.login(
+            auth_module.LoginRequest(username="testuser", password=password),
+            _fake_request("127.0.0.1"),
+        )
+
+    def environment(password):
+        monkeypatch.setenv(server.auth.INITIAL_OWNER_LOGIN_ENV, "testuser")
+        monkeypatch.setenv(server.auth.INITIAL_OWNER_AUTH_ENV, password)
+        if not server.auth.claim_owner_from_env():
+            raise HTTPException(status_code=401)
+
+    def start(claimed):
+        if claimed:
+            with TestClient(server.api) as owner:
+                _claim_owner(owner)
+        before["user"] = server.auth.get_user()
+        before["password"] = "testpassword" if claimed else None
+        assert bool(before["user"].password_hash) is claimed
+        return {
+            "change": change,
+            "first sign-in": first_sign_in,
+            "environment": environment,
+        }
+
+    return start
+
+
+@pytest.mark.parametrize(
+    ("claimed", "first", "second"),
+    [
+        (True, "change", "change"),
+        (False, "change", "change"),
+        (False, "change", "first sign-in"),
+        (False, "first sign-in", "change"),
+        (False, "first sign-in", "first sign-in"),
+        (False, "first sign-in", "environment"),
+    ],
+)
+def test_of_two_overlapping_password_writes_only_the_first_counts(
+    server, set_password, claimed, first, second
+):
+    """A password checked against a replaced one is refused, not stored.
+
+    Both requests pass their check against the same stored password (or against
+    no password, for an account nobody has claimed yet). The one that writes
+    last must not replace the password the other was just told it had set.
+    """
+    ways = set_password(claimed)
+    signed_in = {}
+
+    def first_request():
+        ways[first]("example-first-pw")
+        signed_in.update(server.auth.active_session_ids)
+
+    with _just_before_the_password_is_stored(server, first_request):
+        with pytest.raises(HTTPException) as refused:
+            ways[second]("example-second-pw")
+
+    assert refused.value.status_code == 401
+    stored = server.auth.get_user()
+    assert auth_module.bcrypt.verify("example-first-pw", stored.password_hash)
+    assert server.auth.password_hash == stored.password_hash
+    # What the first request was told still holds afterwards. The refused one
+    # ends no session and starts none.
+    assert server.auth.active_session_ids == signed_in
+    expected_name = "testuser" if claimed or first == "first sign-in" else None
+    assert (stored.username or None) == expected_name
 
 
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
