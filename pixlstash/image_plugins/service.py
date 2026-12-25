@@ -35,7 +35,7 @@ from pixlstash.utils.image_processing.animation import (
     animation_frames,
     save_animation,
 )
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import ImageUtils, rgb_icc_profile
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
@@ -267,7 +267,9 @@ def _run_on_animation(
         for output, source in zip(outputs, inputs)
     ):
         return outputs[0], None, drawn_layers
-    save_kwargs: dict[str, Any] = {}
+    # Named even when there is none: Pillow's PNG writer would otherwise take
+    # over a grey picture's profile, and the frames are RGB by now.
+    save_kwargs: dict[str, Any] = {"icc_profile": _source_icc_profile(source_path)}
     if animation.format == "PNG":
         pnginfo = _source_png_text(source_path)
         if pnginfo is not None:
@@ -424,6 +426,27 @@ def _source_exif_bytes(source_path: str | None) -> bytes | None:
         return None
 
 
+def _source_icc_profile(source_path: str | None) -> bytes | None:
+    """Return the source's RGB colour profile, or ``None``.
+
+    The loader hands a plugin the source's own pixel values, so the output
+    needs the same profile to show the same colours.
+    """
+    if not source_path:
+        return None
+    try:
+        with Image.open(source_path) as src:
+            return rgb_icc_profile(src.info)
+    except Exception as exc:
+        logger.warning(
+            "Could not read the colour profile of %s; plugin output will carry "
+            "none: %s",
+            source_path,
+            exc,
+        )
+        return None
+
+
 def _video_still_jpeg(image: Image.Image, taken_at: datetime | None) -> bytes:
     """A still from a video, as a JPEG carrying the video's date.
 
@@ -526,6 +549,9 @@ def _save_output_images(
         exif_bytes = _source_exif_bytes(source_path)
         if exif_bytes:
             save_kwargs["exif"] = exif_bytes
+    icc_profile = rgb_icc_profile(image.info) or _source_icc_profile(source_path)
+    if icc_profile:
+        save_kwargs["icc_profile"] = icc_profile
     if save_format == "JPEG":
         save_kwargs["quality"] = 95
     out.save(buf, format=save_format, **save_kwargs)

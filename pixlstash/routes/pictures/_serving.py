@@ -32,6 +32,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
+    rgb_icc_profile,
 )
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
@@ -188,6 +189,12 @@ def derived_render(
                 save_kwargs["exif"] = png_exif
         served_fmt = transcode_to.lower() if transcode_to else fmt_lower
         out_mime = MEDIA_TYPE_BY_FORMAT.get(served_fmt, "application/octet-stream")
+        # Pillow carries the colour profile over by itself for PNG and TIFF
+        # only. Without it a Display P3 photo, as every iPhone HEIC is, shows
+        # duller colours.
+        icc_profile = rgb_icc_profile(source_info)
+        if icc_profile:
+            save_kwargs["icc_profile"] = icc_profile
         buf = BytesIO()
         pil_img.save(buf, format=out_fmt, **save_kwargs)
     encoded = buf.getvalue()
