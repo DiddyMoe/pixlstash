@@ -88,10 +88,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._revoke_removed = revoke_removed
         self._open_picture = open_picture
         self._path_mapper = path_mapper
-        own = [database.image_root]
         self._root_refusal = root_refusal or (
             lambda folder, place=None: stored_root_refusal(
-                path_mapper.resolve(folder), own, lambda: own, place
+                path_mapper.resolve(folder),
+                [database.image_root],
+                lambda: [database.image_root],
+                place,
             )
         )
         self._image_root = os.path.abspath(image_root) if image_root else None

@@ -257,10 +257,12 @@ class ReferenceFolderScanTask(BaseTask):
         )
         # ``Vault.reference_root_refusal``: why the folder may not be used now.
         # Without a vault, the same folders are protected as above.
-        own = [database.image_root]
         self._root_refusal = root_refusal or (
             lambda _, place=None: stored_root_refusal(
-                resolved_path, own, lambda: own, place
+                resolved_path,
+                [database.image_root],
+                lambda: [database.image_root],
+                place,
             )
         )
         # Files the watcher saw change since the folder's last scan; see
