@@ -8670,7 +8670,8 @@ from offering a Stack the verdict would refuse:
   collapsed groups through: 62 planned against a badge of 3, of which 59 created
   nothing and 21 would have had their cover replaced, since the run passes no
   cover to a group no earlier group in the run touched, and the group's
-  preselection is forced to `stack_position` 0.
+  preselection is forced to `stack_position` 0. When that picture was deleted
+  since the scan, the best-ranked member left takes its place, as in the queue.
   Its **dry run counts only the pictures the run will actually move**: not
   `member_count` (which promised pictures that stay put), and since **B4** the
   **stack-expanded** set rather than the group's members alone, because a fold
