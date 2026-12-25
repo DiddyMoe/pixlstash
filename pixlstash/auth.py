@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import update
 from sqlmodel import Session, select
 from starlette.routing import compile_path
 from starlette.websockets import WebSocketState
@@ -1627,6 +1628,28 @@ class AuthService:
         )
         raise HTTPException(status_code=401, detail="Invalid token")
 
+    def _confirm_session_password_still_current(
+        self, session_id: str, password_hash: str
+    ) -> None:
+        """Undo a just-registered session if its password changed mid-login.
+
+        The password half of :meth:`_confirm_session_token_still_exists`, and it
+        settles the ordering the same way: a password change or removal commits
+        first and runs :meth:`_clear_all_sessions` after, so that clear ends a
+        session registered before it, and this read sees the new row for one
+        registered later. Every stored hash has its own salt, so an equal hash
+        means the password was not set again in between.
+        """
+        user = self.get_user()
+        if user is not None and user.password_hash == password_hash:
+            return
+        self._forget_session(session_id)
+        self._logger.warning(
+            "Discarded a password session: the password was changed or removed "
+            "while the sign-in was in progress."
+        )
+        raise HTTPException(status_code=401, detail="Invalid password")
+
     def _clear_all_sessions(self) -> None:
         """End every active session, including the seeded desktop session.
 
@@ -2023,15 +2046,20 @@ class AuthService:
             db_user = session.exec(select(User)).first()
             if db_user is None:
                 db_user = User(max_vram_gb=default_max_vram_gb())
+                session.add(db_user)
+                session.flush()
             if db_user.username or db_user.password_hash:
-                # Re-checked inside the transaction so a claim that raced this
-                # one (e.g. a concurrent loopback login) is never overwritten.
+                # Checked again here, and once more by the write itself, so a
+                # claim that raced this one (e.g. a concurrent loopback login)
+                # is never overwritten.
                 return db_user
-            db_user.username = username
-            db_user.password_hash = hashed_password
-            session.add(db_user)
-            session.commit()
-            session.refresh(db_user)
+            self._replace_password_hash(
+                session,
+                db_user,
+                db_user.password_hash,
+                username=username,
+                password_hash=hashed_password,
+            )
             return db_user
 
         user = self._db.run_task(set_credentials, priority=DBPriority.IMMEDIATE)
@@ -2057,6 +2085,36 @@ class AuthService:
             self.INITIAL_OWNER_AUTH_ENV,
         )
         return True
+
+    @staticmethod
+    def _replace_password_hash(
+        session: Session, db_user: User, checked_hash: Optional[str], **values
+    ) -> bool:
+        """Store new credentials unless the password changed since it was checked.
+
+        The condition is part of the UPDATE. The hub runs each task on its
+        caller's thread and a SELECT takes no lock (``hub/engine.py``), so with
+        a comparison before the write, two requests can both pass it and both
+        write.
+
+        Args:
+            session: Open session on the hub. Committed here.
+            db_user: The row to write. Holds what is stored on return.
+            checked_hash: The password hash the caller made its decision on;
+                ``None`` for an account without a password.
+            **values: Columns to store, ``password_hash`` among them.
+
+        Returns:
+            Whether *values* were stored. ``False`` changes nothing.
+        """
+        stored = session.exec(
+            update(User)
+            .where(User.id == db_user.id, User.password_hash == checked_hash)
+            .values(**values)
+        ).rowcount
+        session.commit()
+        session.refresh(db_user)
+        return stored > 0
 
     def set_password_hash(self, hashed_password: str):
         def update_user(session: Session):
@@ -2773,10 +2831,18 @@ class AuthService:
                 raise HTTPException(
                     status_code=404, detail="User not found when updating"
                 )
-            db_user.password_hash = hashed_password
-            session.add(db_user)
-            session.commit()
-            session.refresh(db_user)
+            # The checks above read the row before two slow bcrypt calls. A
+            # change that overlaps this one may have been stored since; this one
+            # then gets the answer it would have got by arriving second.
+            if not self._replace_password_hash(
+                session, db_user, user.password_hash, password_hash=hashed_password
+            ):
+                self._logger.warning(
+                    "Refused a password change for user %s: the password was set "
+                    "again while this change was being checked.",
+                    user_id,
+                )
+                raise HTTPException(status_code=401, detail="Invalid password")
             return db_user
 
         updated_user = self._db.run_task(
@@ -3877,17 +3943,21 @@ class AuthService:
                     db_user = session.exec(select(User)).first()
                     if db_user is None:
                         db_user = User(max_vram_gb=default_max_vram_gb())
-                    # Re-check unclaimed-ness INSIDE the transaction, mirroring
-                    # claim_owner_from_env: two concurrent loopback claims must
-                    # not overwrite each other - first commit wins, the loser
-                    # falls through to normal credential verification.
+                        session.add(db_user)
+                        session.flush()
+                    # Checked again here, and once more by the write itself,
+                    # mirroring claim_owner_from_env: two concurrent loopback
+                    # claims must not overwrite each other - first commit wins,
+                    # the loser is refused below.
                     if db_user.username or db_user.password_hash:
                         return db_user
-                    db_user.username = request.username
-                    db_user.password_hash = hashed_password
-                    session.add(db_user)
-                    session.commit()
-                    session.refresh(db_user)
+                    self._replace_password_hash(
+                        session,
+                        db_user,
+                        db_user.password_hash,
+                        username=request.username,
+                        password_hash=hashed_password,
+                    )
                     return db_user
 
                 user = self._db.run_task(set_credentials, priority=DBPriority.IMMEDIATE)
@@ -3932,6 +4002,8 @@ class AuthService:
             self._confirm_session_token_still_exists(
                 session_id, session_token_public_id
             )
+        else:
+            self._confirm_session_password_still_current(session_id, user.password_hash)
 
         cookie_samesite = self._server_config.get("cookie_samesite", "Lax")
         cookie_secure = self._server_config.get("cookie_secure", False)

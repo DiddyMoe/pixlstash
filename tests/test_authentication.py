@@ -4,12 +4,14 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash import auth as auth_module
 from pixlstash.auth import _MAX_LOGIN_SOURCES
@@ -181,6 +183,15 @@ def _claim_owner(client) -> None:
         json={"username": "testuser", "password": "testpassword"},
     )
     assert response.status_code == 200
+
+
+def _change_password(client, current: str, new: str) -> None:
+    """Change the owner's password through the API."""
+    response = client.post(
+        f"{API_PREFIX}/users/me/auth",
+        json={"current_password": current, "new_password": new},
+    )
+    assert response.status_code == 200, response.text
 
 
 def _create_token(client, **payload) -> dict:
@@ -580,6 +591,71 @@ def test_a_token_removed_mid_login_leaves_no_usable_session(server, monkeypatch)
     # not linked to any token.)
     assert server.auth._sessions_by_token_public_id == {}
     assert server.auth._token_public_id_by_session == {}
+
+
+@pytest.mark.parametrize("ending", ["changed", "removed"])
+def test_a_password_replaced_mid_login_leaves_no_usable_session(
+    server, monkeypatch, ending
+):
+    """A password changed or removed during the sign-in window ends the session.
+
+    The password twin of the token test above. The change lands right before
+    the login registers its session: too early to find that session and end
+    it, and too late for any check made earlier in the sign-in to see it.
+    """
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+
+        real_register = server.auth._register_session
+        fired = []
+
+        def replace_then_register(*args, **kwargs):
+            fired.append(ending)
+            if ending == "changed":
+                _change_password(owner, "testpassword", "example-new-pw")
+            else:
+                server.auth.remove_password_hash()
+            real_register(*args, **kwargs)
+
+        monkeypatch.setattr(server.auth, "_register_session", replace_then_register)
+
+        with TestClient(server.api) as racer:
+            response = racer.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert fired, (
+                "the change did not land inside the sign-in window, so this "
+                "test is not exercising what it claims to"
+            )
+            assert response.status_code == 401, response.text
+            assert response.json()["detail"] == "Invalid password"
+            assert "session_id" not in response.cookies
+            assert racer.get(f"{API_PREFIX}/protected").status_code == 401
+
+    assert server.auth.active_session_ids == {}
+
+
+def test_the_new_password_signs_in_right_after_a_change(server):
+    """The current password signs in before and after a change, the old one not."""
+    with TestClient(server.api) as owner, TestClient(server.api) as client:
+        _claim_owner(owner)
+
+        def sign_in(password):
+            answer = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": password},
+            )
+            return answer.status_code
+
+        assert sign_in("testpassword") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
+
+        _change_password(owner, "testpassword", "example-new-pw")
+        assert client.get(f"{API_PREFIX}/protected").status_code == 401
+        assert sign_in("testpassword") == 401
+        assert sign_in("example-new-pw") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
 
 
 # --- A removed token stops authenticating straight away ---------------------
@@ -985,6 +1061,110 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
         SimpleNamespace(current_password="firstpass", new_password="secondpass"),
     )
     assert result["status"] == "success"
+
+
+@contextmanager
+def _just_before_the_password_is_stored(server, other_request):
+    """Run *other_request* once, when a first request is about to write.
+
+    By then the first request has passed every check that comes before its
+    write, so only a condition in the write itself can still refuse it.
+    """
+    pending = [other_request]
+
+    def before_statement(conn, cursor, statement, params, context, many):
+        if pending and statement.startswith("UPDATE") and "password_hash" in statement:
+            pending.pop()()
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", before_statement)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", before_statement)
+    assert not pending
+
+
+@pytest.fixture
+def set_password(server, monkeypatch):
+    """Three ways to set the password, for requests that run at the same time.
+
+    Each checks the account the way it was before any of them ran.
+    """
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: "127.0.0.1")
+    before = {}
+    monkeypatch.setattr(
+        server.auth, "get_user_for_request", lambda request: before["user"]
+    )
+
+    def change(password):
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(current_password=before["password"], new_password=password),
+        )
+
+    def first_sign_in(password):
+        server.auth.login(
+            auth_module.LoginRequest(username="testuser", password=password),
+            _fake_request("127.0.0.1"),
+        )
+
+    def environment(password):
+        monkeypatch.setenv(server.auth.INITIAL_OWNER_LOGIN_ENV, "testuser")
+        monkeypatch.setenv(server.auth.INITIAL_OWNER_AUTH_ENV, password)
+        if not server.auth.claim_owner_from_env():
+            raise HTTPException(status_code=401)
+
+    def start(claimed):
+        if claimed:
+            with TestClient(server.api) as owner:
+                _claim_owner(owner)
+        before["user"] = server.auth.get_user()
+        before["password"] = "testpassword" if claimed else None
+        assert bool(before["user"].password_hash) is claimed
+        return {
+            "change": change,
+            "first sign-in": first_sign_in,
+            "environment": environment,
+        }
+
+    return start
+
+
+@pytest.mark.parametrize(
+    ("claimed", "first", "second"),
+    [
+        (True, "change", "change"),
+        (False, "change", "change"),
+        (False, "change", "first sign-in"),
+        (False, "first sign-in", "change"),
+        (False, "first sign-in", "first sign-in"),
+        (False, "first sign-in", "environment"),
+    ],
+)
+def test_of_two_overlapping_password_writes_only_the_first_counts(
+    server, set_password, claimed, first, second
+):
+    """A password checked against a replaced one is refused, not stored.
+
+    Both requests pass their check against the same stored password (or against
+    no password, for an account nobody has claimed yet). The one that writes
+    last must not replace the password the other was just told it had set.
+    """
+    ways = set_password(claimed)
+    with _just_before_the_password_is_stored(
+        server, lambda: ways[first]("example-first-pw")
+    ):
+        with pytest.raises(HTTPException) as refused:
+            ways[second]("example-second-pw")
+
+    assert refused.value.status_code == 401
+    stored = server.auth.get_user()
+    assert auth_module.bcrypt.verify("example-first-pw", stored.password_hash)
+    assert server.auth.password_hash == stored.password_hash
+    # What the first request was told still holds afterwards.
+    expected_name = "testuser" if claimed or first == "first sign-in" else None
+    assert (stored.username or None) == expected_name
 
 
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
