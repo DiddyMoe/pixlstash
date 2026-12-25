@@ -93,6 +93,7 @@ from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     json_id,
     numeric_id,
+    _SQLITE_MIN_INT,
 )
 
 logger = get_logger(__name__)
@@ -1448,8 +1449,8 @@ def create_router(server) -> APIRouter:
         reference_character_id: str | None = Query(None),
         project_id: str | None = Query(None),
         fields: str = Query(None),
-        min_score: int | None = Query(None),
-        max_score: int | None = Query(None),
+        min_score: int | None = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
+        max_score: int | None = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
         smart_score_bucket: str | None = Query(None),
         resolution_bucket: str | None = Query(None),
         expand_stacks: bool = Query(False),
