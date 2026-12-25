@@ -86,7 +86,10 @@
       "category": "public.app-category.photography",
       "icon": "assets/icon.png",
       "hardenedRuntime": true,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "PixlStash connects to a ComfyUI on another computer in your network when you add its address."
+      }
     },
     "dmg": {
       "size": "6g"

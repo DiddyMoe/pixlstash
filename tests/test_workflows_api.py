@@ -27,6 +27,7 @@ refused credential is live.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import ipaddress
@@ -1775,6 +1776,33 @@ def test_the_probe_says_why_an_address_is_not_comfyui(
     assert r.status_code == 200, r.text
     assert r.json()["reachable"] is False
     assert says in r.json()["detail"], r.json()
+
+
+@pytest.mark.parametrize(
+    "platform, code, mac_setting",
+    [
+        ("darwin", errno.EHOSTUNREACH, True),
+        ("darwin", errno.ECONNREFUSED, False),
+        ("linux", errno.EHOSTUNREACH, False),
+    ],
+)
+def test_the_probe_names_the_mac_setting_that_can_block_it(
+    monkeypatch, platform, code, mac_setting
+):
+    """macOS refuses an app without the Local Network permission with "no route
+    to host", so a ComfyUI that is running must not take the blame."""
+
+    def refused(*args, **kwargs):
+        raise OSError(code, os.strerror(code))
+
+    # Below ``requests``, so the error arrives wrapped the way a real one does.
+    monkeypatch.setattr("urllib3.util.connection.create_connection", refused)
+    monkeypatch.setattr(sys, "platform", platform)
+    detail = comfyui_service.probe_comfyui("http://192.0.2.21:8188")["detail"]
+    assert detail.startswith("Nothing answered at 192.0.2.21:8188. "), detail
+    named = "System Settings, Privacy & Security, Local Network" in detail
+    assert named is mac_setting, detail
+    assert ("the port matches the one in its console" in detail) is not mac_setting
 
 
 @pytest.mark.parametrize(
