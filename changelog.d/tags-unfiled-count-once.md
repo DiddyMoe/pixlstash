@@ -1,3 +1,4 @@
 - Fixed: on a large library, the Groups board in Tags to review was slow to
-  open and to show its All and Ungrouped lists, because every tag on every
-  picture was checked against the tag groups. Each tag is now checked once.
+  open, search and page, because each page counted the library's tags up to
+  four times and checked every tag on every picture against the tag groups.
+  Each page now counts them once and checks each tag once.
