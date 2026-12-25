@@ -405,6 +405,16 @@ def test_captions_of_two_pictures_with_one_name_are_one_convention():
     assert [row["suffix"] for row in result["captions"]] == ["_tags.txt"]
 
 
+def test_a_caption_named_after_another_pictures_full_name_counts_once():
+    """``a.png_tags.txt`` is the caption of ``a.png.jpg``, so ``a.png`` has none
+    and not every picture here is captioned."""
+    names = ["a.png", "a.png.jpg", "b.jpg", "c.jpg"]
+    captions = ["a.png_tags.txt", "b_tags.txt", "c_tags.txt"]
+    with _tree({"": [], "shoot": [*names, *captions]}) as root:
+        result = FolderStructureRead(root).run()
+    assert "sidecars" not in _signals(_rows(result, 2)["shoot"]["proposal"])
+
+
 def test_a_full_file_name_is_part_of_the_suffix_of_a_picture_with_its_own_name():
     """No other picture is called ``a``, so ``a.jpg_tags.txt`` is what it always
     was: a caption with the suffix that a folder has to be set to."""

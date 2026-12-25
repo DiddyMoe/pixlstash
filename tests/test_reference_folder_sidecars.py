@@ -49,6 +49,7 @@ from pixlstash.utils import caption_file_utils, reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     CaptionOwners,
+    attach_sidecars,
     classify_sidecar,
     detect_folder_suffixes,
     is_safe_sidecar_suffix,
@@ -4162,6 +4163,23 @@ def test_a_new_picture_reads_the_caption_file_of_its_full_name_first(server, tmp
     }
 
 
+def test_a_new_picture_reads_the_file_that_was_written_for_it(server, tmp_path):
+    """``a.png`` writes ``a.png__tags.txt`` beside ``a.png.jpg``, so that is the
+    file it reads when the folder is added again."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    ids = {
+        name: _index_picture(
+            server, folder_id, _make_image(folder_dir, name), tags=[name]
+        )
+        for name in ("a.jpg", "a.png", "a.png.jpg")
+    }
+    _run_scan(server, folder_id, folder_dir)
+    for name in ids:
+        picture = Picture(file_path=os.path.join(folder_dir, name))
+        assert attach_sidecars(picture, picture.file_path, folder_dir) == [name]
+
+
 def test_a_caption_file_named_after_a_full_file_name_has_one_owner(server, tmp_path):
     """``a.png_tags.txt`` is the short name for ``a.png.jpg`` and would be the
     long one for ``a.png``, which shares its short name with ``a.jpg``."""
@@ -4378,6 +4396,21 @@ def test_detect_suffixes_reads_a_full_file_name_as_a_picture_name(tmp_path):
     found = detect_folder_suffixes(str(tmp_path))
     assert found["tags_suffix"] == "_tags.txt"
     assert found["description_suffix"] == "_description.txt"
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_detect_suffixes_takes_the_longest_full_file_name(
+    tmp_path, monkeypatch, backwards
+):
+    """``a.tiff_tags.txt`` starts with ``a.tif`` too, whatever is listed first."""
+    for name in ("a.tif", "a.tiff"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / "a.tiff_tags.txt").write_text("dog", encoding="utf-8")
+    names = sorted(os.listdir(tmp_path), reverse=backwards)
+    monkeypatch.setattr(
+        caption_file_utils.os, "walk", lambda top: iter([(top, [], names)])
+    )
+    assert detect_folder_suffixes(str(tmp_path))["tags_suffix"] == "_tags.txt"
 
 
 def test_detect_suffixes_keeps_the_suffix_of_pictures_with_a_name_of_their_own(

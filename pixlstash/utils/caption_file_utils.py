@@ -855,10 +855,12 @@ def _first_existing_sidecar(
         return None
 
     stem, ext = os.path.splitext(image_path)
-    own = _find(ext)
-    # Not for ``a.mov`` beside ``a.mov.jpg``, whose short name that is.
-    if own and _media_named(stem, but_not=image_path) and not _media_named(image_path):
-        return own
+    if _media_named(stem, but_not=image_path):
+        # ``a.mov_tags.txt`` is the short name of ``a.mov.jpg``, so ``a.mov``
+        # beside it has the longer name that `CaptionOwners` gives it.
+        own = _find(f"{ext}_" if _media_named(image_path) else ext)
+        if own:
+            return own
     return _find("")
 
 
@@ -1089,7 +1091,7 @@ def detect_folder_suffixes(
             # Beside ``a.jpg`` and ``a.mov``, ``a.mov_tags.txt`` is ``_tags.txt``
             # under a full name (`CaptionOwners`). Not where a picture with a
             # name of its own needs the longer suffix to have its caption read.
-            for full_name in media:
+            for full_name in sorted(media, key=len):
                 if sidecar.startswith(full_name):
                     suffix = sidecar[len(full_name) :]
         kind = classify_sidecar(sidecar, folder)

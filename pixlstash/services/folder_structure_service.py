@@ -609,10 +609,11 @@ class FolderStructureRead:
                 media_by_stem.setdefault(os.path.splitext(name)[0], []).append(name)
         if not media_by_stem:
             return
-        stems = set(media_by_stem)
-        for names in media_by_stem.values():
-            if len(names) > 1:
-                stems.update(names)
+        # ``a.png`` is the stem of ``a.png.jpg`` first, if that is here.
+        full_names = {
+            name for names in media_by_stem.values() if len(names) > 1 for name in names
+        } - media_by_stem.keys()
+        stems = full_names | media_by_stem.keys()
         captioned: set[str] = set()
         for name in sorted(filenames):
             if (
@@ -643,7 +644,8 @@ class FolderStructureRead:
             ):
                 samples.append(os.path.join(dirpath, name))
         folder.with_sidecar = sum(
-            picture in captioned or os.path.splitext(picture)[0] in captioned
+            picture in captioned & full_names
+            or os.path.splitext(picture)[0] in captioned
             for picture in folder.direct_pictures
         )
 
