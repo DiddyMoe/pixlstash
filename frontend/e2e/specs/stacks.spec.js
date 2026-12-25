@@ -81,6 +81,20 @@ test.describe('stacks', () => {
     return found
   }
 
+  // Move bars that reach past the side of their own picture.
+  function spilledBars(cards) {
+    return cards.evaluateAll((els) =>
+      els.flatMap((el) => {
+        const track = el.querySelector('.stack-order-track')
+        if (!track?.offsetWidth) return []
+        const tile = el.getBoundingClientRect()
+        const bar = track.getBoundingClientRect()
+        const spilt = bar.left < tile.left - 1 || bar.right > tile.right + 1
+        return spilt ? [{ bar: Math.round(bar.width), tile: Math.round(tile.width) }] : []
+      }),
+    )
+  }
+
   // The score strip shows while the pointer is on the tile, so it is there
   // when the pointer reaches the stack tab. On a narrow tile it must sit clear
   // of the tab: under it, a click meant to open the stack rated the cover.
@@ -114,14 +128,20 @@ test.describe('stacks', () => {
   // on a small picture they reach down to an open stack's move bar. Checked on
   // a stack in a set: at the usual size, whose tiles are the smallest, and at
   // the largest, whose stars are near their biggest, so the strip reaches
-  // furthest down.
+  // furthest down. And with large text, which grows the move bar and not the
+  // tile.
   test('nothing covers a set tab on a narrow stacked tile', async ({
     page,
     grid,
     apiContext,
   }) => {
     test.setTimeout(180_000)
-    const settings = { thumbnail_size_level: 3, thumbnail_mode: 'square', compact_mode: false }
+    const settings = {
+      thumbnail_size_level: 3,
+      thumbnail_mode: 'square',
+      compact_mode: false,
+      font_size: 'medium',
+    }
     const read = await apiContext.get('/api/v1/users/me/config')
     expect(read.ok(), await read.text()).toBe(true)
     const config = await read.json()
@@ -150,15 +170,23 @@ test.describe('stacks', () => {
       const both = page.locator(
         '.image-card:has([data-testid="stack-badge"]):has([data-testid="set-tab"])',
       )
-      for (const [level, width] of [[3, 1024], [3, 800], [6, 520], [6, 420]]) {
+      for (const [level, width, font] of [
+        [3, 1024, 'medium'],
+        [3, 800, 'medium'],
+        [6, 520, 'medium'],
+        [6, 420, 'medium'],
+        [5, 700, 'large'],
+        [3, 800, 'large'],
+      ]) {
+        const at = `size ${level} at ${width}px, ${font} text`
         const sized = await apiContext.patch('/api/v1/users/me/config', {
-          data: { thumbnail_size_level: level },
+          data: { thumbnail_size_level: level, font_size: font },
         })
         expect(sized.ok(), await sized.text()).toBe(true)
         await page.setViewportSize({ width, height: 720 })
         await grid.goto()
         await expect(both.first()).toBeVisible()
-        expect(await coveredTabs(page, both), `closed, size ${level} at ${width}px`).toEqual([])
+        expect(await coveredTabs(page, both), `closed, ${at}`).toEqual([])
 
         await grid.openViewMenu()
         await grid.expandAllStacksButton.click()
@@ -166,7 +194,8 @@ test.describe('stacks', () => {
         await expect(both.first().locator('.stack-order-bar')).toBeAttached()
         await expect(both.nth(1)).toBeVisible()
         await page.keyboard.press('Escape')
-        expect(await coveredTabs(page, both), `open, size ${level} at ${width}px`).toEqual([])
+        expect(await coveredTabs(page, both), `open, ${at}`).toEqual([])
+        expect(await spilledBars(both), `move bars, ${at}`).toEqual([])
         await grid.openViewMenu()
         await grid.collapseAllStacksButton.click()
       }
