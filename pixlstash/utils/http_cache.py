@@ -87,6 +87,7 @@ def conditional_file_response(
         # this helper exists to prevent.
         response = FileResponse(path, media_type=media_type)
         response.headers["Cache-Control"] = cache_control
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     if request is not None and request.headers.get("if-none-match") == etag:
@@ -100,6 +101,7 @@ def conditional_file_response(
     response = FileResponse(path, media_type=media_type)
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = cache_control
+    response.headers["X-Content-Type-Options"] = "nosniff"
     try:
         response.headers["Last-Modified"] = formatdate(
             os.stat(path).st_mtime, usegmt=True
