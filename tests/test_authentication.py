@@ -1097,9 +1097,13 @@ def test_of_two_overlapping_password_writes_only_the_first_counts(
     last must not replace the password the other was just told it had set.
     """
     ways = set_password(claimed)
-    with _just_before_the_password_is_stored(
-        server, lambda: ways[first]("example-first-pw")
-    ):
+    signed_in = {}
+
+    def first_request():
+        ways[first]("example-first-pw")
+        signed_in.update(server.auth.active_session_ids)
+
+    with _just_before_the_password_is_stored(server, first_request):
         with pytest.raises(HTTPException) as refused:
             ways[second]("example-second-pw")
 
@@ -1107,7 +1111,9 @@ def test_of_two_overlapping_password_writes_only_the_first_counts(
     stored = server.auth.get_user()
     assert auth_module.bcrypt.verify("example-first-pw", stored.password_hash)
     assert server.auth.password_hash == stored.password_hash
-    # What the first request was told still holds afterwards.
+    # What the first request was told still holds afterwards. The refused one
+    # ends no session and starts none.
+    assert server.auth.active_session_ids == signed_in
     expected_name = "testuser" if claimed or first == "first sign-in" else None
     assert (stored.username or None) == expected_name
 

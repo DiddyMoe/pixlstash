@@ -2079,9 +2079,9 @@ class AuthService:
         """Store new credentials unless the password changed since it was checked.
 
         The condition is part of the UPDATE. The hub runs each task on its
-        caller's thread and a SELECT takes no lock (``hub/engine.py``), so with
-        a comparison before the write, two requests can both pass it and both
-        write.
+        caller's thread (``hub/engine.py``) and a SELECT takes no lock
+        (``HubDatabase.transaction``), so with a comparison before the write, two
+        requests can both pass it and both write.
 
         Args:
             session: Open session on the hub. Committed here.
@@ -2818,8 +2818,9 @@ class AuthService:
                     status_code=404, detail="User not found when updating"
                 )
             # The checks above read the row before two slow bcrypt calls. A
-            # change that overlaps this one may have been stored since; this one
-            # then gets the answer it would have got by arriving second.
+            # change that overlaps this one may have been stored since; the
+            # password this one was checked against is then no longer the
+            # current one, so it is refused like a wrong password.
             if not self._replace_password_hash(
                 session, db_user, user.password_hash, password_hash=hashed_password
             ):
