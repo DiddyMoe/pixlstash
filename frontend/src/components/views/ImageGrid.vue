@@ -8791,11 +8791,15 @@ watch(
 // ============================================================
 // MEDIA FILTERING + EMPTY STATE
 // ============================================================
+// A slot the stream has not filled yet (`id` null) is kept: the render window
+// counts slots of the whole grid, so dropping one would move every picture
+// after it to an earlier slot.
 function filterImagesByMediaType(images) {
   let filtered = images;
   if (filterStore.mediaTypeFilter === "images") {
     filtered = filtered.filter((img) => {
       if (!img) return false;
+      if (img.id == null) return true;
       const candidates = [img.name, img.id, img.format]
         .filter(Boolean)
         .map((v) => (typeof v === "string" ? v : ""));
@@ -8804,6 +8808,7 @@ function filterImagesByMediaType(images) {
   } else if (filterStore.mediaTypeFilter === "videos") {
     filtered = filtered.filter((img) => {
       if (!img) return false;
+      if (img.id == null) return true;
       const candidates = [img.name, img.id, img.format]
         .filter(Boolean)
         .map((v) => (typeof v === "string" ? v : ""));
