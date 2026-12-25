@@ -11,8 +11,8 @@ file is read once more.
 
 Data-only.
 
-Revision ID: 0174_rescore_failed_scores
-Revises: 0173_add_undesired_tags
+Revision ID: 0175_rescore_failed_scores
+Revises: 0174_add_tag_source
 Create Date: 2026-12-11
 """
 
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0174_rescore_failed_scores"
-down_revision: Union[str, None] = "0173_add_undesired_tags"
+revision: str = "0175_rescore_failed_scores"
+down_revision: Union[str, None] = "0174_add_tag_source"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
