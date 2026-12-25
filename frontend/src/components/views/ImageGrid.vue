@@ -22,7 +22,7 @@
     :ratingUpdate="wsStore.wsRatingUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
-    :folds-stacks="loadFoldsStacks || isScrapheapView"
+    :folds-stacks="loadFoldsStacks"
     :stackColorFor="getStackCardColor"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
@@ -51,7 +51,7 @@
     @character-created="emit('refresh-sidebar')"
     @run-recipe="openRunForPicture"
     @use-as-input="runWorkflowOnPicture"
-    @show-picture="moveLightboxTo"
+    @show-picture="followLightboxStep"
     @delete-picture="handleLightboxDelete"
     @edit-more-options="openRunFromEditTab"
   />
@@ -1408,6 +1408,11 @@ import {
 } from "../../utils/squareCrop.js";
 import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
+  DETECT_MAX_IDS,
+  ROTATE_MAX_IDS,
+  requestChunks,
+} from "../../utils/requestChunks.js";
+import {
   isSupportedImageFile,
   isSupportedVideoFile,
   isVideo,
@@ -1517,6 +1522,11 @@ import {
   removeCharacterFacesByFaceId,
 } from "../../api/characters";
 import { listProjects } from "../../api/projects";
+import {
+  faceAssignmentOutcome,
+  idsThatJoined,
+  noFaceNote,
+} from "../../utils/faceAssignment.js";
 import {
   chooseCharacterAssignment,
   nextFreeCharacterName,
@@ -2157,6 +2167,19 @@ async function runPluginWithParameters(
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
+    // An animated picture the plugin cannot keep whole is left as it was, and
+    // the rest of the selection still runs. One notice per reason, each with its
+    // own count, so the key carries the reason as well as the plugin.
+    const skippedByReason = new Map();
+    for (const { reason } of res?.skipped ?? []) {
+      skippedByReason.set(reason, (skippedByReason.get(reason) ?? 0) + 1);
+    }
+    for (const [reason, count] of skippedByReason) {
+      noticeStore.warning(
+        `Skipped ${count} animated picture${count === 1 ? "" : "s"}: ${reason}`,
+        { key: `plugin-run-skipped:${pluginName}:${reason}` },
+      );
+    }
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one
@@ -4131,20 +4154,43 @@ async function handleCreatePersonSaved(savedCharacter) {
     return;
   }
   try {
+    let outcome = null;
     if (pending.mode === "faces") {
       await addCharacterFacesByFaceId(characterId, pending.ids);
     } else {
-      await addCharacterFaces(characterId, pending.ids);
+      outcome = faceAssignmentOutcome(
+        await addCharacterFaces(characterId, pending.ids),
+      );
     }
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
-    noticeStore.success(
-      `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
-      { key: "create-person-assign" },
-    );
-    // Standard post-assign bookkeeping: prunes the Unassigned view when
-    // relevant and emits refresh-sidebar (characters, sets, sort options).
-    handleAddToCharacter({ characterId, pictureIds: pending.pictureIds });
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
+        key: "create-person-assign",
+      });
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}.`,
+        { key: "create-person-assign" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
+        { key: "create-person-assign" },
+      );
+    }
+    // A picture with no face was not assigned, so the Unassigned view keeps
+    // its tile. The new person still needs the sidebar refresh.
+    const assignedPictureIds = outcome
+      ? idsThatJoined(pending.pictureIds, outcome)
+      : pending.pictureIds;
+    if (assignedPictureIds.length) {
+      // Standard post-assign bookkeeping: prunes the Unassigned view when
+      // relevant and emits refresh-sidebar (characters, sets, sort options).
+      handleAddToCharacter({ characterId, pictureIds: assignedPictureIds });
+    } else {
+      emit("refresh-sidebar");
+    }
   } catch (e) {
     console.error("Failed to assign the selection to the new person", e);
     noticeStore.error(
@@ -5074,25 +5120,58 @@ async function applyRotatedCards(pictureIds) {
  */
 async function runRotate(pictureIds, direction) {
   markRotating(pictureIds, direction);
-  try {
-    const result = await rotatePictures(pictureIds, direction);
+  const outcome = {
+    rotated_picture_ids: [],
+    unsupported_picture_ids: [],
+    skipped_picture_ids: [],
+  };
+  // The cards land one request at a time, behind the requests themselves: a
+  // card is a metadata read, and thousands at once would exhaust the sockets.
+  let landing = Promise.resolve();
+  let failure = null;
+  // One selection remains one undo batch across request chunks.
+  const batchId = newOperationBatchId();
+  for (const chunk of requestChunks(pictureIds, ROTATE_MAX_IDS)) {
+    try {
+      const result = await rotatePictures(chunk, direction, batchId);
+      for (const key of Object.keys(outcome)) {
+        if (Array.isArray(result?.[key])) outcome[key].push(...result[key]);
+      }
+      const rotated = result?.rotated_picture_ids;
+      landing = landing
+        .then(() => applyRotatedCards(rotated))
+        .finally(() => clearRotating(chunk));
+    } catch (e) {
+      console.error(
+        `Rotate ${direction} failed for pictures [${chunk.join(", ")}]`,
+        e,
+      );
+      failure = e;
+      break;
+    }
+  }
+  const turned = outcome.rotated_picture_ids.length;
+  if (!failure || turned) {
     // The note is armed immediately before the refresh that narrates the
     // action, so the two arrive together.
-    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(result));
-    operationStore.refresh();
-    const rotated = Array.isArray(result?.rotated_picture_ids)
-      ? result.rotated_picture_ids
-      : [];
-    if (!rotated.length) return;
-    await applyRotatedCards(rotated);
-  } catch (e) {
-    console.error(
-      `Rotate ${direction} failed for pictures [${pictureIds.join(", ")}]`,
-      e,
+    operationStore.noteNextReceipt(
+      ROTATE_OP_TYPE,
+      rotateSkipNote(outcome),
+      batchId,
     );
-    noticeStore.error(`Couldn't rotate those pictures. ${errorDetail(e)}`, {
+    operationStore.refresh();
+  }
+  if (failure) {
+    const what = turned
+      ? `Rotated only ${turned.toLocaleString()} of ` +
+        `${pictureIds.length.toLocaleString()} pictures.`
+      : "Couldn't rotate those pictures.";
+    noticeStore.error(`${what} ${errorDetail(failure)}`, {
       key: "rotate-pictures",
     });
+  }
+  try {
+    await landing;
   } finally {
     clearRotating(pictureIds);
   }
@@ -5804,9 +5883,13 @@ const selectedDeleteCount = computed(() => {
 });
 
 // What Export will write for the selection, both ways (countExportPictures):
-// the pill names it before the Export panel opens.
+// the pill names it before the Export panel opens. By id or by the view's query,
+// as `exportPictureParams` sends them.
 const selectedExportCount = computed(() =>
-  countExportPictures(selectedPictures.value),
+  countExportPictures(
+    selectedPictures.value,
+    searchStore.textMatchesOnly || !selectionExportsView(),
+  ),
 );
 // How many distinct picture ids the grid holds, cached with the grid.
 const gridPictureIdCount = computed(() => {
@@ -6849,13 +6932,28 @@ function _pushLightboxRoute(id) {
 }
 
 // Moving the open lightbox is two writes, not one: the id the lightbox renders
-// from AND the `?overlay=` query the lightbox is addressable by (§7). Three
-// call sites move it - opening one, a plugin run creating a picture, a ComfyUI
-// run stacking one - and the two that only wrote the id left the URL pointing
-// at the previous picture, so a reload or a shared link went back to it.
+// from AND the `?overlay=` query the lightbox is addressable by (§7). It is
+// moved by opening one, a plugin run creating a picture, a ComfyUI run stacking
+// one, and every step the lightbox takes by itself (`followLightboxStep`). A
+// move that only wrote the id left the URL pointing at the previous picture, so a reload
+// or a shared link went back to it.
 function moveLightboxTo(id) {
+  _pushStepRoute.cancel();
   lightboxImageId.value = id;
   _pushLightboxRoute(id);
+}
+
+// A held arrow key or a spun wheel takes many steps a second, and Firefox and
+// Safari refuse an address written that often: the router then loads the page
+// again. So the address waits for the picture the reader stops on. Opening,
+// closing and leaving the grid drop a write still waiting.
+const LIGHTBOX_STEP_ROUTE_MS = 250;
+const _pushStepRoute = debounce(_pushLightboxRoute, LIGHTBOX_STEP_ROUTE_MS);
+onUnmounted(_pushStepRoute.cancel);
+
+function followLightboxStep(id) {
+  lightboxImageId.value = id;
+  _pushStepRoute(id);
 }
 
 // A run belongs to the app (the backend follows it, the Tasks tab shows it on
@@ -6911,6 +7009,7 @@ function _isLightboxReturnDestination(path) {
 }
 
 function _removeLightboxRoute(returnToOrigin) {
+  _pushStepRoute.cancel();
   _lightboxRoutePushPending = true;
   _lightboxRouter
     .replace(
@@ -7082,6 +7181,15 @@ function onGridVisibleMetadataReady(payload) {
 }
 
 function onGridFetchDone(payload) {
+  // Every load that finished on screen settles what the grid now shows: the
+  // selection and the New pictures pill keep only what still applies. A load
+  // parked under the open lightbox changed nothing on screen yet.
+  if (payload?.success === true && !lightboxOpen.value) {
+    dropSelectionNotShown();
+    wsStore.dropPendingExternalImportIds(
+      lastFetchedGridImages.value.map((img) => img?.id),
+    );
+  }
   const loadId = Number(payload?.loadId) || 0;
   const record = gridFetchTelemetryByLoadId.get(loadId);
   if (record) {
@@ -8214,13 +8322,12 @@ function clickedSelectionId() {
 }
 
 /**
- * After a new sort (#3823): drop selected pictures the rebuilt grid does not
- * show, such as members of a stack the reset closed, so an action on the
- * selection never reaches a picture the user cannot see. Then put the keyboard
- * cursor on the picture to follow, and answer with its grid index: the one
- * last clicked, else the first selected one in the new order, else -1.
+ * Keep only the selected pictures the grid shows, so an action on the
+ * selection never reaches a picture the user cannot see: members of a stack a
+ * reset closed (#3823), or pictures a filter no longer matches after a re-read.
+ * Returns the selection that is left.
  */
-function keepShownSelectionAfterSort() {
+function dropSelectionNotShown() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -8232,6 +8339,17 @@ function keepShownSelectionAfterSort() {
   ) {
     lastSelectedImageId.value = null;
   }
+  return kept;
+}
+
+/**
+ * After a new sort (#3823): drop the selection the rebuilt grid does not show.
+ * Then put the keyboard cursor on the picture to follow, and answer with its
+ * grid index: the one last clicked, else the first selected one in the new
+ * order, else -1.
+ */
+function keepShownSelectionAfterSort() {
+  const kept = dropSelectionNotShown();
   const keptIds = new Set(kept.map(String));
   const anchor = String(lastSelectedImageId.value);
   const idx = allGridImages.value.findIndex((img) =>
@@ -8517,11 +8635,11 @@ watch(
 watch(
   () => gridStore.showStacks,
   async (expandAllStacksEnabled) => {
-    if (expandAllStacksEnabled) {
-      syncExpandAllStacksFromFetchedImages();
-    } else {
-      expandedStackIds.value = new Set();
+    if (!expandAllStacksEnabled) {
+      await collapseAllStacks();
+      return;
     }
+    syncExpandAllStacksFromFetchedImages();
     rebuildGridImagesFromLastFetch();
     await refreshExpandedStacksAfterFetch();
   },
@@ -9697,15 +9815,29 @@ async function confirmSegment() {
   // Detection runs as a background GPU task. The grid card refreshes in place
   // on the resulting CHANGED_PICTURES event (detections is a card-content
   // field), and the lightbox reconciles too if open.
+  const prompt = segmentPrompt.value.trim();
+  let queued = 0;
   try {
-    await detectPictures(ids, segmentPrompt.value.trim());
-    lightboxRef.value?.showSegmentation();
-    // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
-    // within one poll RTT instead of up to the 5 s idle interval later.
-    tasksStore.nudge();
+    for (const chunk of requestChunks(ids, DETECT_MAX_IDS)) {
+      await detectPictures(chunk, prompt);
+      queued += chunk.length;
+    }
   } catch (err) {
-    console.error("Object detection request failed:", err);
+    console.error(
+      `Object detection request failed after ${queued} of ${ids.length} pictures:`,
+      err,
+    );
+    const what = queued
+      ? `Object detection started for only ${queued.toLocaleString()} of ` +
+        `${ids.length.toLocaleString()} pictures.`
+      : "Couldn't start object detection.";
+    noticeStore.error(`${what} ${errorDetail(err)}`, { key: "detect-objects" });
   }
+  if (!queued) return;
+  lightboxRef.value?.showSegmentation();
+  // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
+  // within one poll RTT instead of up to the 5 s idle interval later.
+  tasksStore.nudge();
 }
 
 const { detectFacesAgain } = useFaceRedetect();
@@ -9878,6 +10010,9 @@ defineExpose({
   detachLightbox: () => detachedLightbox.detach(),
   attachLightboxToMain: () => detachedLightbox.attachToMain(),
   markLightboxDeferredRefresh,
+  // A picture removed elsewhere leaves the open lightbox the way one deleted
+  // there does: the realtime sync hands the removed ids here.
+  leaveDeletedLightboxPictures,
   hasPendingGridImages,
   clearFaceSelection,
   // Lets the sidebar's Scrapheap context menu reach the same consent-gated
@@ -10247,12 +10382,14 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
 }
 
 /**
- * How many pictures an export of *images* writes: `covers` counts a stack once,
- * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more. The server folds only
- * live stacks, so in the Scrapheap every binned picture counts on its own.
+ * How many pictures an export of *images* writes: `covers` without whole
+ * stacks, which is every picture when the export *named* them by id and a
+ * stack once when it sends the view's query; `all` counts every picture in a
+ * stack, by its badge or by the members drawn, whichever is more. The server
+ * folds only live stacks, so in the Scrapheap every binned picture counts on
+ * its own.
  */
-function countExportPictures(images) {
+function countExportPictures(images, named) {
   const stacks = new Map();
   let singles = 0;
   for (const img of images) {
@@ -10268,14 +10405,21 @@ function countExportPictures(images) {
     stacks.set(stackId, entry);
   }
   let all = singles;
-  for (const { drawn, badge } of stacks.values()) all += Math.max(drawn, badge);
-  return { covers: singles + stacks.size, all };
+  let pictures = singles;
+  for (const { drawn, badge } of stacks.values()) {
+    all += Math.max(drawn, badge);
+    pictures += drawn;
+  }
+  return { covers: named ? pictures : singles + stacks.size, all };
 }
 
 function getExportCount() {
   return {
     selectedCount: selectedExportCount.value,
-    totalCount: countExportPictures(allGridImages.value),
+    totalCount: countExportPictures(
+      allGridImages.value,
+      searchStore.textMatchesOnly,
+    ),
   };
 }
 
@@ -10308,20 +10452,37 @@ function selectionCoversView() {
 }
 
 /**
+ * Whether exporting the selection sends the view's query instead of its ids.
+ *
+ * The query takes a stack's cover alone, so a selection holding more than one
+ * picture of a stack, picked from an expanded one, goes by id. Not while cells
+ * still wait for their picture: only the query reaches those.
+ */
+function selectionExportsView() {
+  if (!selectionCoversView()) return false;
+  if (allGridImages.value.some((img) => getPictureId(img?.id) == null)) {
+    return true;
+  }
+  const picked = selectedPictures.value;
+  return countExportPictures(picked, false).covers === picked.length;
+}
+
+/**
  * The pictures an export sends: the selected ids, or the view's own query when
- * nothing is selected or the selection is the whole view - which is what the
- * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included. A search narrowed to "In text" sends the ids of the pictures
- * the grid holds, ghosts left out: the server's search has no such filter, so
- * the query would export every result. Returned as `{ query, ids }`, with
- * `ids` null when the query names the pictures.
+ * nothing is selected or the selection stands for the whole view
+ * (`selectionExportsView`) - which is what the toolbar's whole-grid export
+ * sent, collapsed stack members and the unloaded tail included. A search
+ * narrowed to "In text" sends the ids of the pictures the grid holds, ghosts
+ * left out: the server's search has no such filter, so the query would export
+ * every result. Returned as `{ query, ids }`, with `ids` null when the query
+ * names the pictures.
  *
  * Null, after a notice, when that narrowed list is empty: an export naming no
  * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
   let ids = selectedImageIds.value;
-  if (!ids?.length || selectionCoversView()) {
+  if (!ids?.length || selectionExportsView()) {
     if (!searchStore.textMatchesOnly) {
       return { query: buildPictureIdsQueryParams(), ids: null };
     }
@@ -10665,9 +10826,7 @@ async function exportCurrentViewToFolder(options = {}) {
         ? "Exporting to a folder only works from the machine running PixlStash itself."
         : status === 404
           ? "That folder isn't available on the machine running PixlStash. Pick a different destination."
-          : status === 409
-            ? "That folder isn't empty. Pick or create an empty folder to export into."
-            : `Export failed. ${errorDetail(e)}`;
+          : `Export failed. ${errorDetail(e)}`;
     noticeStore.error(message, { key: "export-folder" });
     setTimeout(() => {
       exportProgress.visible = false;
