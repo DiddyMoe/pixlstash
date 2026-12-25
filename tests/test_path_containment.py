@@ -4137,27 +4137,104 @@ def test_a_folder_replaced_during_a_caption_export_or_import_is_left_alone(
 def test_a_folder_route_answers_503_when_the_library_list_cannot_be_read(
     server, swapped, monkeypatch
 ):
-    """It cannot tell then whether the link leads into a library. Positive
-    control: the ordinary folder needs no list and is exported."""
+    """It cannot tell then whether a folder overlaps a library, a link or not.
+    Positive control: once the list can be read, the ordinary folder is
+    exported and the replaced one is refused for what it is."""
     swapped.swap()
 
     def unreadable():
         raise LibraryRootsUnavailable("the hub is locked")
 
-    owner = _log_in(server)
-    monkeypatch.setattr(server.vault, "data_folders", unreadable)
-    try:
-        answers = {
+    def export() -> dict[str, int]:
+        return {
             name: owner.post(
                 f"/reference-folders/{swapped.folder_ids[name]}/metadata/export",
                 json={"types": ["tags"]},
             ).status_code
             for name in ("replaced", "ordinary")
         }
+
+    owner = _log_in(server)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(server.vault, "own_folders", unreadable)
+            unread = export()
+        read = export()
     finally:
         owner.close()
 
-    assert answers == {"replaced": 503, "ordinary": 200}
+    assert unread == {"replaced": 503, "ordinary": 503}
+    assert read == {"replaced": 400, "ordinary": 200}
+
+
+def test_no_scan_runs_while_the_library_list_cannot_be_read(
+    server, tmp_path, monkeypatch
+):
+    """Neither one that is due nor one already queued. The folder is not shown
+    as a mount error, since nothing is known to be wrong with it. Positive
+    control: once the list can be read, the same scan adds the new picture."""
+    folder = tmp_path / "photos"
+    _write_png(str(folder / "new.png"))
+    folder_id = _add_reference_folder(server, str(folder))
+    finder = ReferenceFolderScanFinder(
+        database=server.vault.db,
+        path_mapper=server.path_mapper,
+        root_refusal=server.vault.reference_root_refusal,
+    )
+
+    def unreadable():
+        raise LibraryRootsUnavailable("the hub is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(server.vault, "own_folders", unreadable)
+        assert finder.find_task() is None
+        _scan(server, folder_id, folder)
+        assert _picture_paths(server) == {}
+        assert _folder_status(server, folder_id) == ReferenceFolderStatus.ACTIVE
+
+    # Still due: the stopped scan did not count as one that was done.
+    task = finder.find_task()
+    assert task is not None and task.params["folder_id"] == folder_id
+    _scan(server, folder_id, folder)
+    assert list(_picture_paths(server).values()) == [str(folder / "new.png")]
+
+
+def test_a_folder_that_holds_a_library_is_refused_without_a_link(
+    server, tmp_path, monkeypatch
+):
+    """Such a row can come from a restored copy, or the library was made there
+    later. Positive control: the folder beside it is served, scanned, watched
+    and exported."""
+    shelf, beside = tmp_path / "shelf", tmp_path / "beside"
+    other = server.library_registry.create(str(shelf / "other"), "Other")
+    watcher = _RecordingWatcher()
+    monkeypatch.setattr(server.vault, "_ref_folder_watcher", watcher)
+    owner = _log_in(server)
+    seen = {}
+    try:
+        for folder in (shelf, beside):
+            stored = str(folder / "private.png")
+            _write_png(stored)
+            folder_id = _add_reference_folder(server, str(folder))
+            server.vault.watch_reference_folder(folder_id, str(folder))
+            scan = _scan(server, folder_id, folder)
+            exported = owner.post(
+                f"/reference-folders/{folder_id}/metadata/export",
+                json={"types": ["tags"]},
+            )
+            seen[folder] = (
+                server.vault.library_picture_path(stored),
+                stored in _picture_paths(server).values(),
+                str(folder) in watcher.watched,
+                scan["status"] == "mount_error",
+                exported.status_code,
+            )
+    finally:
+        owner.close()
+        server.library_registry.forget(other.id)
+
+    assert seen[shelf] == (None, False, False, True, 400)
+    assert seen[beside] == (str(beside / "private.png"), True, True, False, 200)
 
 
 # "above" leads inside the settings folder but over no library: the check for
