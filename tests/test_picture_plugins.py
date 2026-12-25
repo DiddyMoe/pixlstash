@@ -1634,6 +1634,36 @@ def test_a_filter_keeps_every_frame_of_an_animated_picture(monkeypatch, ext, fmt
     assert colours == [0, 1, 2]
 
 
+@pytest.mark.parametrize("ext", [".webp", ".png"])
+def test_a_filter_keeps_the_colour_profile_of_an_animated_picture(
+    monkeypatch, tmp_path, ext
+):
+    """Like a still: the frames hold the source's pixel values, so without the
+    profile the animation shows in duller colours. A profile that is not for
+    RGB is left out, since the frames written are RGB."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    grey = b"\0" * 16 + b"GRAY" + b"\0" * 108
+    rgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    frames = [Image.new("RGB", (24, 16), colour) for colour in ("red", "lime")]
+    for profile, kept in ((rgb, rgb), (grey, None)):
+        source = str(tmp_path / f"moving{ext}")
+        frames[0].save(
+            source,
+            save_all=True,
+            append_images=frames[1:],
+            duration=100,
+            icc_profile=profile,
+        )
+        _result, [(data, _ext)] = _run_on_files(
+            monkeypatch, plugin, [source], {"brightness": 0.5, "contrast": 1.0}
+        )
+        with Image.open(BytesIO(data)) as out:
+            assert out.n_frames == 2
+            assert out.info.get("icc_profile") == kept
+
+
 def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
     """A plugin that does not set ``supports_animation`` is not run on an
     animated GIF, so it never stores a still in its place."""

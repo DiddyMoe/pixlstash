@@ -267,7 +267,9 @@ def _run_on_animation(
         for output, source in zip(outputs, inputs)
     ):
         return outputs[0], None, drawn_layers
-    save_kwargs: dict[str, Any] = {}
+    # Named even when there is none: Pillow's PNG writer would otherwise take
+    # over a grey picture's profile, and the frames are RGB by now.
+    save_kwargs: dict[str, Any] = {"icc_profile": _source_icc_profile(source_path)}
     if animation.format == "PNG":
         pnginfo = _source_png_text(source_path)
         if pnginfo is not None:
