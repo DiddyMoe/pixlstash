@@ -703,7 +703,8 @@ def test_a_session_ends_30_days_after_sign_in(server, monkeypatch):
             signed_in.append(client)
         abandoned = TestClient(server.api)
         _claim_owner(abandoned)
-        abandoned_id = abandoned.cookies.get("session_id")
+        (abandoned_id,) = abandoned.cookies.values()
+        assert abandoned_id in server.auth.active_session_ids
         assert server.auth.seed_desktop_session() == DESKTOP_TOKEN
         desktop = TestClient(server.api)
         desktop.cookies.set("session_id", DESKTOP_TOKEN)
