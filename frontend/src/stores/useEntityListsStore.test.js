@@ -322,6 +322,23 @@ describe("useEntityListsStore", () => {
     expect(store.currentRow("sets", store.pictureSets[0]).name).toBe("Second");
   });
 
+  it("lets a read replace an older save while a newer one is noted", async () => {
+    const store = useEntityListsStore();
+    store.noteSaved("sets", 7, { name: "Mine" });
+    const read = deferred();
+    listPictureSets.mockReturnValueOnce(read.promise);
+    const reading = store.refresh("sets");
+    store.noteSaved("sets", 7, { locked: true });
+    // Another tab renamed the set after "Mine" and before this read.
+    read.resolve([{ ...SETS[0], name: "Theirs" }]);
+    await reading;
+    expect(store.currentRow("sets", store.pictureSets[0])).toEqual({
+      ...SETS[0],
+      name: "Theirs",
+      locked: true,
+    });
+  });
+
   it("keeps saved fields when the read after the save fails", async () => {
     const store = useEntityListsStore();
     await store.refresh("sets");

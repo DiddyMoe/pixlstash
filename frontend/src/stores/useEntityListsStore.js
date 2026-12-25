@@ -114,13 +114,10 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   // Remember one trailing read per kind so the final cache is authoritative.
   const trailingInvalidations = new Set();
 
-  // kind → Map of row id → the fields this window saved since the last read
-  // that started after the save. Plain Maps: nothing renders off them.
-  const saved = {
-    characters: new Map(),
-    sets: new Map(),
-    projects: new Map(),
-  };
+  // kind → one `{ id, fields }` note per save this window made since the last
+  // read that started after it, oldest first. A plain object: nothing renders
+  // off it. The arrays are replaced, never changed in place.
+  const saved = { characters: [], sets: [], projects: [] };
 
   // Bumped by reset(). A response tagged with a stale epoch is dropped instead
   // of being written into the cache - otherwise a list fetched under the
@@ -202,9 +199,8 @@ export const useEntityListsStore = defineStore("entityLists", () => {
    * @param {object} fields - what was saved, under the row's own field names.
    */
   function noteSaved(kind, id, fields) {
-    const key = String(id);
-    // Always a new object: `refresh` tells an older note by its identity.
-    saved[kind].set(key, { ...saved[kind].get(key), ...fields });
+    // Not merged into an older note: a read can replace that one alone.
+    saved[kind] = [...saved[kind], { id: String(id), fields }];
   }
 
   /**
@@ -222,8 +218,9 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     if (row?.id == null) return row;
     const id = String(row.id);
     const listed = lists.value[kind].find((r) => String(r.id) === id) ?? row;
-    const fields = saved[kind].get(id);
-    return fields ? { ...listed, ...fields } : listed;
+    const notes = saved[kind].filter((note) => note.id === id);
+    if (!notes.length) return listed;
+    return Object.assign({}, listed, ...notes.map((note) => note.fields));
   }
 
   /**
@@ -257,7 +254,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
 
     const requestEpoch = epoch;
     // The answer can only be trusted to hold what was saved before the request.
-    const savedBefore = new Map(saved[kind]);
+    const savedBefore = saved[kind];
     pending.value = { ...pending.value, [kind]: true };
     const request = FETCHERS[kind]()
       .then((rows) => {
@@ -271,9 +268,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
           );
         }
         writeList(kind, Array.isArray(rows) ? rows : []);
-        for (const [id, fields] of savedBefore) {
-          if (saved[kind].get(id) === fields) saved[kind].delete(id);
-        }
+        saved[kind] = saved[kind].filter((note) => !savedBefore.includes(note));
         return lists.value[kind];
       })
       .catch((err) => {
@@ -342,7 +337,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     epoch += 1;
     inFlight.clear();
     trailingInvalidations.clear();
-    for (const kind of ENTITY_KINDS) saved[kind].clear();
+    for (const kind of ENTITY_KINDS) saved[kind] = [];
     lists.value = emptyLists();
     fetchedAt.value = zeroed();
     pending.value = falsed();
