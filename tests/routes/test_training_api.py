@@ -978,33 +978,35 @@ def _stack_run_models(server, job_id, steps):
     return stack_id
 
 
-@pytest.mark.parametrize("stale", ["picked", "cover"])
-def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
-    """A step of the run still carries a set deleted since, so the move is
-    refused (409), and nothing moves: every step keeps what it carried and the
-    stack its cover. The step picked cannot take the run's set beside the
-    deleted one, and the old cover cannot give it up and keep the other."""
+def _two_step_run(owner, server, temp_dir, on_cover=()):
+    """A run trained for a set, shelved as steps 750 (the cover, carrying the
+    run's set and *on_cover*) and 1000; returns the job, the set's attachment,
+    the stack and both shas."""
+    set_id = _make_picture_set(owner, name="Trained for")
+    job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+    cover, picked = "a1" * 32, "b2" * 32
+    stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+    ours = {"entity_type": "set", "entity_id": set_id}
+    for sha, attachments in ((cover, [ours, *on_cover]), (picked, [])):
+        r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+        assert r.status_code == 200, r.text
+    return job_id, ours, stack_id, cover, picked
+
+
+def test_a_refused_cover_pick_leaves_the_cover_and_its_attachment():
+    """The set the run trained for was deleted since, so the step picked cannot
+    take it (409), and nothing moves: the old cover keeps the row the deleted
+    set left on it, and the stack its cover."""
     temp_dir, owner, server, read_token = _setup()
     try:
-        set_id = _make_picture_set(owner, name="Trained for")
-        deleted = _make_picture_set(owner, name="Deleted since")
-        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
-        cover, picked = "a1" * 32, "b2" * 32
-        stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
-        ours, gone = ({"entity_type": "set", "entity_id": i} for i in (set_id, deleted))
-        held = {cover: [ours], picked: []}
-        held[picked if stale == "picked" else cover].append(gone)
-        for sha, attachments in held.items():
-            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
-            assert r.status_code == 200, r.text
-        assert owner.delete(f"/picture_sets/{deleted}").status_code == 200
+        job_id, ours, stack_id, cover, picked = _two_step_run(owner, server, temp_dir)
+        r = owner.delete(f"/picture_sets/{ours['entity_id']}")
+        assert r.status_code == 200, r.text
 
         r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
 
         assert r.status_code == 409, r.text
-        assert fetch_attachments(server.vault) == {
-            sha: attachments for sha, attachments in held.items() if attachments
-        }
+        assert fetch_attachments(server.vault) == {cover: [ours]}
         assert (
             server.vault.hub.fetchone(
                 "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
@@ -1141,21 +1143,6 @@ def test_a_cover_pick_made_during_another_leaves_the_runs_set_on_a_step():
         assert (held.get(cover, []), held.get(picked, [])) == ([], [ours])
     finally:
         _teardown(temp_dir, server)
-
-
-def _two_step_run(owner, server, temp_dir, on_cover=()):
-    """A run trained for a set, shelved as steps 750 (the cover, carrying the
-    run's set and *on_cover*) and 1000; returns the job, the set's attachment,
-    the stack and both shas."""
-    set_id = _make_picture_set(owner, name="Trained for")
-    job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
-    cover, picked = "a1" * 32, "b2" * 32
-    stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
-    ours = {"entity_type": "set", "entity_id": set_id}
-    for sha, attachments in ((cover, [ours, *on_cover]), (picked, [])):
-        r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
-        assert r.status_code == 200, r.text
-    return job_id, ours, stack_id, cover, picked
 
 
 def test_a_failed_cover_pick_puts_the_set_back_beside_one_deleted_meanwhile(

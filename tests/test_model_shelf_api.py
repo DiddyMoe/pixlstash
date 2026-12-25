@@ -5051,6 +5051,53 @@ def test_attachment_write_is_owner_only_in_both_directions(shelf_env):
         assert r.status_code == 403, f"{description}: {r.status_code} {r.text}"
 
 
+def test_a_trained_runs_move_touches_only_its_own_row_in_one_write(
+    shelf_env, monkeypatch
+):
+    """A finishing run moves its set's LoRA in one writer task. A read followed
+    by a full replacement wrote back the list it read, so an attachment edit
+    queued between the two was undone."""
+    server, set_entity = shelf_env.server, ("set", shelf_env.set_id)
+    _attach(server, ADAPTER_WITH_BASE, *set_entity)
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    _attach(server, UNKNOWN_HASH, "character", shelf_env.character_id)
+    tasks = []
+    run_task = server.vault.db.run_task
+    monkeypatch.setattr(
+        server.vault.db,
+        "run_task",
+        lambda *a, **k: tasks.append(a) or run_task(*a, **k),
+    )
+
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+
+    assert len(tasks) == 1
+    monkeypatch.undo()
+    held = model_shelf_service.fetch_attachments(server.vault)
+    character = {"entity_type": "character", "entity_id": shelf_env.character_id}
+    assert held[ADAPTER_WITH_BASE] == [character]
+    assert sorted(held[UNKNOWN_HASH], key=lambda a: a["entity_type"]) == [
+        character,
+        {"entity_type": "set", "entity_id": shelf_env.set_id},
+    ]
+
+    # Again changes nothing; an unknown entity is refused and its delete rolls
+    # back. Its row has no foreign key, so it can outlive the set it names.
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+    _attach(server, UNKNOWN_HASH, "set", 999999)
+    held = model_shelf_service.fetch_attachments(server.vault)
+    assert {"entity_type": "set", "entity_id": 999999} in held[UNKNOWN_HASH]
+    with pytest.raises(model_shelf_service.UnknownAttachmentEntityError):
+        model_shelf_service.move_attachment(
+            server.vault, ("set", 999999), [UNKNOWN_HASH], ADAPTER_WITH_BASE
+        )
+    assert model_shelf_service.fetch_attachments(server.vault) == held
+
+
 # ===========================================================================
 # Sorting (B7) - the aggregates are in the list query, not per row
 # ===========================================================================
@@ -8977,7 +9024,7 @@ def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
         ]
 
         # A set deleted since the run leaves its id on the run: a 409 naming
-        # it, as "Use this step" answers.
+        # it, as "Use this step" answers, and the cover stays.
         with server.hub.transaction() as conn:
             conn.execute(
                 "UPDATE training_run SET library_uuid = ?, set_id = ? WHERE id = ?",
@@ -8987,6 +9034,8 @@ def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
             f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
         )
         assert r.status_code == 409, r.text
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        assert {row["id"]: row["stack_position"] for row in rows}[alice] == 0
     finally:
         with server.hub.transaction() as conn:
             conn.execute(
@@ -8996,10 +9045,9 @@ def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
             conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
 
 
-def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(shelf_env):
-    """The model picked still carries a set deleted since, so it cannot take
-    the run's set (409), and nothing moves: the set keeps the run's LoRA it
-    had and the stack its cover."""
+def test_a_cover_pick_leaves_the_row_of_another_deleted_set(shelf_env):
+    """The model picked still carries a set deleted since. That row is no part
+    of the move: the model takes the run's set beside it and is the cover."""
     server = shelf_env.server
     alice = shelf_env.model_ids["alice.safetensors"]
     dana = shelf_env.model_ids["dana.safetensors"]
@@ -9013,7 +9061,7 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(shelf_env):
     with server.hub.transaction() as conn:
         run_id = conn.execute(
             "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
-            "created_at) VALUES ('refused-run', ?, 'Refused run', 'completed', ?, "
+            "created_at) VALUES ('beside-run', ?, 'Beside run', 'completed', ?, "
             "'2026-08-01T00:00:00Z')",
             (server.vault.library_uuid, shelf_env.set_id),
         ).lastrowid
@@ -9026,15 +9074,17 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(shelf_env):
             f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
         )
 
-        assert r.status_code == 409, r.text
+        assert r.status_code == 200, r.text
         rows = {
             row["id"]: row
             for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
         }
-        assert rows[alice]["attachments"] == [
-            {"entity_type": "set", "entity_id": shelf_env.set_id}
-        ]
-        assert rows[alice]["stack_position"] == 0
+        assert rows[alice]["attachments"] == []
+        assert {a["entity_id"] for a in rows[dana]["attachments"]} == {
+            shelf_env.set_id,
+            deleted,
+        }
+        assert rows[dana]["stack_position"] == 0
     finally:
         with server.hub.transaction() as conn:
             conn.execute(
@@ -13341,6 +13391,49 @@ def test_a_model_only_inside_breaks_its_person_set_and_workflow(shelf_env, old_f
     ]
     assert [w["id"] for w in plan["breaks"]["workflows"]] == ["manual:wf-remove"]
     assert plan["pictures"] == 2
+
+
+def test_the_removal_plan_and_lora_owner_reads_answer_while_the_writer_is_held(
+    shelf_env, old_folder
+):
+    """The removal dialog and the "whose LoRA is this" reads skip the writer.
+
+    They queued on the single writer thread, so during an import each one
+    waited for the batch in flight before it answered (#3254).
+    """
+    server = shelf_env.server
+    digest = _h("dirs-1-lost")
+    _attach(server, digest, "character", shelf_env.character_id)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=4)
+    try:
+        assert writer_started.wait(timeout=20)
+        plan = executor.submit(_plan_removal, shelf_env)
+        hashes = executor.submit(
+            model_shelf_service.character_lora_hashes, server.vault
+        )
+        people = executor.submit(
+            model_shelf_service.lora_people, server.vault, [digest]
+        )
+        owners = executor.submit(model_shelf_service.lora_owners, server.vault)
+        assert [p["id"] for p in plan.result(timeout=5)["breaks"]["people"]] == [
+            shelf_env.character_id
+        ]
+        assert digest in hashes.result(timeout=5)
+        assert people.result(timeout=5) == {shelf_env.character_id}
+        assert owners.result(timeout=5)[digest] == {shelf_env.character_id}
+        assert writer.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer.result(timeout=5)
 
 
 def test_a_model_whose_only_row_inside_is_missing_still_breaks_its_person(
