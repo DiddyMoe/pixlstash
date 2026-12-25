@@ -1487,6 +1487,7 @@ import {
   downloadExport,
   listPicturesByIds,
   rotatePictures,
+  MAX_SEARCH_RESULTS,
 } from "../../api/pictures";
 import {
   getStack,
@@ -10530,6 +10531,11 @@ async function exportCurrentViewToZip(options = {}) {
   if (options.includeStackMembers === true) {
     extraParams.append("include_stack_members", "true");
   }
+  // A search view holds the search's first MAX_SEARCH_RESULTS matches, so its
+  // export takes no more.
+  if (new URLSearchParams(selection.query).has("query")) {
+    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
+  }
   if (resolution) {
     extraParams.append("resolution", resolution);
   }
@@ -10721,6 +10727,9 @@ async function exportCurrentViewToFolder(options = {}) {
   }
   if (options.includeStackMembers === true) {
     extraParams.append("include_stack_members", "true");
+  }
+  if (new URLSearchParams(selection.query).has("query")) {
+    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
   }
   if (resolution) {
     extraParams.append("resolution", resolution);
