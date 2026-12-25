@@ -65,7 +65,6 @@ from PIL import Image
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
-    full_name_stems,
     is_safe_sidecar_suffix,
     sniff_caption,
 )
@@ -610,7 +609,10 @@ class FolderStructureRead:
                 media_by_stem.setdefault(os.path.splitext(name)[0], []).append(name)
         if not media_by_stem:
             return
-        stems = media_by_stem.keys() | full_name_stems(media_by_stem)
+        stems = set(media_by_stem)
+        for names in media_by_stem.values():
+            if len(names) > 1:
+                stems.update(names)
         captioned: set[str] = set()
         for name in sorted(filenames):
             if (

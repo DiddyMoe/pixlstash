@@ -1031,14 +1031,6 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
     return get_sidecar_mtime(path)
 
 
-def full_name_stems(media_by_stem: Mapping[str, Collection[str]]) -> set[str]:
-    """The media files that can have captions under their full name, which then
-    counts as a stem: those that share their stem with another one."""
-    return {
-        name for names in media_by_stem.values() if len(names) > 1 for name in names
-    }
-
-
 def detect_folder_suffixes(
     folder: str, sample_limit: int = 200, skip_dirs: Collection[str] = ()
 ) -> dict:
@@ -1082,14 +1074,24 @@ def detect_folder_suffixes(
                 sidecar_files.append(full)
         if seen_images >= sample_limit:
             break
-    image_stems.update(full_name_stems(media_by_stem))
+
+    found = []
+    for sidecar in sidecar_files:
+        suffix = _suffix_for_sidecar(sidecar, image_stems)
+        if suffix is not None:
+            found.append((sidecar, suffix, media_by_stem[sidecar[: -len(suffix)]]))
+    lone_suffixes = {suffix for _, suffix, media in found if len(media) == 1}
 
     tag_suffixes: Counter = Counter()
     desc_suffixes: Counter = Counter()
-    for sidecar in sidecar_files:
-        suffix = _suffix_for_sidecar(sidecar, image_stems)
-        if suffix is None:
-            continue
+    for sidecar, suffix, media in found:
+        if suffix not in lone_suffixes:
+            # Beside ``a.jpg`` and ``a.mov``, ``a.mov_tags.txt`` is ``_tags.txt``
+            # under a full name (`CaptionOwners`). Not where a picture with a
+            # name of its own needs the longer suffix to have its caption read.
+            for full_name in media:
+                if sidecar.startswith(full_name):
+                    suffix = sidecar[len(full_name) :]
         kind = classify_sidecar(sidecar, folder)
         if kind == SIDECAR_TYPE_TAGS:
             tag_suffixes[suffix] += 1

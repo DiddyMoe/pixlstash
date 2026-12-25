@@ -4378,3 +4378,16 @@ def test_detect_suffixes_reads_a_full_file_name_as_a_picture_name(tmp_path):
     found = detect_folder_suffixes(str(tmp_path))
     assert found["tags_suffix"] == "_tags.txt"
     assert found["description_suffix"] == "_description.txt"
+
+
+def test_detect_suffixes_keeps_the_suffix_of_pictures_with_a_name_of_their_own(
+    tmp_path,
+):
+    """A folder in which every caption has the full name, as other tools write
+    it: the pictures with a partner do not outvote the others, whose captions
+    are found only with the file type in the suffix."""
+    names = ["b.jpg", "c.jpg", "d.jpg", "a.jpg", "a.png", "e.jpg", "e.png"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"")
+        (tmp_path / f"{name}_tags.txt").write_text("dog", encoding="utf-8")
+    assert detect_folder_suffixes(str(tmp_path))["tags_suffix"] == ".jpg_tags.txt"

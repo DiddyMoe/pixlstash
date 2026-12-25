@@ -392,15 +392,27 @@ def test_a_caption_beside_every_picture_reads_as_set():
 
 def test_captions_of_two_pictures_with_one_name_are_one_convention():
     """What PixlStash writes for ``a.jpg`` and ``a.png``: both have a caption,
-    and the longer name of the second one is not a suffix of its own."""
+    and the longer name of the second one is not a suffix of its own. Nor is
+    the longer name of both, as other tools write it."""
     names = [f"{stem}.{ext}" for stem in "abc" for ext in ("jpg", "png")]
-    captions = [f"{stem}{s}" for stem in "abc" for s in ("_tags.txt", ".png_tags.txt")]
+    captions = [f"{stem}{s}" for stem in "ab" for s in ("_tags.txt", ".png_tags.txt")]
+    captions += ["c.jpg_tags.txt", "c.png_tags.txt"]
     with _tree({"": [], "shoot": [*names, *captions]}) as root:
         result = FolderStructureRead(root).run()
 
     evidence = _signal(_rows(result, 2)["shoot"]["proposal"], "sidecars")
     assert evidence["pictures"] == 6 and evidence["with_sidecar"] == 6
     assert [row["suffix"] for row in result["captions"]] == ["_tags.txt"]
+
+
+def test_a_full_file_name_is_part_of_the_suffix_of_a_picture_with_its_own_name():
+    """No other picture is called ``a``, so ``a.jpg_tags.txt`` is what it always
+    was: a caption with the suffix that a folder has to be set to."""
+    names = [f"{stem}.jpg" for stem in "abc"]
+    captions = [f"{name}_tags.txt" for name in names]
+    with _tree({"": [], "shoot": [*names, *captions]}) as root:
+        result = FolderStructureRead(root).run()
+    assert [row["suffix"] for row in result["captions"]] == [".jpg_tags.txt"]
 
 
 def test_a_caption_beside_most_pictures_says_nothing_at_all():
