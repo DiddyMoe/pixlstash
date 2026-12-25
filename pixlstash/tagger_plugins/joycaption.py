@@ -906,9 +906,13 @@ class JoyCaptionPlugin(TaggerPlugin):
         could hold back every batch after the first. A change of precision
         frees the old weights before it loads the new ones.
 
-        BF16 and FP16 also run where they do not fit: the loader leaves the
-        rest of the weights in system memory. The full charge would then be
-        refused for ever, so such a card is charged the quantised footprint.
+        BF16 and FP16 load on a card too small for them: the loader fills the
+        card and leaves the rest of the weights in system memory. The full
+        charge would be refused there for ever, so it is the quantised
+        footprint. What the loader keeps free is less than a batch and the
+        host's safety margin, but the first batch ran in it. So the ones after
+        it are charged a single picture, and wait only while another program
+        holds that room.
 
         Args:
             image_count: Number of images.
@@ -927,6 +931,10 @@ class JoyCaptionPlugin(TaggerPlugin):
             weights = _BASE_VRAM_MB
         if self.is_loaded():
             weights = max(0, weights - _weights_vram_mb(self._service._precision))
+            # accelerate records the map only for a model it split.
+            placed = getattr(self._service._model, "hf_device_map", {}).values()
+            if "cpu" in placed or "disk" in placed:
+                images = _PER_IMAGE_VRAM_MB
         return weights + images
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
