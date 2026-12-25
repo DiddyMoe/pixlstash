@@ -19,7 +19,7 @@ from pixlstash.utils.library_roots import (
     library_folders,
     overlapping_folder,
 )
-from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
@@ -267,7 +267,10 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # os.walk skips a folder it cannot list without a word; collect
             # them so the owner learns why its files are not imported.
             unlisted: list[OSError] = []
-            for root, _, files in os.walk(resolved, onerror=unlisted.append):
+            for root, dirs, files in os.walk(resolved, onerror=unlisted.append):
+                # Recycle bins, NAS thumbnails and hidden folders hold no new
+                # pictures.
+                dirs[:] = [name for name in dirs if not is_hidden_entry(name)]
                 for file_name in files:
                     file_path = os.path.join(root, file_name)
                     if not self._is_supported_file(file_path):
