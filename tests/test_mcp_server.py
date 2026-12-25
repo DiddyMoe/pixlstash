@@ -567,7 +567,7 @@ def test_membership_filters_reach_the_listing_as_query_params():
 WORKFLOW_ID = "auto:" + "a" * 64
 
 
-def test_a_workflow_id_filters_the_listing_and_the_count_but_not_search():
+def test_a_workflow_id_filters_the_listing_the_count_and_the_search():
     seen = []
 
     def fetch(path, params):
@@ -577,18 +577,30 @@ def test_a_workflow_id_filters_the_listing_and_the_count_but_not_search():
     manual = "manual:" + "b" * 32
     _call(fetch, "list_pictures", workflow_id=WORKFLOW_ID)
     _call(fetch, "count_pictures", workflow_id=manual)
-    assert [path for path, _ in seen] == ["/pictures", "/pictures/count"]
+    _call(fetch, "search_pictures", query="cat", workflow_id=WORKFLOW_ID)
+    assert [path for path, _ in seen] == [
+        "/pictures",
+        "/pictures/count",
+        "/pictures/search",
+    ]
     # `?workflow=` is the route's parameter (#1623); the card key is gone.
-    assert [params.get("workflow") for _, params in seen] == [WORKFLOW_ID, manual]
+    assert [params.get("workflow") for _, params in seen] == [
+        WORKFLOW_ID,
+        manual,
+        WORKFLOW_ID,
+    ]
     assert not any("workflow_key" in params for _, params in seen)
 
-    # The search route has no such filter; ignoring it would widen the answer.
-    result = _call(fetch, "search_pictures", query="cat", workflow_id=WORKFLOW_ID)
-    assert result["isError"] is True
     # A bare 32-hex id was a hand-made group's, gone since data step 6.
     for bad in (7, "k" * 64, "auto:xyz", "auto:" + "a" * 64 + "/x", "b" * 32):
         assert _call(fetch, "list_pictures", workflow_id=bad)["isError"] is True
-    assert len(seen) == 2
+    assert len(seen) == 3
+
+
+def test_a_search_for_a_workflow_no_picture_has_finds_nothing(env):
+    """The search route reads the filter the tool sends, rather than ignore it."""
+    result = _call(env.owner, "search_pictures", query="cat", workflow_id=WORKFLOW_ID)
+    assert _picture_ids(result) == set()
 
 
 def test_a_rejected_token_says_to_reconnect():
