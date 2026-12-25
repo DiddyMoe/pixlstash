@@ -198,6 +198,9 @@ export function writeConfig(): void {
 export async function startMainProcess(): Promise<void> {
   process.env.PIXLSTASH_DEV_BACKEND = backend;
   process.env.PIXLSTASH_DESKTOP_USER_DATA = userData;
+  // On Linux the app makes a tray only where the desktop can show one; these say it can.
+  delete process.env.WAYLAND_DISPLAY;
+  delete process.env.XDG_CURRENT_DESKTOP;
   writeFileSync(backend, BACKEND);
   chmodSync(backend, 0o755);
   mkdirSync(join(userData, 'backends', 'cu128'), { recursive: true });
