@@ -463,6 +463,9 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: false },
   // The grid's view with no filters, for the filter menu's counts.
   filterCountBaseQuery: { type: String, default: null },
+  // A search by picture, face, person or set is showing: the grid is in
+  // likeness order, whatever the sort says.
+  likenessSearchActive: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -571,9 +574,13 @@ const LIKENESS_GROUPS_SORT_KEY_GB = "LIKENESS_GROUPS";
 const gbSortMenuOpen = ref(false);
 const gbPendingSortSelection = ref(null);
 
-// True while a text search is active - sort is then locked to relevance.
-const gbSearchActive = computed(() =>
-  Boolean(searchStore.searchQuery && searchStore.searchQuery.trim()),
+// True while any search orders the grid: a text search, or a search by
+// picture, face, person or set. The grid then ignores the sort and the
+// direction, so both are locked and the label says "Search relevance".
+const gbSearchActive = computed(
+  () =>
+    Boolean(searchStore.searchQuery && searchStore.searchQuery.trim()) ||
+    props.likenessSearchActive,
 );
 
 // ── Grid Bar: Search (the field widens in place while it has focus) ────────────
@@ -705,7 +712,7 @@ function gbCommitSortSelection(sortValue) {
 }
 
 function gbHandleSortModelUpdate(sortValue, closeMenu = true) {
-  if (searchStore.searchQuery && searchStore.searchQuery.trim()) return;
+  if (gbSearchActive.value) return;
   gbPendingSortSelection.value = sortValue != null ? String(sortValue) : "";
   if (!gbSortRequiresParameter(gbPendingSortSelection.value)) {
     gbCommitSortSelection(gbPendingSortSelection.value);
@@ -776,8 +783,7 @@ const gbSelectedStackThresholdOption = computed(() =>
 );
 
 const gbSortButtonLabel = computed(() => {
-  if (searchStore.searchQuery && searchStore.searchQuery.trim())
-    return "Search relevance";
+  if (gbSearchActive.value) return "Search relevance";
   if (gbSortModel.value === SIMILARITY_SORT_KEY_GB)
     return gbSelectedSimilarityOption.value?.text
       ? `Similarity: ${gbSelectedSimilarityOption.value.text}`
@@ -790,14 +796,14 @@ const gbSortButtonLabel = computed(() => {
 });
 
 const gbSortTypeName = computed(() => {
-  if (searchStore.searchQuery && searchStore.searchQuery.trim())
-    return "Search relevance";
+  if (gbSearchActive.value) return "Search relevance";
   if (gbSortModel.value === SIMILARITY_SORT_KEY_GB) return "Similarity";
   if (gbSortModel.value === LIKENESS_GROUPS_SORT_KEY_GB) return "Groups";
   return gbSelectedSortOption.value?.label || "Sort";
 });
 
 const gbSortSecondaryLabel = computed(() => {
+  if (gbSearchActive.value) return null;
   if (gbSortModel.value === SIMILARITY_SORT_KEY_GB)
     return gbSelectedSimilarityOption.value?.text || null;
   if (gbSortModel.value === LIKENESS_GROUPS_SORT_KEY_GB)
@@ -815,8 +821,7 @@ const gbSortDirectionLabel = computed(() => {
 });
 
 const gbSortTypeIcon = computed(() => {
-  if (searchStore.searchQuery && searchStore.searchQuery.trim())
-    return "mdi-magnify";
+  if (gbSearchActive.value) return "mdi-magnify";
   return gbGetSortIcon(gbSortModel.value);
 });
 
