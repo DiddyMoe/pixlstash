@@ -1,0 +1,1 @@
+- Restoring a picture, a set or a selection from a snapshot now also restores which tags you accepted or rejected. Before, the next retag took a restored tag off again.
