@@ -322,8 +322,9 @@ def test_a_picture_the_captioner_failed_on_waits_for_another_try(
 ):
     """A captioner that fails on a picture (a driver error, a crash in a plugin)
     has said nothing about it, so its description is left as it was. That
-    captioner is not handed the picture again until PixlStash restarts, or it
-    would be tried on every sweep. Another captioner is handed it at once."""
+    captioner is not handed the picture again until it is resumed (its settings
+    are saved), or it would be tried on every sweep. Another captioner is handed
+    it at once."""
     db = _StubDB()
     ids = _seed_files(db, tmp_path, 3)
     engine = _captioning_engine(monkeypatch, **captioner())
@@ -335,8 +336,18 @@ def test_a_picture_the_captioner_failed_on_waits_for_another_try(
 
     assert _descriptions(db, ids) == [None, "fake-caption", "fake-caption"]
     assert finder.find_task() is None, "the picture was handed out again at once"
+    failed = engine.tagger_settings["active_description_plugin"]
     engine.tagger_settings["active_description_plugin"] = "other_captioner"
-    assert finder.find_task().params["picture_ids"] == ids[:1]
+    other = finder.find_task()
+    assert other.params["picture_ids"] == ids[:1]
+    finder.on_task_complete(other, None)
+
+    engine.tagger_settings["active_description_plugin"] = failed
+    finder.resume("other_captioner")
+    assert finder.find_task() is None, "another captioner's resume freed the picture"
+    finder.resume(failed)
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == ids[:1]
 
 
 def test_a_captioner_that_raises_on_every_picture_fails_the_batch(
