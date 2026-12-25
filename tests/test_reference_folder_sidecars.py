@@ -48,6 +48,7 @@ from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
+    CaptionOwners,
     classify_sidecar,
     detect_folder_suffixes,
     is_safe_sidecar_suffix,
@@ -4186,6 +4187,93 @@ def test_a_caption_file_named_after_a_full_file_name_has_one_owner(server, tmp_p
             name: name for name in ids
         }
         assert all(_picture_tags(server, pic_id) == [n] for n, pic_id in ids.items())
+
+
+def test_an_edit_leaves_a_file_with_another_pictures_full_name_alone(server, tmp_path):
+    """``a.png.jpg`` read ``a.png_tags.txt`` in, which ``a.png`` had written."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    shared = os.path.join(folder_dir, "a.png_tags.txt")
+    _write(shared, "fish")
+    ids = {}
+    for name in ("a.jpg", "a.png", "a.png.jpg"):
+        img = _make_image(folder_dir, name)
+        tag = "bird" if name == "a.png.jpg" else "fish"
+        ids[name] = _index_picture(server, folder_id, img, tags=[tag])
+        if name != "a.jpg":
+            _set_picture_sidecars(server, ids[name], tags_file=shared)
+
+    sync_picture_sidecar(server, ids["a.png.jpg"])
+    assert _read(shared) == "fish"
+    assert _picture(server, ids["a.png"]).tags_file == shared
+    assert _read(os.path.join(folder_dir, "a.png.jpg_tags.txt")) == "bird"
+
+
+def test_a_caption_file_left_behind_is_not_read_into_the_other_picture(
+    server, tmp_path
+):
+    pair = _pair(server, tmp_path, recorded=("jpg",))
+    os.remove(os.path.join(pair.folder_dir, "photo.jpg"))
+    for _ in range(2):
+        pair.scan()
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _files(server, pair.png) == pair.own
+        assert _contents_of(pair.shared) == ["cat", "A cat."]
+
+
+def test_a_metadata_import_reads_the_recorded_file_of_each_picture(server, tmp_path):
+    """Both short names are taken here, one by each picture."""
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg",), sync=False)
+    bare = os.path.join(pair.folder_dir, "photo.txt")
+    _write(bare, "dog")
+    _set_picture_sidecars(server, pair.png, tags_file=bare)
+    _write(pair.shared["tags"], "kitten")
+    _write(bare, "puppy")
+
+    resp = client.post(
+        f"/reference-folders/{pair.folder_id}/metadata/import",
+        json={"scope_path": pair.folder_dir, "types": ["tags"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pair.jpg) == ["kitten"]
+    assert _picture_tags(server, pair.png) == ["puppy"]
+
+
+@pytest.mark.parametrize(
+    "jpg, png",
+    [
+        ({"deleted": True}, {}),
+        ({"tags_file": "photo.jpg_tags.txt"}, {}),
+        (
+            {"tags_file": "../old/photo_tags.txt", "tags_file_mtime": 2.0},
+            {"tags_file": "photo_tags.txt", "tags_file_mtime": 1.0},
+        ),
+    ],
+    ids=["in the Scrapheap", "has a file of its own", "recorded in another folder"],
+)
+def test_the_picture_added_first_does_not_always_have_the_short_name(
+    tmp_path, jpg, png
+):
+    rows = {}
+    for number, (ext, record) in enumerate((("jpg", jpg), ("png", png)), start=1):
+        row = SimpleNamespace(
+            id=number,
+            deleted=False,
+            tags_file=None,
+            tags_file_mtime=None,
+            description_file=None,
+            description_file_mtime=None,
+        )
+        vars(row).update(record)
+        if row.tags_file:
+            row.tags_file = os.path.normpath(tmp_path / row.tags_file)
+        rows[str(tmp_path / f"photo.{ext}")] = row
+    owners = CaptionOwners(rows)
+    assert [
+        owners.own_sidecar(row, path, SIDECAR_TYPE_TAGS, None)[1]
+        for path, row in rows.items()
+    ] == [".jpg", ""]
 
 
 def test_one_picture_with_a_name_keeps_its_caption_file_name(server, tmp_path):
