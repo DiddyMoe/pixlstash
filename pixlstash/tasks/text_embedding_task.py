@@ -93,7 +93,8 @@ class TextEmbeddingTask(BaseTask):
             changed = []
             stale = []
             for pic in pics:
-                db_pic = session.get(Picture, pic.id)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pic.id)
                 if db_pic is None:
                     continue
                 # A description written while this batch encoded has already
