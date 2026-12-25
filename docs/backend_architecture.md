@@ -4446,9 +4446,14 @@ goes to the address its node has in the new graph, the node followed by its id
 as a waiting change is (`services/workflow_addresses.follow_addresses`). A row
 whose node or input is gone stays where it is and names nothing, so going back
 finds it again; where another node has that address now, the row is dropped,
-since it would speak for that node. The rows are always addressed on the
-current version. A read of an earlier one (a saved recipe, *Open version n*)
-follows them back to that graph (`addresses_at`).
+since it would speak for that node. An input wired since counts as gone, except
+the run's size (`size_inputs`) where the wire carries a number (`linked_size`):
+a run cuts that wire to set the size typed. These reads happen inside the
+write, so they write nothing themselves (`model_shelf_service.is_this_shelf`,
+not `shelf_uuid`): a nested hub transaction would commit the version early. The
+rows are always addressed on the current version. A read of an earlier one (a
+saved recipe, *Open version n*) follows them back to that graph
+(`addresses_at`).
 
 **A version can be duplicated or opened without going back to it** (#1792):
 `POST …/duplicate?version=n` and `POST …/versions/{n}/opening` read that
@@ -4552,8 +4557,9 @@ the workflow's:
   writes the typed parameters into the graph it hands out, so the comparison
   is against that: `unchanged` is the stored graph with them applied, and
   not the bare stored one, which has a typed parameter set back to the value
-  it had before. A parameter the graph holds another value for is named
-  in the answer (`parameters`: `{label, slot_label, input_name, was, now}`,
+  it had before. A parameter the graph holds another value for (a wired
+  size: the number its wire carries) is named in the answer (`parameters`:
+  `{label, slot_label, input_name, was, now}`,
   `_parameters_a_graph_changes`). Where the owner had typed one, its row is
   dropped with the model and LoRA rows the graph speaks for
   (`_superseded_defaults`): left in, the row would run over the edit just

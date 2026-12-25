@@ -22,6 +22,7 @@ from pixlstash.services.workflow_identity import (
 )
 from pixlstash.services.workflow_inputs import picture_input_labels
 from pixlstash.services.workflow_io import detect_workflow_io, picture_fields
+from pixlstash.services.workflow_parameters import linked_size, size_inputs
 
 logger = get_logger(__name__)
 
@@ -40,11 +41,13 @@ def follow_addresses(
     A node is followed by its id, which an edit keeps. The answer is:
 
     * the address its node has in *now*, while *now* holds the node, of the
-      same class or its ComfyUI-PixlStash twin, and a value in that input;
+      same class or its ComfyUI-PixlStash twin, and a value in that input, or
+      a wire a run cuts to set it (the size, :func:`_holds_value`);
     * the address as it is where *was* has no node for it, or where the node
       or its input is gone: going back to the graph that had it finds it again;
     * ``None`` where the input is gone and its address names another node
-      that *was* had too: left there, the row would land on that one.
+      that *was* had too: left there, the row would land on that one. A node
+      that lost only the input keeps its address, and so the row.
 
     With *pictures* the addresses are those of picture inputs, which
     :func:`~pixlstash.services.workflow_inputs.picture_input_labels` labels.
@@ -69,7 +72,11 @@ def follow_addresses(
     same = {
         node_id for node_id in named_now if _class(was, node_id) == _class(now, node_id)
     }
-    taken = {name for node_id in same for name in named_now[node_id]}
+    owners: dict[str, set[str]] = {}
+    for node_id in same:
+        for name in named_now[node_id]:
+            owners.setdefault(name, set()).add(node_id)
+    sized = size_inputs(now)
 
     def follow(address: str) -> Optional[str]:
         label, _, name = address.rpartition("/")
@@ -80,14 +87,14 @@ def follow_addresses(
                 continue
             if pictures:
                 name = picture_fields(now[node_id]["class_type"])[0]
-            elif not _holds_value(was[node_id], now[node_id], name):
+            elif not _holds_value(was, now, node_id, name, sized):
                 continue
             names = named_now[node_id]
             if label in names:
                 return f"{label}/{name}"
             core = label.startswith(CORE_ADDRESS_PREFIX)
             return f"{names[0 if core else -1]}/{name}"
-        if label in taken:
+        if owners.get(label, set()).difference(nodes_at[label]):
             logger.info(
                 "[workflows] What was saved for %s is dropped: its input is "
                 "gone from the graph, and that address names another node now.",
@@ -147,9 +154,18 @@ def _class(graph: dict, node_id: str) -> Optional[str]:
     return SWAPPED_CLASSES.get(class_type, class_type)
 
 
-def _holds_value(was: dict, now: dict, name: str) -> bool:
-    """Whether *now* has the input *name*, and not wired where it was not."""
-    before, value = ((node.get("inputs") or {}).get(name) for node in (was, now))
-    return value is not None and (
-        not isinstance(value, list) or isinstance(before, list)
+def _holds_value(
+    was: dict, now: dict, node_id: str, name: str, sized: set[tuple[str, str]]
+) -> bool:
+    """Whether a value can be set for that input in *now*.
+
+    Not where it is wired since: a run leaves the wire alone. Except the
+    run's size (*sized*, ``size_inputs``) where the wire carries a number: that
+    is offered as a parameter, and a run cuts the wire to set another.
+    """
+    before, value = (
+        (graph[node_id].get("inputs") or {}).get(name) for graph in (was, now)
     )
+    if not isinstance(value, list) or isinstance(before, list):
+        return value is not None
+    return (node_id, name) in sized and linked_size(now, value) is not None

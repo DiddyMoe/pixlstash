@@ -74,7 +74,7 @@ from pixlstash.services.model_shelf_service import (
     models_for_digest,
     recipe_asset_index,
     base_model_family,
-    shelf_uuid,
+    is_this_shelf,
 )
 from pixlstash.services.workflow_addresses import (
     Follow,
@@ -1237,7 +1237,7 @@ def with_stock_loaders(hub: HubDatabase, graph: Optional[dict]) -> Optional[dict
     # back in by (`_shelf_digest`, `_shelf_checkpoint`): read as a file with
     # no copy, a loader ComfyUI lacks the file for would stay stock and fail.
     def file_of_row(row: str, shelf) -> Optional[str]:
-        if not row.isdigit() or not shelf or shelf != shelf_uuid(hub):
+        if not row.isdigit() or not is_this_shelf(hub, shelf):
             return None
         found = hub.fetchone(
             "SELECT m.filename FROM model m WHERE m.id = ? AND EXISTS ("

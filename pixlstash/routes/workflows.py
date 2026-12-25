@@ -15427,7 +15427,9 @@ def create_router(server) -> APIRouter:
         the value typed for a parameter, else the one read for it. That one is
         addressed on *before*, the graph this one replaces, so it is followed
         to the same input here (``follow_addresses``). A wired input holds
-        no value, and *run_only* (prompt, seed) is no parameter of a workflow.
+        no value, except the size, which is the number its wire carries, as
+        the recipe reads it. *run_only* (prompt, seed) is no parameter of a
+        workflow.
         """
         if recipe is None or not recipe.values:
             return []
@@ -15444,12 +15446,15 @@ def create_router(server) -> APIRouter:
             return []
         holds: dict[tuple[str, str], list] = {}
         addresses = node_addresses(labels, core)
+        sized = size_inputs(graph)
         for node_id, node in graph.items():
             inputs = node.get("inputs") if isinstance(node, dict) else None
             if not isinstance(inputs, dict):
                 continue
             names = addresses.get(str(node_id), [])
             for name, value in inputs.items():
+                if isinstance(value, list) and (str(node_id), name) in sized:
+                    value = linked_size(graph, value)
                 if (
                     isinstance(value, (bool, int, float, str))
                     and (str(node_id), name) not in run_only

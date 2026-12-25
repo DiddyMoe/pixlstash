@@ -29314,12 +29314,15 @@ def test_a_graph_saved_as_it_opened_is_unchanged_under_a_typed_prompt(sampled):
     assert r.status_code == 200 and r.json()["unchanged"] is True, r.text
 
 
-def _type_guidance(env, workflow_id, value=3.5) -> None:
-    """CFG typed, named and pinned on *workflow_id* as its Workflow tab does."""
+def _type_guidance(env, workflow_id, value=3.5, name="cfg") -> None:
+    """CFG typed, named and pinned on *workflow_id* as its Workflow tab does.
+
+    Or the parameter *name* in its place.
+    """
     url = f"{API}/workflows/{workflow_id}"
     values = env.owner.get(url).json()["card"]["default_recipe"]["values"]
-    (slot,) = [v["slot_label"] for v in values if v["input_name"] == "cfg"]
-    at = {"slot_label": slot, "input_name": "cfg"}
+    (slot,) = [v["slot_label"] for v in values if v["input_name"] == name]
+    at = {"slot_label": slot, "input_name": name}
     r = env.owner.put(
         f"{url}/defaults",
         json={"defaults": [{**at, "value": value, "name": "Guidance"}]},
@@ -29329,17 +29332,20 @@ def _type_guidance(env, workflow_id, value=3.5) -> None:
     assert r.status_code == 200, r.text
 
 
-def _guidance(env, workflow_id) -> dict:
-    """What a run uses for CFG, and how the Workflow tab lists it."""
+def _guidance(env, workflow_id, node_id="3", name="cfg") -> dict:
+    """What a run uses for CFG, and how the Workflow tab lists it.
+
+    Or for the input *name* of *node_id* in its place.
+    """
     detail = env.owner.get(f"{API}/workflows/{workflow_id}").json()
     listed = [
         value
         for value in detail["card"]["default_recipe"]["values"]
-        if value["input_name"] == "cfg"
+        if value["input_name"] == name
     ]
     pinned = {(pin["slot_label"], pin["input_name"]) for pin in detail["pins"]}
     return {
-        "run": _run(env, workflow_id=workflow_id)["3"]["inputs"]["cfg"],
+        "run": _run(env, workflow_id=workflow_id)[node_id]["inputs"][name],
         "listed": [(value["value"], value["name"]) for value in listed],
         "pinned": [(v["slot_label"], v["input_name"]) in pinned for v in listed],
     }
@@ -29440,6 +29446,114 @@ def test_what_is_typed_for_a_node_that_is_gone_never_lands_on_another(sampled):
     assert (ran["cfg"], ran["steps"]) == (7.0, 25)
     assert _group_defaults(sampled.server.hub, manual) == {f"{now['7']}/steps": "25"}
     assert _group_pins(sampled.server.hub, manual) == [f"{now['7']}/steps"]
+
+
+def test_what_is_typed_for_an_input_taken_out_is_there_when_it_comes_back(sampled):
+    """The sampler loses the input and keeps its address, which no other node
+    has: wrong if the CFG typed for it, its name and its pin are deleted."""
+    manual = sampled.manual
+    _type_guidance(sampled, manual)
+    typed = _guidance(sampled, manual)
+    graph = _opened(sampled, manual, all_stages="true")["workflow"]
+    del graph["3"]["inputs"]["cfg"]
+    r = _put_graph(sampled, manual, graph, source="comfyui")
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
+    assert "cfg" not in _run(sampled, workflow_id=manual)["3"]["inputs"]
+
+    url = f"{API}/workflows/{manual}/versions/1/restore"
+    assert sampled.owner.post(url).status_code == 200
+    assert _guidance(sampled, manual) == typed
+    assert typed["run"] == 3.5 and typed["pinned"] == [True]
+
+
+def _wire_width(graph: dict, value) -> dict:
+    """*graph* with its latent's width wired to a primitive holding *value*."""
+    graph["12"] = {"class_type": "PrimitiveInt", "inputs": {"value": value}}
+    graph["13"]["inputs"]["width"] = ["12", 0]
+    return graph
+
+
+def test_a_width_typed_for_a_latent_is_still_set_where_a_wire_drives_it(every_kind):
+    """A run cuts that one wire. Back at the version that has it, the run
+    made the 768 of the wire and not the 1024 typed."""
+    env, manual = every_kind, every_kind.manual
+    wired = _wire_width(json.loads(json.dumps(env.document)), 768)
+    assert _put_graph(env, manual, wired).json()["version"] == 2
+    r = _put_graph(env, manual, json.loads(json.dumps(env.document)))
+    assert r.json()["version"] == 3, r.text
+    _type_guidance(env, manual, 1024, "width")
+    typed = {"run": 1024, "listed": [(1024, "Guidance")], "pinned": [True]}
+    assert _guidance(env, manual, "13", "width") == typed
+    r = env.owner.post(f"{API}/workflows/{manual}/versions/2/restore")
+    assert r.status_code == 200, r.text
+    assert _guidance(env, manual, "13", "width") == typed
+
+
+@pytest.mark.parametrize(
+    "carries, answered, listed",
+    [
+        # The width that was typed: it stands, with its name.
+        (1024, [], [(1024, "Guidance")]),
+        # Another one: the canvas is right.
+        (768, [(1024, 768)], [(768, None)]),
+        # No number to read: the wire is left alone, as any other input's is.
+        (["14", 0], [], [(1024, "Guidance")]),
+    ],
+)
+def test_a_width_wired_on_the_canvas_is_what_the_next_run_makes(
+    every_kind, carries, answered, listed
+):
+    """1024 was typed, and ComfyUI's page then wired the latent's width."""
+    env, manual = every_kind, every_kind.manual
+    _type_guidance(env, manual, 1024, "width")
+    graph = _opened(env, manual, all_stages="true")["workflow"]
+    assert graph["13"]["inputs"]["width"] == 1024
+    graph["14"] = {"class_type": "PrimitiveInt", "inputs": {"value": 640}}
+    r = _put_graph(env, manual, _wire_width(graph, carries), source="comfyui")
+    assert r.status_code == 200, r.text
+    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == answered
+    shown = _guidance(env, manual, "13", "width")
+    assert shown == {"run": ["12", 0], "listed": listed, "pinned": [True]}
+
+
+@pytest.mark.parametrize("how", ["save", "restore"])
+def test_a_version_that_fails_half_way_is_not_kept_on_a_new_shelf(
+    saving, monkeypatch, how
+):
+    """The addresses are read inside the write. Asking there for a shelf id
+    that was never made wrote one, and that commit took the version with it."""
+    hub, manual = saving.server.hub, saving.manual
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["1"] = {
+        "class_type": "PixlStashCheckpointLoader",
+        "inputs": {"checkpoint_id": "1", "shelf": "another-shelf"},
+    }
+    if how == "restore":
+        stored = comfyui_module.store_over_workflow(
+            hub, manual, graph, "mcp", expected_version=1
+        )
+        assert stored == 2
+        r = saving.owner.post(f"{API}/workflows/{manual}/versions/1/restore")
+        assert r.status_code == 200, r.text
+    with hub.transaction() as conn:
+        conn.execute("DELETE FROM shelf_identity")
+
+    def fails(*_):
+        raise LookupError("after the addresses were read")
+
+    monkeypatch.setattr(comfyui_module, "move_addresses", fails)
+    monkeypatch.setattr(workflows_routes, "move_addresses", fails)
+    versions = "SELECT version FROM workflow_version WHERE workflow_id = ?"
+    before = [row["version"] for row in hub.fetchall(versions, (manual,))]
+    if how == "save":
+        with pytest.raises(LookupError):
+            comfyui_module.store_over_workflow(
+                hub, manual, graph, "mcp", expected_version=1
+            )
+    else:
+        r = saving.owner.post(f"{API}/workflows/{manual}/versions/2/restore")
+        assert r.status_code == 404, r.text
+    assert [row["version"] for row in hub.fetchall(versions, (manual,))] == before
 
 
 def test_a_picture_picked_for_an_input_follows_it_when_the_wiring_changes(
