@@ -2986,6 +2986,24 @@ def test_a_runs_picture_the_watch_folder_took_in_first_is_filed_with_the_run(
     }
 
 
+def test_a_run_lists_its_pictures_in_the_order_it_saved_them(watched_run):
+    """A caller takes a run's last picture as its result, and only the folder
+    that one is saved to may be watched. Wrong if the picture the watched folder
+    took in first is listed before one the run saved earlier."""
+    w = watched_run
+    taken = []
+    outcome = w.run(
+        {"first.png": w.png(1), "last.png": w.png(2)},
+        lambda: taken.append(_take_in(w.server, w.watch, "last.png", w.png(2))),
+    )
+
+    first, last = outcome["picture_ids"]
+    assert [last] == taken
+    assert w.detailed == [first, last]
+    (event,) = w.named(EventType.PICTURE_IMPORTED)
+    assert event["ids"] == [first, last]
+
+
 @pytest.mark.parametrize("hold", [False, True])
 def test_a_run_leaves_a_picture_the_library_held_before_it_as_it_was(watched_run, hold):
     """Wrong if a run that makes a picture the library already had files it,

@@ -2244,6 +2244,25 @@ def _taken_in_first(
     return server.vault.db.run_immediate_read_task(read)
 
 
+def _in_output_order(
+    server, entries: list[tuple[bytes, str]], picture_ids: list[int]
+) -> list[int]:
+    """*picture_ids* in the order of the run's outputs, *entries*, as a caller
+    takes a run's last picture as its result."""
+    if len(picture_ids) < 2:
+        return picture_ids
+
+    def read(session):
+        columns = select(Picture.id, Picture.pixel_sha)
+        return dict(session.exec(columns.where(Picture.id.in_(picture_ids))).all())
+
+    hashes = server.vault.db.run_immediate_read_task(read)
+    place = {}
+    for data, _ext in entries:
+        place.setdefault(ImageUtils.calculate_hash_from_bytes(data), len(place))
+    return sorted(picture_ids, key=lambda pid: place.get(hashes.get(pid), len(place)))
+
+
 def _wants_stacking(picture: Picture) -> bool:
     """Whether a picture taken in first still has to be put in the run's stack.
 
@@ -2679,9 +2698,10 @@ def _process_comfyui_outputs(
                     prompt_id,
                     exc,
                 )
-        # First, as they were saved first: a caller takes a run's last picture as
-        # its result.
-        new_ids = [*taken_in_first, *new_ids]
+        if taken_in_first:
+            new_ids = _in_output_order(
+                pinned_server, entries, [*taken_in_first, *new_ids]
+            )
         if pixlstash_ids:
             # A PixlStash saver node uploaded these itself, so there is nothing
             # left to import - but everything below (stacking, source lineage,
