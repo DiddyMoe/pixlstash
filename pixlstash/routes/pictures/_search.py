@@ -515,7 +515,7 @@ def find_pictures_by_text(
     # "loading" into "failed".
     search_models_state = server.vault.search_models_state
     try:
-        search_arguments = text_search_arguments(server.vault, query)
+        search_arguments = text_search_arguments(server.vault, request, query)
     except CpuQueryEncodersNotReadyError as exc:
         # 503 rather than a 500: nothing is wrong with the request; the
         # CPU query encoders failed to load at start-up.
