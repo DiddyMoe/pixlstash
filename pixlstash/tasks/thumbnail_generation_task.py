@@ -32,6 +32,7 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.turned_pictures import turned_since
 
 logger = get_logger(__name__)
 
@@ -159,9 +160,16 @@ class ThumbnailGenerationTask(BaseTask):
         if not updates:
             return {"changed_count": 0}
 
+        orientations = {pic.id: pic.orientation for pic in self._pictures if pic.id}
+
         def _persist(session: Session, updates: dict[int, dict]):
             changed = 0
+            # One turned since it was read keeps the NULL the turn left, so the
+            # finder offers it again and this bitmap is written over.
+            turned = turned_since(session, orientations, "thumbnail sizes")
             for pic_id, columns in updates.items():
+                if pic_id in turned:
+                    continue
                 db_pic = session.get(Picture, pic_id)
                 if db_pic is None:
                     continue
