@@ -1623,6 +1623,7 @@ def select_pictures_for_listing(
             assignment_scope=assignment_scope,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
         )
         pics = _record_sql_count(pics)
     elif only_deleted:
@@ -1678,6 +1679,7 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
             **query_params,
         )
         pics = _record_sql_count(pics)
@@ -1930,11 +1932,12 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
+            ids_only=return_ids_only,
             **query_params,
         )
         pics = _record_sql_count(pics)
     if return_ids_only:
-        return [pic.id for pic in pics]
+        return pics
     result = serialize_metadata(pics)
     if sort_mech and sort_mech.key == SortMechanism.Keys.TEXT_CONTENT and result:
         for d in result:
