@@ -547,6 +547,69 @@ class TagTask(BaseTask):
                 str(file_path),
             )
 
+    def _build_quality_crops(
+        self, pictures, faces_by_pic, target, face_scale, preloaded_crops
+    ) -> tuple[list, dict, dict]:
+        """Build the quality crop of every picture that can contribute one.
+
+        Args:
+            pictures: The pictures to crop.
+            faces_by_pic: Picture id -> its `Face` rows.
+            target: See :meth:`_build_quality_crop`.
+            face_scale: See :meth:`_build_quality_crop`.
+            preloaded_crops: Picture id -> ``(built crop, faces signature)``.
+
+        Returns:
+            ``(items, key_to_path, crop_kind_by_path)``: the ``(key, crop)``
+            pairs to tag, the picture path behind each key, and the
+            `CROP_TAGS_BY_KIND` key of the crop built for each path.
+        """
+        items = []
+        key_to_path = {}
+        crop_kind_by_path = {}
+        for pic in pictures:
+            faces = faces_by_pic.get(pic.id, [])
+            entry = preloaded_crops.get(pic.id)
+            # The preload read faces when the task was queued; a face added or
+            # moved since gets a crop of its own.
+            if entry is not None and entry[1] == _faces_signature(faces):
+                built = entry[0]
+            else:
+                # Never the preloaded image: that is reduced for the full pass,
+                # and the crop is cut at full size.
+                built = self._build_quality_crop(pic, faces, target, {}, face_scale)
+            if built is None:
+                continue
+            key, crop, file_path, kind = built
+            items.append((key, crop))
+            key_to_path[key] = file_path
+            crop_kind_by_path[file_path] = kind
+        return items, key_to_path, crop_kind_by_path
+
+    @staticmethod
+    def _merge_crop_scores(
+        full_scores_by_path: dict,
+        crop_raw_scores: dict,
+        key_to_path: dict,
+        crop_kind_by_path: dict,
+    ) -> None:
+        """Raise the full pass's scores to the crop's, where the crop is higher.
+
+        Limited to the tags the crop is allowed to own (`CROP_TAGS_BY_KIND`):
+        centre crops don't boost face tags. Changes *full_scores_by_path*.
+        """
+        for key, tag_scores in crop_raw_scores.items():
+            path = key_to_path.get(key)
+            if path is None:
+                continue
+            allowed = CROP_TAGS_BY_KIND[crop_kind_by_path[path]]
+            merged = full_scores_by_path.setdefault(path, {})
+            for tag, conf in tag_scores.items():
+                if tag not in allowed:
+                    continue
+                if conf > merged.get(tag, 0.0):
+                    merged[tag] = conf
+
     def _crop_settings(self, workflow: TaggingWorkflow) -> tuple:
         """``(full-pass plugin, crop target, face scale)`` for *workflow*.
 
@@ -1203,33 +1266,15 @@ class TagTask(BaseTask):
                     face_scale = (
                         FACE_CROP_SCALE if active_workflow.whole_face_crop() else None
                     )
-                    quality_items = []
-                    key_to_path = {}
-                    # Path -> the `CROP_TAGS_BY_KIND` key of the crop built for it.
-                    crop_kind_by_path: dict = {}
                     # CPU work, and it sits between the two GPU timers: PIL
                     # crops and resizes, plus a decode for any picture the
                     # preload missed.
                     crop_build_start = time.perf_counter()
-                    for pic in batch:
-                        faces = faces_by_pic.get(pic.id, [])
-                        entry = preloaded_crops.get(pic.id)
-                        # The preload read faces when the task was queued; a
-                        # face added or moved since gets a crop of its own.
-                        if entry is not None and entry[1] == _faces_signature(faces):
-                            built = entry[0]
-                        else:
-                            # Never the preloaded image: that is reduced for
-                            # the full pass, and the crop is cut at full size.
-                            built = self._build_quality_crop(
-                                pic, faces, target, {}, face_scale
-                            )
-                        if built is None:
-                            continue
-                        key, crop, file_path, kind = built
-                        quality_items.append((key, crop))
-                        key_to_path[key] = file_path
-                        crop_kind_by_path[file_path] = kind
+                    quality_items, key_to_path, crop_kind_by_path = (
+                        self._build_quality_crops(
+                            batch, faces_by_pic, target, face_scale, preloaded_crops
+                        )
+                    )
                     crop_build_s = time.perf_counter() - crop_build_start
                     if quality_items:
                         # Single GPU pass: get quality tags AND raw scores for predictions.
@@ -1311,21 +1356,13 @@ class TagTask(BaseTask):
                                     for t in tag_results[path]
                                     if t not in FACE_QUALITY_CROP_TAGS
                                 ]
-                        # Boost prediction scores using crop confidence, limited to the
-                        # tags the crop is allowed to own (centre crops don't boost face
-                        # tags).
                         if full_scores_by_path and crop_raw_scores:
-                            for key, tag_scores in crop_raw_scores.items():
-                                path = key_to_path.get(key)
-                                if path is None:
-                                    continue
-                                allowed = whitelist_by_path[path]
-                                merged = full_scores_by_path.setdefault(path, {})
-                                for tag, conf in tag_scores.items():
-                                    if tag not in allowed:
-                                        continue
-                                    if conf > merged.get(tag, 0.0):
-                                        merged[tag] = conf
+                            self._merge_crop_scores(
+                                full_scores_by_path,
+                                crop_raw_scores,
+                                key_to_path,
+                                crop_kind_by_path,
+                            )
                 except Exception as exc:
                     logger.warning("Quality crop pass failed: %s", exc)
                 # --- end quality crop pass ---
