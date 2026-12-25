@@ -840,7 +840,7 @@
                   'thumbnail-badge--bottom-right',
                 ]"
               >
-                {{ img.width }}×{{ img.height }}
+                {{ resolutionText(img) }}
               </div>
               <template
                 v-if="
@@ -1419,6 +1419,7 @@ import {
   getPictureId,
   buildMediaUrl,
   displayedAspectRatio,
+  displayedSize,
 } from "../../utils/media.js";
 import {
   pictureGridLabel,
@@ -1901,6 +1902,12 @@ const badgeCssVars = computed(() => {
     "--badge-padding": `${paddingV}px ${paddingH}px`,
   };
 });
+
+/** The hover badge's size, as the picture is shown rather than as stored. */
+function resolutionText(img) {
+  const size = displayedSize(img);
+  return size ? `${size.width}×${size.height}` : "";
+}
 
 /** The reorder keys, as the handle tooltips name them. */
 const stackKeyHints = computed(() => {
