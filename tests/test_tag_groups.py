@@ -37,7 +37,8 @@ from xml.sax.saxutils import escape
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import delete, select
+from sqlalchemy import event
+from sqlmodel import delete, func, select, text
 
 from pixlstash.db_models import (
     LibrarySettings,
@@ -1348,6 +1349,55 @@ def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server)
     assert _listing(client, group="none", q="bin-only").json()["total"] == 0
 
 
+def test_the_unfiled_count_checks_the_filings_once_per_tag(server):
+    """The map's Unfiled count and the Unfiled listing check each counted tag
+    against the filings, not each tag row of every picture."""
+
+    def plan(session):
+        statement = select(func.count()).select_from(
+            tag_group_service.tag_picture_counts(unfiled_only=True)
+        )
+        compiled = statement.compile(
+            session.get_bind(), compile_kwargs={"literal_binds": True}
+        )
+        return session.exec(text(f"EXPLAIN QUERY PLAN {compiled}")).all()
+
+    details = " | ".join(
+        str(row[-1]) for row in server.vault.db.run_immediate_read_task(plan)
+    )
+    assert details.index("tag_group_member_1 FOR IN-OPERATOR") > details.rindex(
+        "FOR GROUP BY"
+    ), details
+
+
+def test_a_listing_page_walks_the_tag_index_once(server):
+    """A page of "all" reads its rows and its total in one statement, and its
+    filed and unfiled halves read one count of the library's tags."""
+    walks = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        if not executemany and "FROM tag" in statement:
+            rows = cursor.connection.execute(
+                f"EXPLAIN QUERY PLAN {statement}", parameters
+            ).fetchall()
+            walks.extend(row[-1] for row in rows if "INDEX ix_tag_tag" in row[-1])
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", explain)
+    try:
+        server.vault.db.run_immediate_read_task(
+            tag_group_service.list_tags_in_session,
+            group="all",
+            q=None,
+            sort="pictures",
+            offset=0,
+            limit=200,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", explain)
+    assert walks == ["SCAN tag USING COVERING INDEX ix_tag_tag"], walks
+
+
 def test_the_tag_list_and_the_board_count_a_tag_alike(client, server):
     """``GET /tags`` and the board's listing give one tag the same count."""
     kept = _upload(client)
@@ -1458,6 +1508,7 @@ def test_the_listing_pages_sorts_and_matches_a_substring(client, server):
         assert page["total"] == 5
         paged += [t["tag"] for t in page["tags"]]
     assert paged == [t["tag"] for t in by_pictures["tags"]]
+    assert names(sort="pictures", limit=2, offset=6) == {"total": 5, "tags": []}
     # Case-insensitive substring; a miss is an empty page, not an error.
     assert names(q="PG-")["total"] == 5
     assert [t["tag"] for t in names(q="pg-d")["tags"]] == ["pg-d"]
