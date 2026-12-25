@@ -148,6 +148,7 @@ import {
   noFaceNote,
 } from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
+import { formatCount } from "../../utils/filterChips";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { activateOnEnterOrSpace } from "../../utils/keyboardActivation.js";
@@ -286,7 +287,7 @@ function reviewProgressPct(review) {
   return found ? Math.round(((review.progress?.done ?? 0) / found) * 100) : 0;
 }
 function reviewProgressText(review) {
-  return `${review.progress?.done ?? 0}/${review.stats?.found ?? 0}`;
+  return `${formatCount(review.progress?.done ?? 0)}/${formatCount(review.stats?.found ?? 0)}`;
 }
 
 const props = defineProps({
@@ -3224,9 +3225,9 @@ const selectionBranchId = computed(() => {
  * (or for "in no project"), so in another project it is blank, not wrong.
  */
 function personCountIn(scope, char) {
-  if (scope === undefined) return char.image_count ?? "";
+  if (scope === undefined) return formatCount(char.image_count);
   if ((char.project_id ?? null) !== scope) return "";
-  return char.project_image_count ?? "";
+  return formatCount(char.project_image_count);
 }
 
 /** The dropdown's scope as a filter: undefined for Any project, null for
@@ -3343,10 +3344,6 @@ const folderRows = computed(() =>
     query: findQuery.value,
   }),
 );
-
-function folderRowCount(row) {
-  return row.count ?? "";
-}
 
 function folderRowActive(row) {
   if (row.kind === "folder")
@@ -5539,7 +5536,7 @@ defineExpose({
               >
               <span class="sidebar-list-label" data-guide="libraries.all-media">All media</span>
               <span class="sidebar-list-count">{{
-                categoryCounts[ALL_PICTURES_ID] ?? ""
+                formatCount(categoryCounts[ALL_PICTURES_ID])
               }}</span>
             </button>
             <!-- Favourites is the `favourite=1` filter (#2155) on All media,
@@ -5558,7 +5555,7 @@ defineExpose({
               >
               <span class="sidebar-list-label" data-guide="browse-inspect.favourites">Favourites</span>
               <span class="sidebar-list-count">{{
-                favouriteCount ?? ""
+                formatCount(favouriteCount)
               }}</span>
             </button>
           </template>
@@ -5574,13 +5571,13 @@ defineExpose({
               ><v-icon size="16">mdi-trash-can-outline</v-icon></span
             >
             <span class="sidebar-list-label" data-guide="undo-recovery.scrapheap">Scrapheap</span>
-            <!-- `?? ""`, not `|| ""`: an empty Scrapheap has a count of 0,
+            <!-- `formatCount`, not `|| ""`: an empty Scrapheap has a count of 0,
                  and 0 is an answer, so it renders. Only a count that has
                  not arrived yet is blank. This is the same distinction
                  `utils/sidebarCounts.js` is a module to protect, and every
                  sibling badge here already reads this way. -->
             <span class="sidebar-list-count">{{
-              categoryCounts[SCRAPHEAP_PICTURES_ID] ?? ""
+              formatCount(categoryCounts[SCRAPHEAP_PICTURES_ID])
             }}</span>
           </button>
 
@@ -5771,7 +5768,7 @@ defineExpose({
                 >
                 <span class="sidebar-list-label" data-guide="review-clean-up.moves">Moves</span>
                 <span v-if="movesStore.hasPending" class="sidebar-list-count">{{
-                  movesStore.pendingCount
+                  formatCount(movesStore.pendingCount)
                 }}</span>
               </button>
             </div>
@@ -5891,9 +5888,11 @@ defineExpose({
                   <span class="sidebar-list-label-text">{{ allOfScopeLabel }}</span>
                 </span>
                 <span class="sidebar-list-count">{{
-                  (libraryScope === null
-                    ? scopeCounts.none
-                    : scopeCounts.byId?.[libraryScope]) ?? ""
+                  formatCount(
+                    libraryScope === null
+                      ? scopeCounts.none
+                      : scopeCounts.byId?.[libraryScope],
+                  )
                 }}</span>
               </button>
               <div>
@@ -6324,7 +6323,7 @@ defineExpose({
                       <span
                         v-if="!setBuildLine(row.set)"
                         class="sidebar-list-count"
-                        >{{ row.set.picture_count ?? 0 }}</span
+                        >{{ formatCount(row.set.picture_count ?? 0) }}</span
                       >
                       <span
                         v-else-if="setBuildLine(row.set)?.percent != null"
@@ -6613,7 +6612,7 @@ defineExpose({
                       <span
                         v-if="!setBuildLine(row.set)"
                         class="sidebar-list-count"
-                        >{{ row.set.picture_count ?? 0 }}</span
+                        >{{ formatCount(row.set.picture_count ?? 0) }}</span
                       >
                       <span
                         v-else-if="setBuildLine(row.set)?.percent != null"
@@ -6765,7 +6764,7 @@ defineExpose({
                             }}</mark>{{ part.after }}</template
                           ></span>
               </span>
-              <span class="sidebar-list-count">{{ folderRowCount(row) }}</span>
+              <span class="sidebar-list-count">{{ formatCount(row.count) }}</span>
             </div>
             <p
               v-if="libraryFoldersFailed"
@@ -7223,7 +7222,7 @@ defineExpose({
           <span
             v-if="duplicateCountFor('character', sidebarCtxCharacter)"
             class="ctx-meta"
-            >{{ duplicateCountFor("character", sidebarCtxCharacter) }}</span
+            >{{ formatCount(duplicateCountFor("character", sidebarCtxCharacter)) }}</span
           >
         </button>
         <div class="ctx-sep"></div>
@@ -7493,7 +7492,7 @@ defineExpose({
           <span
             v-if="duplicateCountFor('set', sidebarCtxSet)"
             class="ctx-meta"
-            >{{ duplicateCountFor("set", sidebarCtxSet) }}</span
+            >{{ formatCount(duplicateCountFor("set", sidebarCtxSet)) }}</span
           >
         </button>
         <div class="ctx-sep"></div>
@@ -7786,7 +7785,7 @@ defineExpose({
           <span
             v-if="duplicateCountFor('project', sidebarCtxProject)"
             class="ctx-meta"
-            >{{ duplicateCountFor("project", sidebarCtxProject) }}</span
+            >{{ formatCount(duplicateCountFor("project", sidebarCtxProject)) }}</span
           >
         </button>
         <div class="ctx-sep"></div>
