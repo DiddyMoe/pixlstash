@@ -7261,6 +7261,9 @@ and updates `file_path` on the existing row instead.
   run) hands them back through `on_task_complete` for the folder's next scan,
   and so does a scan for each file it could not read or whose subfolder it did
   not enter.
+  The system drops a folder's watch when its drive goes, and start-up sets none
+  on a folder it cannot reach. So the finder asks `Vault.watch_reference_folder`
+  for a new watch before the first scan of a folder that was unreachable.
   A row in the scrapheap is left alone, checked at the write: Delete forever
   removes a reference-folder file only while it matches the row's `pixel_sha`,
   so a file saved over a binned one is kept.

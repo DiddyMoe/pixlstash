@@ -563,6 +563,8 @@ class Vault:
             library_picture_path=self.library_picture_path,
             # The reference scan refuses a folder that leads into one of these.
             own_folders=self.own_folders,
+            # It also watches a folder whose drive was away.
+            watch_reference_folder=self.watch_reference_folder,
         )
         # A picture is held while its library folder is unreachable, judged by
         # the same folders as the purge, so a picture is held exactly when the
@@ -1362,7 +1364,9 @@ class Vault:
                 return folder
         return None
 
-    def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
+    def watch_reference_folder(
+        self, folder_id: int, folder_path: str, renew: bool = False
+    ) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
 
         Should be called after a new reference folder is created so that
@@ -1371,6 +1375,9 @@ class Vault:
         Args:
             folder_id: Primary key of the reference folder.
             folder_path: Stored (host) path of the folder.
+            renew: Drop the folder's present watch first. The system ends the
+                watch of a folder whose drive goes, but the watcher still
+                counts it.
         """
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -1381,10 +1388,12 @@ class Vault:
             return
         try:
             resolved = effective_mapper.resolve(folder_path)
+            if renew:
+                self._ref_folder_watcher.unwatch_folder(folder_id)
             self._ref_folder_watcher.watch_folder(folder_id, resolved)
         except Exception as exc:
             logger.warning(
-                "Could not start FS watch for new reference folder %d (%s): %s",
+                "Could not start FS watch for reference folder %d (%s): %s",
                 folder_id,
                 folder_path,
                 exc,
