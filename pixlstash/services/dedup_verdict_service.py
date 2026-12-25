@@ -936,11 +936,6 @@ def apply_stack_verdict_in_session(
             "exclusions; a stack needs at least two"
         )
 
-    cover_id = (
-        int(cover_picture_id)
-        if cover_picture_id is not None
-        else int(group.cover_picture_id or included[0])
-    )
     # The cover is validated against what will actually END UP in the stack, not
     # against the group's own members (B2). A group frequently names only ONE
     # picture of an existing stack, so that stack's leader is not a member and
@@ -952,6 +947,15 @@ def apply_stack_verdict_in_session(
     # arbitrary picture id, or the leader of a stack this group does not touch,
     # is still refused.
     stack_expanded = _stack_expanded_ids(session, included)
+    if cover_picture_id is not None:
+        cover_id = int(cover_picture_id)
+    elif group.cover_picture_id in stack_expanded:
+        cover_id = int(group.cover_picture_id)
+    else:
+        # The preselection was deleted since the scan, or is excluded here. The
+        # members are in ranking order, so the best one left leads, as in the
+        # queue and in the auto-stack preview.
+        cover_id = included[0]
     if cover_id not in stack_expanded:
         raise DedupVerdictError(
             f"cover {cover_id} is not an included member of group {signature!r}, "

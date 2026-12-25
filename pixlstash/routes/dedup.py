@@ -1190,7 +1190,8 @@ class StackVerdictRequestModel(BaseModel):
         default=None,
         description=(
             "The cover the user chose or confirmed. Defaults to the server's "
-            "preselection stored on the group. Must be an included member."
+            "preselection stored on the group, or to the best-ranked member "
+            "left when that picture is gone. Must be an included member."
         ),
     )
     excluded_picture_ids: list[int] = Field(
