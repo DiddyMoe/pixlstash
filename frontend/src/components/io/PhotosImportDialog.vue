@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import {
   extractSupportedImportFilesFromDataTransfer,
+  importRelativePath,
   isImportOrModelFile,
   isModelFile,
   isSupportedImportFile,
@@ -101,6 +102,26 @@ function getSupportedFiles(fileList) {
   return Array.from(fileList || []).filter(isSupportedImportFile);
 }
 
+/**
+ * Say how many files of a pick or a drop were left out as unsupported.
+ *
+ * @param {number} skipped - files that are not a supported image, video or
+ *   archive.
+ * @param {number} kept - files going on to an import or to the model shelf.
+ */
+function warnUnsupported(skipped, kept) {
+  let text = "";
+  if (!kept) {
+    text = UNSUPPORTED_FILES_NOTICE;
+  } else if (skipped === 1) {
+    text =
+      "1 of those files is not a supported image, video or archive, and was skipped.";
+  } else if (skipped > 1) {
+    text = `${skipped} of those files are not a supported image, video or archive, and were skipped.`;
+  }
+  if (text) noticeStore.warning(text, { key: "import-unsupported-files" });
+}
+
 function openLocalPicker() {
   if (localInputRef.value) {
     localInputRef.value.click();
@@ -108,8 +129,13 @@ function openLocalPicker() {
 }
 
 function handleLocalChange(event) {
-  const files = getSupportedFiles(event?.target?.files);
+  const picked = event?.target?.files;
+  const files = getSupportedFiles(picked);
   localFiles.value = files;
+  // The picker's `accept` is advisory: its "All files" lets anything through.
+  if (picked?.length) {
+    warnUnsupported(picked.length - files.length, files.length);
+  }
   if (files.length) {
     triggerLocalImport(files);
   }
@@ -159,20 +185,21 @@ async function handleLocalDrop(event) {
   dragActive.value = false;
   // Our own drag-out dropped back: the window-level handler says so.
   if (isOwnShareCopyDrop(event?.dataTransfer)) return;
-  const files = await extractSupportedImportFilesFromDataTransfer(
+  const found = await extractSupportedImportFilesFromDataTransfer(
     event?.dataTransfer,
     {
-      accept: isImportOrModelFile,
+      // Every file the walk finds, so the unsupported ones can be counted.
+      // A file read without the walk has no place in the drop and is not
+      // counted: without the entries API a dropped folder is listed as a file.
+      accept: (file) =>
+        isImportOrModelFile(file) || Boolean(importRelativePath(file)),
       onUnreadable: unreadableDropReporter(event?.dataTransfer),
     },
   );
-  if (!files.length) {
-    // Said here: the window's importer leaves this drop to the dropzone.
-    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
-      key: "import-unsupported-files",
-    });
-    return;
-  }
+  const files = found.filter(isImportOrModelFile);
+  // Said here: the window's importer leaves this drop to the dropzone.
+  warnUnsupported(found.length - files.length, files.length);
+  if (!files.length) return;
   // The window's handler puts the model files on the shelf.
   const pictures = files.filter((file) => !isModelFile(file));
   if (pictures.length) triggerLocalImport(pictures);
