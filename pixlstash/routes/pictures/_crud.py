@@ -26,6 +26,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
     is_tag_sentinel,
+    TAG_SOURCE_HUMAN,
 )
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.event_types import EventType
@@ -1553,25 +1554,41 @@ def register_routes(router, server):
                         setattr(pic_db, field_name, field_value)
                     session.add(pic_db)
                 session.flush()
-                old_tags: list[str] = []
+                old_sources: dict[str, str | None] = {}
                 if new_tags is not None:
-                    old_tags = list(
+                    old_sources = dict(
                         session.exec(
-                            select(Tag.tag).where(Tag.picture_id == picture_id)
+                            select(Tag.tag, Tag.source).where(
+                                Tag.picture_id == picture_id
+                            )
                         ).all()
                     )
                     with invalidate_on_anomaly_change(
                         session, [picture_id], context="replace picture tags"
                     ):
                         session.exec(delete(Tag).where(Tag.picture_id == picture_id))
+                        # A tag the list keeps keeps its source, also when it
+                        # was stored in an older spelling. A new one is the
+                        # person's.
+                        kept_sources = {
+                            tag if is_tag_sentinel(tag) else normalise_tag(tag): source
+                            for tag, source in old_sources.items()
+                        }
                         session.add_all(
-                            [Tag(picture_id=picture_id, tag=t) for t in new_tags]
+                            [
+                                Tag(
+                                    picture_id=picture_id,
+                                    tag=t,
+                                    source=kept_sources.get(t, TAG_SOURCE_HUMAN),
+                                )
+                                for t in new_tags
+                            ]
                         )
                         session.flush()
                 session.refresh(pic_db)
                 # Read here: the commit after this task expires the row, and
                 # an expired row reads as an empty picture.
-                return safe_model_dict(pic_db), old_tags
+                return safe_model_dict(pic_db), list(old_sources)
 
             # One request is one transaction and one undo step: the fields
             # and the tags are written and recorded together.
