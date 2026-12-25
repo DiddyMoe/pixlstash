@@ -368,19 +368,14 @@ watch(
 
         <!-- Not found: say where it looked and offer a folder. -->
         <template v-if="phase === 'not-found'">
-          <div class="ait-stack">
-            <p class="ait-title">AI-toolkit not found on this computer</p>
-            <p v-if="searched.length" class="ait-small ait-muted">
-              Searched
-            </p>
-            <p
-              v-for="place in searched"
-              :key="place"
-              class="ait-mono ait-muted"
-            >
-              {{ place }}
-            </p>
-          </div>
+          <!-- The status line above already says it was not found. One
+               running line of places: a row each made the pane scroll. -->
+          <p v-if="searched.length" class="ait-small ait-muted">
+            Searched
+            <template v-for="(place, i) in searched" :key="place">
+              <span v-if="i">, </span><span class="ait-mono">{{ place }}</span>
+            </template>
+          </p>
           <div class="ait-field">
             <AppInput
               v-model="folderPath"
