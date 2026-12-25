@@ -3334,3 +3334,71 @@ def test_0174_adds_tag_source_to_a_populated_vault():
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
+
+
+def test_0175_stores_an_mpo_picture_as_the_jpeg_it_is():
+    """The format is repaired, and a "no face" or "no text" mark the passes left
+    on an ``.mpo`` file they had skipped is taken off. What was found, what a
+    person removed, and every other picture stay.
+    """
+    no_face = (-1, "buffalo_l")
+    removed_by_hand = (-1, None)
+    # path, format, ocr_text, face -> format, ocr_text, face, hash
+    cases = {
+        "skipped.mpo": (("MPO", "", no_face), ("JPEG", None, None, None)),
+        "found.mpo": (
+            ("MPO", "a sign", (0, "buffalo_l")),
+            ("JPEG", "a sign", (0, "buffalo_l"), None),
+        ),
+        "by-hand.mpo": (
+            ("MPO", None, removed_by_hand),
+            ("JPEG", None, removed_by_hand, None),
+        ),
+        # A reference folder's file keeps its name, so the passes read it.
+        "folder.jpg": (("MPO", "", no_face), ("JPEG", "", no_face, None)),
+        "plain.jpg": (("JPEG", "", no_face), ("JPEG", "", no_face, "h")),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, ((fmt, text, face), _) in cases.items():
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    file_path=path,
+                    format=fmt,
+                    ocr_text=text,
+                    metadata_hash="h",
+                )
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn,
+                    "face",
+                    picture_id=picture_id,
+                    face_index=face[0],
+                    model_pack=face[1],
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                path: (fmt, text, None if index is None else (index, pack), digest)
+                for path, fmt, text, index, pack, digest in conn.execute(
+                    "SELECT file_path, format, ocr_text, face_index, model_pack, "
+                    "metadata_hash FROM picture LEFT JOIN face "
+                    "ON face.picture_id = picture.id"
+                )
+            }
+    assert rows == {path: expected for path, (_, expected) in cases.items()}
