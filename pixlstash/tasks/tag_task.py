@@ -134,6 +134,7 @@ class TagTask(BaseTask):
         database,
         tagging_workflow: TaggingWorkflow,
         pictures: list,
+        resolve_source,
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
@@ -148,6 +149,7 @@ class TagTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._tagging_workflow = tagging_workflow
         self._pictures = pictures or []
         self._interactive = interactive
@@ -220,9 +222,7 @@ class TagTask(BaseTask):
         """
         kept = []
         for pic in self._pictures:
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
+            file_path = self._resolve_source(pic.file_path)
             try:
                 if file_path:
                     require_regular_file(file_path)
@@ -316,7 +316,7 @@ class TagTask(BaseTask):
         suppress a picture those pipelines are able to read - a real mp4 named
         `.png` is common enough with re-encoded downloads to matter.
         """
-        file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+        file_path = self._resolve_source(pic.file_path)
         if not file_path:
             logger.warning(
                 "TagTask: picture %s has no resolvable file path",
@@ -408,7 +408,9 @@ class TagTask(BaseTask):
         its quality crop - silently, because those pictures are still written as
         tagged, so no finder re-selects them.
         """
-        file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+        file_path = self._resolve_source(pic.file_path)
+        if file_path is None:
+            return None
         try:
             valid_faces = [
                 face
@@ -714,14 +716,11 @@ class TagTask(BaseTask):
 
     @classmethod
     def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict, undesired_tags=()
+        cls, tagger_settings: dict, undesired_tags=()
     ) -> InferenceEngine:
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
-                cls._cpu_spillover_engine = InferenceEngine.create(
-                    device="cpu",
-                    image_root=image_root,
-                )
+                cls._cpu_spillover_engine = InferenceEngine.create(device="cpu")
             # The configured plugin and crop settings, not the defaults (#2748).
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_engine.set_undesired_tags(undesired_tags)
@@ -1089,9 +1088,13 @@ class TagTask(BaseTask):
         image_paths = []
         pic_by_path = {}
         for pic in batch:
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if file_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             image_paths.append(file_path)
             pic_by_path[file_path] = pic
 
@@ -1102,7 +1105,6 @@ class TagTask(BaseTask):
         if self._cpu_spillover_enabled:
             logger.debug("TagTask %s using CPU spillover mode", self.id)
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root,
                 self._tagging_workflow.tagger_settings,
                 self._tagging_workflow.undesired_tags,
             )
