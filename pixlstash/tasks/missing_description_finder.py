@@ -27,8 +27,8 @@ logger = get_logger(__name__)
 # How long a failed task (most likely a captioner that cannot load) waits
 # before it is tried again, so the load is not tried on every planner sweep.
 RETRY_AFTER_FAILURE_S = 600.0
-# Failed tasks in a row after which a captioner is not tried again until
-# PixlStash restarts, so one that never loads is not retried for ever.
+# Failed tasks in a row after which a captioner is not tried again until it is
+# resumed or PixlStash restarts, so one that never loads is not retried for ever.
 MAX_FAILED_TRIES = 3
 
 
@@ -53,6 +53,19 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def depends_on(self) -> list[TaskType]:
         return [TaskType.FACE_EXTRACTION, TaskType.TAGGER]
+
+    def resume(self, captioner: str | None = None) -> None:
+        """End a wait before its time: the captioner may load now.
+
+        Args:
+            captioner: The captioner whose wait ends, or None for every one.
+        """
+        with self._claim_lock:
+            for kept in (self._failed_tries, self._waits_until):
+                if captioner is None:
+                    kept.clear()
+                else:
+                    kept.pop(captioner, None)
 
     def find_task(self):
         engine = self._engine_getter()
@@ -131,7 +144,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
         captioner = task.captioner
         will_fail_again = self._will_fail_again(error, captioner)
         if error is None:
-            self._failed_tries.pop(captioner, None)
+            with self._claim_lock:
+                self._failed_tries.pop(captioner, None)
         elif will_fail_again and is_vram_oom(error):
             # No failed try: the captioner may fit once the GPU has more room,
             # so it never ends up waiting for a restart.
@@ -145,16 +159,18 @@ class MissingDescriptionFinder(BaseTaskFinder):
                 RETRY_AFTER_FAILURE_S,
             )
         elif will_fail_again:
-            tries = self._failed_tries.get(captioner, 0) + 1
-            self._failed_tries[captioner] = tries
+            with self._claim_lock:
+                tries = self._failed_tries.get(captioner, 0) + 1
+                self._failed_tries[captioner] = tries
+                wait = RETRY_AFTER_FAILURE_S if tries < MAX_FAILED_TRIES else math.inf
+                self._waits_until[captioner] = time.monotonic() + wait
             if tries < MAX_FAILED_TRIES:
-                wait = RETRY_AFTER_FAILURE_S
                 then = f"tried again in {RETRY_AFTER_FAILURE_S:.0f} s"
             else:
-                wait = math.inf
-                then = "not tried again until PixlStash restarts"
-            with self._claim_lock:
-                self._waits_until[captioner] = time.monotonic() + wait
+                then = (
+                    "not tried again until its settings are saved, its download "
+                    "finishes or PixlStash restarts"
+                )
             logger.warning(
                 "Captioning with %s failed (%s), try %d of %d; it is %s.",
                 captioner,
