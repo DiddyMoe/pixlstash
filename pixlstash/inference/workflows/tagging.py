@@ -183,8 +183,9 @@ class TaggingWorkflow:
         This is the sole staleness key for stored predictions - rows whose
         version differs from the current one are deleted and rewritten - so it
         has to change whenever the numbers do.  Plugin versions are qualified
-        with the plugin name; the built-in PixlStash tagger keeps its bare
-        ``v<n>`` so its existing rows are not orphaned.
+        with the plugin name; the built-in PixlStash tagger's stay bare,
+        ``v<n>-<commit>``. Rows from before the commit was added say ``v<n>``,
+        so they count as another model's.
 
         Args:
             engine_override: Same meaning as in :meth:`active_plugin_name`.
