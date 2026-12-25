@@ -1,3 +1,2 @@
-- JoyCaption captions no longer stop after the first batch on a graphics card with little memory to spare. PixlStash counted the memory of the loaded model a second time, so the next batch waited for room that never came.
-- JoyCaption in BF16 or FP16 now asks for the 16 GB it needs before it starts, if the graphics card and your VRAM limit have room for that. PixlStash counted only half of it.
+- JoyCaption in BF16 or FP16 now asks for the 16 GB it needs before it starts, if the graphics card is large enough for that. PixlStash counted only half of it.
 - When a tagging, face, caption or picture search model runs out of graphics memory several times in a row, PixlStash waits ten minutes before it tries again. Before, it loaded the model again and again without a pause.

@@ -454,7 +454,7 @@ def test_joycaption_charges_for_a_cold_start():
     [
         pytest.param(24_564, None, True, id="24 GB card"),
         pytest.param(16_376, None, False, id="16 GB card"),
-        pytest.param(24_564, 12, False, id="24 GB card limited to 12 GB"),
+        pytest.param(24_564, 12, True, id="24 GB card limited to 12 GB"),
         pytest.param(0, None, False, id="unreadable card"),
     ],
 )
@@ -535,10 +535,12 @@ def test_joycaption_batches_follow_each_other_on_a_12_gb_card(monkeypatch):
 def test_joycaption_goes_on_with_part_of_its_weights_in_system_memory(monkeypatch):
     """BF16 on a 16 GB card: the loader fills the card and leaves about 2.7 GB,
     less than a batch and the safety margin. The first batch ran in that room."""
+    from pixlstash.resources import arbiter as arbiter_module
     from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 
     monkeypatch.setattr(arbiter_fakes, "TOTAL", 16_376)
     arb, card, _ = arbiter_fakes.make(thread=False)
+    monkeypatch.setattr(arbiter_module, "_arbiter", arb)
     plugin = JoyCaptionPlugin()
     batch = plugin.effective_batch_size()
     plugin.setup(device="cuda")

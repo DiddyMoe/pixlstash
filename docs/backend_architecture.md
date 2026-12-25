@@ -2502,9 +2502,9 @@ declared":
   capped at its own batch, to both `estimated_vram_mb` and the
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
-  is billed as before. A plugin's figure may include weights that are already loaded. The
-  incremental charge is then an over-charge: it cannot cause an OOM, but it can hold a
-  batch back on a card with little room left. Florence-2 and JoyCaption leave them out.
+  is billed as before. A plugin whose figure still includes its weights while it is resident
+  is over-charged there, and on a small card its next batch can wait for memory that is
+  already its own.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 

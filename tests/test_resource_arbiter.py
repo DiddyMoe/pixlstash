@@ -466,7 +466,9 @@ def test_light_is_refused_while_heavy_waits_for_memory_but_not_for_a_busy_comfyu
 
 def test_fits_an_idle_card_answers_as_try_light_would_on_one():
     arb, fake, _ = make(thread=False)
-    for limit_gb, most in ((None, budget(TOTAL)), (12, 12 * 1024)):
+    most = budget(TOTAL)
+    # The VRAM limit makes no difference: a lease above it runs alone.
+    for limit_gb in (None, 12):
         arb.set_pixlstash_cap_gb(limit_gb)
         for need, fits in ((most, True), (most + 1, False)):
             lease = arb.try_light("captions", need_mb=need)

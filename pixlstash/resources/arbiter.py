@@ -465,7 +465,8 @@ class ResourceArbiter:
 
     def fits_an_idle_card(self, need_mb: int) -> bool:
         """Whether ``try_light`` could ever grant *need_mb*: on PixlStash's
-        card with nothing else on it, and under the VRAM limit.
+        card with nothing else on it. A lease above the VRAM limit runs alone,
+        so the limit does not count.
 
         False too where the card cannot be measured.
         """
@@ -474,8 +475,6 @@ class ResourceArbiter:
             uuid = self._tenant_device(Tenant.PIXLSTASH)
             reading = next((d for d in self._devices if d.uuid == uuid), None)
             if reading is None or not reading.measurable:
-                return False
-            if self._pixlstash_cap_mb is not None and need_mb > self._pixlstash_cap_mb:
                 return False
             return need_mb <= reading.total_mb - safety_margin_mb(reading.total_mb)
 
