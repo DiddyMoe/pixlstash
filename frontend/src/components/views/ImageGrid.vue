@@ -7666,7 +7666,12 @@ _stackOps.refreshExpandedStacksAfterFetch = refreshExpandedStacksAfterFetch;
 
 const selectedGroupName = ref("");
 
+// Only the newest read writes the name: "Remove from Ada" over another
+// person's pictures names a group the removal does not touch.
+let groupNameRead = 0;
+
 async function updateSelectedGroupName() {
+  const read = ++groupNameRead;
   let name = "";
   if (
     selectionStore.selectedCharacter &&
@@ -7692,7 +7697,7 @@ async function updateSelectedGroupName() {
       console.error("Set fetch failed:", e);
     }
   }
-  selectedGroupName.value = name;
+  if (read === groupNameRead) selectedGroupName.value = name;
 }
 
 watch(
