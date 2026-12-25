@@ -641,6 +641,7 @@ watch(
         >
           <v-switch
             v-model="serverDraft.enabled"
+            aria-label="Enable server"
             color="primary"
             density="compact"
             hide-details
@@ -675,6 +676,7 @@ watch(
               </Tooltip>
               <AppStepper
                 :model-value="String(serverDraft.port)"
+                aria-label="Port"
                 :min="1024"
                 :max="65535"
                 mono
@@ -690,6 +692,7 @@ watch(
           >
             <v-switch
               v-model="serverDraft.ssl"
+              aria-label="Use HTTPS (SSL)"
               color="primary"
               density="compact"
               hide-details
@@ -786,6 +789,7 @@ watch(
       >
         <v-switch
           :model-value="hideToTrayOnClose"
+          aria-label="Hide to tray on close"
           color="primary"
           density="compact"
           hide-details
@@ -801,6 +805,7 @@ watch(
       >
         <v-switch
           :model-value="shellCommand"
+          aria-label="Shell command"
           color="primary"
           density="compact"
           hide-details
@@ -884,6 +889,7 @@ watch(
               type="radio"
               name="gpu-pick"
               value="auto"
+              aria-label="Auto"
               :disabled="gpuBusy"
             />
           </SettingsRow>
@@ -900,6 +906,7 @@ watch(
               type="radio"
               name="gpu-pick"
               :value="gpu.uuid"
+              :aria-label="gpu.name"
               :disabled="!gpu.pickable || gpuBusy"
             />
           </SettingsRow>
