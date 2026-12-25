@@ -2092,6 +2092,7 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        redact_generation_fields(request, pictures)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
         return pictures
@@ -2214,6 +2215,7 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        redact_generation_fields(request, pictures)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
