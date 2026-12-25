@@ -1177,7 +1177,9 @@ describe("Lightbox pinning a face", () => {
       { ...maya(12, 900), likeness: 0.2 },
     ]);
     await stepOn(wrapper);
-    expect(getMock).toHaveBeenCalledWith("/pictures/8/faces?source_face_id=2");
+    expect(getMock).toHaveBeenCalledWith("/pictures/8/faces?source_face_id=2", {
+      signal: expect.any(AbortSignal),
+    });
     expect(at(wrapper, 1000, 150)).toEqual(FRAMED);
     expect(says(wrapper).text()).toBe("Pinned to Maya");
   });

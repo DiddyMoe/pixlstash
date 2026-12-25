@@ -1643,6 +1643,7 @@ import { withRef } from "../../utils/withRef.js";
 import {
   onMounted,
   onUnmounted,
+  onWatcherCleanup,
   ref,
   shallowRef,
   computed,
@@ -7915,7 +7916,7 @@ let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
 
-async function fetchComfyWorkflow(imageId) {
+async function fetchComfyWorkflow(imageId, signal) {
   if (!imageId || !backendUrl.value) return;
   // Cleared before the request, not after it. This component is not rebuilt as
   // the lightbox walks the filmstrip, so leaving the last picture's recipe in
@@ -7926,7 +7927,7 @@ async function fetchComfyWorkflow(imageId) {
   const requestId = (comfyWorkflowRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const data = await getPictureRecipe(imageId, { preflight: false });
+    const data = await getPictureRecipe(imageId, { preflight: false, signal });
     if (comfyWorkflowRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) {
       // The picture went away under the read. `comfyMetadata` was cleared
@@ -7938,6 +7939,7 @@ async function fetchComfyWorkflow(imageId) {
     comfyMetadata.value = recipeForPanel(data);
     recipeTabShown.value = comfyMetadata.value !== null;
   } catch (e) {
+    if (signal?.aborted) return;
     // The recipe read answers 200 for a picture with no recipe, so a 404 here
     // means the picture or its file is gone, which is worth a line.
     console.error("Failed to fetch the picture's recipe:", e);
@@ -7955,8 +7957,13 @@ async function fetchComfyWorkflow(imageId) {
  * @param {string[]} [options.serverRating=[]] - the rating fields (`score`,
  *   `favourite`) to take from the server too. Only the fields an undo or redo
  *   set: everywhere else the local value may be an edit not stored yet.
+ * @param {AbortSignal} [options.signal] - ends the read with the step that
+ *   started it.
  */
-async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
+async function fetchLightboxMetadata(
+  imageId,
+  { serverRating = [], signal } = {},
+) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
   // A newer read of the same picture supersedes this one, so it takes over the
@@ -7986,6 +7993,7 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
+      signal,
     });
     if (metadataRequestId !== requestId) return;
     if (!image.value || image.value.id !== imageId) return;
@@ -8092,6 +8100,7 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     }
     void ensureLightboxFilmstripForImage();
   } catch (e) {
+    if (signal?.aborted) return;
     console.error(`Failed to fetch lightbox metadata for picture ${imageId}:`, e);
     if (metadataRequestId !== requestId) return;
     if (String(image.value?.id) !== String(imageId)) return;
@@ -8100,7 +8109,7 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   }
 }
 
-async function fetchFaceBboxes(imageId) {
+async function fetchFaceBboxes(imageId, signal) {
   if (!imageId || !backendUrl.value) {
     faceBboxes.value = [];
     return;
@@ -8110,6 +8119,7 @@ async function fetchFaceBboxes(imageId) {
   try {
     const faces = await listPictureFaces(imageId, {
       sourceFaceId: facePin.value?.faceId,
+      signal,
     });
     if (faceBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
@@ -8150,6 +8160,7 @@ async function fetchFaceBboxes(imageId) {
       namedFacesOf.value = String(requestedImageId);
     });
   } catch (e) {
+    if (signal?.aborted) return;
     console.error("Error in fetchFaceBboxes:", e);
     faceBboxes.value = [];
     // A pinned face has nothing to wait for here.
@@ -8157,7 +8168,7 @@ async function fetchFaceBboxes(imageId) {
   }
 }
 
-async function fetchDetections(imageId) {
+async function fetchDetections(imageId, signal) {
   if (!imageId || !backendUrl.value) {
     detectionBboxes.value = [];
     return;
@@ -8165,7 +8176,7 @@ async function fetchDetections(imageId) {
   const requestId = (detectionBboxesRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const rows = await listPictureDetections(imageId);
+    const rows = await listPictureDetections(imageId, { signal });
     if (detectionBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
     // The endpoint returns a bare array of detection rows.
@@ -8175,6 +8186,7 @@ async function fetchDetections(imageId) {
         d.frame_index === 0 && Array.isArray(d.bbox) && d.bbox.length === 4,
     );
   } catch (e) {
+    if (signal?.aborted) return;
     console.error("Error in fetchDetections:", e);
     if (detectionBboxesRequestId !== requestId) return;
     detectionBboxes.value = [];
@@ -8579,10 +8591,13 @@ watch(
       stopVideoCopy();
       fullImageErrorSrc.value = "";
       scheduleLightboxDimsUpdate();
-      fetchFaceBboxes(newId);
-      fetchDetections(newId);
-      fetchLightboxMetadata(newId);
-      fetchComfyWorkflow(newId);
+      // Stepping on, or closing, abandons this picture's reads.
+      const controller = new AbortController();
+      onWatcherCleanup(() => controller.abort());
+      fetchFaceBboxes(newId, controller.signal);
+      fetchDetections(newId, controller.signal);
+      fetchLightboxMetadata(newId, { signal: controller.signal });
+      fetchComfyWorkflow(newId, controller.signal);
     } else {
       faceBboxes.value = [];
       detectionBboxes.value = [];
