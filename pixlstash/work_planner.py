@@ -63,7 +63,8 @@ class WorkPlanner:
         reference_folder_mount_points=None,
         *,
         library_picture_path,
-        own_folders=None,
+        open_picture=None,
+        root_refusal=None,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -130,7 +131,8 @@ class WorkPlanner:
             path_mapper=effective_path_mapper,
             image_root=image_root,
             revoke_removed=revoke_share_links,
-            own_folders=own_folders,
+            open_picture=open_picture,
+            root_refusal=root_refusal,
         )
 
         return {
