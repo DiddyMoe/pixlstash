@@ -9,8 +9,8 @@ to NULL and computed again as after 0165. A picture without caption files keeps
 its hash: these columns count as empty in the digest, which is what they are on
 its row. Data-only; no schema change.
 
-Revision ID: 0174_reset_metadata_hash_caption_files
-Revises: 0173_add_undesired_tags
+Revision ID: 0175_reset_metadata_hash_caption_files
+Revises: 0174_add_tag_source
 Create Date: 2026-12-23 00:00:00.000000
 
 """
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0174_reset_metadata_hash_caption_files"
-down_revision: Union[str, None] = "0173_add_undesired_tags"
+revision: str = "0175_reset_metadata_hash_caption_files"
+down_revision: Union[str, None] = "0174_add_tag_source"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

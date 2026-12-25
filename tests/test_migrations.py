@@ -2802,6 +2802,10 @@ _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 _COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "undesired_tags")}
+_COLUMNS_ADDED_AFTER_0156 |= {
+    ("tag", "source"),
+    ("tag_suggestion", "removed_tag_source"),
+}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3207,7 +3211,7 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-def test_0174_clears_the_metadata_hash_of_a_picture_with_caption_files():
+def test_0175_clears_the_metadata_hash_of_a_picture_with_caption_files():
     """The hash leaves out the names and times of caption files, so a hash that
     covers them is cleared. Any other picture still matches its snapshots."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3228,8 +3232,7 @@ def test_0174_clears_the_metadata_hash_of_a_picture_with_caption_files():
                     conn, "picture", file_path=name, metadata_hash="ab" * 32, **mark
                 )
             conn.execute(
-                "UPDATE alembic_version "
-                "SET version_num = '0172_update_saved_freckle_rules'"
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
             )
             conn.commit()
 
@@ -3331,3 +3334,38 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert layer["draw"]["nose_scatter"]["parts"] == parts
     assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
     assert rows == {name: text for name, (_, text) in kept.items()}
+
+
+def test_0174_adds_tag_source_to_a_populated_vault():
+    """The columns arrive with every existing tag as NULL (no backfill), the
+    downgrade drops them, and a re-run is a no-op."""
+    previous = "0173_add_undesired_tags"
+
+    def present_columns(conn, table="tag"):
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "source" not in present_columns(conn)
+            assert "removed_tag_source" not in present_columns(conn, "tag_suggestion")
+            insert_minimal_row(conn, "picture", id=1, file_path="tagged.png")
+            insert_minimal_row(conn, "tag", picture_id=1, tag="typed")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT tag, source FROM tag").fetchall() == [
+                ("typed", None)
+            ]
+            assert "removed_tag_source" in present_columns(conn, "tag_suggestion")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
