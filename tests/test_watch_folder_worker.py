@@ -2211,6 +2211,30 @@ def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
     assert outside == file_path
 
 
+def test_a_link_named_after_the_full_file_name_counts_beside_a_name_partner(tmp_path):
+    """``photo.png.txt`` is a caption file of ``photo.png`` only when another
+    file is called ``photo`` too. Wrong if it leads outside unnoticed then, or
+    keeps a picture out that would not have read it."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    (root / "notes.txt").write_text("Private notes kept outside the folder.")
+    picture = watch / "photo.png"
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(picture)
+    link = watch / "photo.png.txt"
+    try:
+        link.symlink_to(root / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    def outside():
+        return WatchFolderImportTask._input_outside_folder(str(picture), str(watch))
+
+    assert outside() is None
+    (watch / "photo.mov").write_bytes(b"video")
+    assert outside() == str(link)
+
+
 @pytest.mark.parametrize("moment", ["read", "check"])
 @pytest.mark.parametrize("link", _FOLDER_LINKS)
 @pytest.mark.parametrize("swapped", ["above", "above/watch", "above/watch/sub"])

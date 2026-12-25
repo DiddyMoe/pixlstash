@@ -20,6 +20,7 @@ from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
     attach_sidecars,
+    has_same_name_media,
     known_sidecar_paths,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -214,10 +215,14 @@ class WatchFolderImportTask(BaseTask):
         """
         if not _resolves_within(file_path, folder):
             return file_path
-        for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
-            for sidecar in known_sidecar_paths(file_path, sidecar_type):
-                if not _resolves_within(sidecar, folder):
-                    return sidecar
+        extensions = [""]
+        if has_same_name_media(file_path):
+            extensions.append(os.path.splitext(file_path)[1])
+        for own_ext in extensions:
+            for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
+                for sidecar in known_sidecar_paths(file_path, sidecar_type, own_ext):
+                    if not _resolves_within(sidecar, folder):
+                        return sidecar
         return None
 
     def _run_task(self):

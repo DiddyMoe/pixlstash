@@ -6,7 +6,7 @@ import re
 from collections.abc import Collection, Mapping
 
 from sqlalchemy import delete
-from sqlmodel import Session, select
+from sqlmodel import Session, or_, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import (
@@ -23,8 +23,10 @@ from pixlstash.utils.caption_file_utils import (
     DEFAULT_TAGS_SUFFIX,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    CaptionOwners,
     changed_since_recorded,
     get_sidecar_mtime,
+    has_same_name_media,
     parse_caption_tags,
     read_caption_text,
     recorded_sidecar,
@@ -306,6 +308,49 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     return rf, image_path, folder, tags_suffix, description_suffix
 
 
+def caption_owners(
+    session: Session, image_root: str, picture, image_path: str
+) -> CaptionOwners:
+    """Whose caption files are whose between *picture* and the ones it shares
+    a name with.
+
+    Args:
+        session: The vault session *picture* belongs to.
+        image_root: The library folder managed pictures are stored under.
+        picture: The Picture whose caption files are about to be used.
+        image_path: The absolute path of its file.
+    """
+    from pixlstash.db_models import Picture
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    pictures = {}
+    if has_same_name_media(image_path):
+        stem = os.path.splitext(picture.file_path)[0]
+        rows = session.exec(
+            select(
+                Picture.id,
+                Picture.file_path,
+                Picture.deleted,
+                Picture.tags_file,
+                Picture.tags_file_mtime,
+                Picture.description_file,
+                Picture.description_file_mtime,
+            ).where(
+                Picture.id != picture.id,
+                or_(
+                    Picture.file_path.startswith(f"{stem}.", autoescape=True),
+                    Picture.file_path == stem,
+                ),
+            )
+        ).all()
+        pictures = {
+            ImageUtils.resolve_picture_path(image_root, row.file_path): row
+            for row in rows
+        }
+    pictures[image_path] = picture
+    return CaptionOwners(pictures)
+
+
 def read_in_outside_description(server, pic_id: int) -> bool:
     """Read in a description file edited outside PixlStash since it was recorded.
 
@@ -330,7 +375,10 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         owner = _sidecar_owner(server, session, pic_db)
         if owner is None or not owner[0].sync_descriptions:
             return False
-        recorded = recorded_sidecar(owner[1], pic_db.description_file)
+        own, _ = caption_owners(
+            session, server.vault.image_root, pic_db, owner[1]
+        ).own_sidecar(pic_db, owner[1], SIDECAR_TYPE_DESCRIPTION, owner[4])
+        recorded = recorded_sidecar(owner[1], own)
         if not recorded or not changed_since_recorded(
             recorded, pic_db.description_file_mtime
         ):
@@ -386,6 +434,8 @@ def sync_picture_sidecar(
       the caller edited tags, such a tags file is read in first, as the scan
       reads it, and the edit is applied over it: the *edited_tags* follow the
       picture, every other tag follows the file.
+    - Nor is the sidecar of another picture with the same name: this one's
+      captions then go under its full file name (`CaptionOwners`).
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
 
@@ -430,13 +480,17 @@ def sync_picture_sidecar(
         if owner is None:
             return fresh_tags
         rf, image_path, folder, tags_suffix, description_suffix = owner
+        owners = caption_owners(session, server.vault.image_root, pic_db, image_path)
 
         dirty = False
 
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
         if rf.sync_tags:
-            recorded = recorded_sidecar(image_path, pic_db.tags_file)
+            own, own_ext = owners.own_sidecar(
+                pic_db, image_path, SIDECAR_TYPE_TAGS, tags_suffix
+            )
+            recorded = recorded_sidecar(image_path, own)
             if (
                 edited_tags
                 and recorded
@@ -499,9 +553,10 @@ def sync_picture_sidecar(
                 image_path,
                 SIDECAR_TYPE_TAGS,
                 tags_suffix,
-                pic_db.tags_file,
+                own,
                 pic_db.tags_file_mtime,
                 bool(current_tags),
+                own_ext,
             )
             new_mtime = (
                 write_sidecar(target, ", ".join(current_tags), folder)
@@ -515,13 +570,17 @@ def sync_picture_sidecar(
 
         if rf.sync_descriptions:
             description = description_caption_content(pic_db.description)
+            own, own_ext = owners.own_sidecar(
+                pic_db, image_path, SIDECAR_TYPE_DESCRIPTION, description_suffix
+            )
             target = writeback_target(
                 image_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 description_suffix,
-                pic_db.description_file,
+                own,
                 pic_db.description_file_mtime,
                 bool(description),
+                own_ext,
             )
             new_mtime = (
                 write_sidecar(target, description, folder)

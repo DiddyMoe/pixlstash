@@ -38,6 +38,7 @@ from pixlstash.utils.caption_file_utils import (
     REPLACEMENT_CHARACTER,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    CaptionOwners,
     attach_sidecars,
     detect_folder_suffixes,
     get_sidecar_mtime,
@@ -890,6 +891,10 @@ class ReferenceFolderScanTask(BaseTask):
             removed_paths -= moved_paths.keys()
             new_paths -= set(moved_paths.values())
 
+        # Before the removals: a removed picture's caption file can still be
+        # there, and is not one of the picture it shared a name with.
+        owners = CaptionOwners(existing_by_path)
+
         # --- Handle removed files ---
         removed_ids: list[int] = []
         if removed_paths:
@@ -1133,11 +1138,19 @@ class ReferenceFolderScanTask(BaseTask):
                 # Don't touch sidecar data for removed/scrapheap pictures.
                 continue
             update: dict = {"pic_id": pic.id}
+            own = {
+                sidecar_type: owners.own_sidecar(pic, file_path, sidecar_type, suffix)
+                for sidecar_type, suffix in (
+                    (SIDECAR_TYPE_TAGS, self._tags_suffix),
+                    (SIDECAR_TYPE_DESCRIPTION, self._description_suffix),
+                )
+            }
             self._reconcile_sidecar(
                 update,
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
+                own=own[SIDECAR_TYPE_TAGS],
                 stored_path=pic.tags_file,
                 stored_mtime=pic.tags_file_mtime,
                 sync=sync_tags,
@@ -1148,6 +1161,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
+                own=own[SIDECAR_TYPE_DESCRIPTION],
                 stored_path=pic.description_file,
                 stored_mtime=pic.description_file_mtime,
                 sync=sync_descriptions,
@@ -1158,6 +1172,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 pic,
                 tags_by_pic.get(pic.id, []),
+                own=own,
                 sync_tags=sync_tags,
                 sync_descriptions=sync_descriptions,
             )
@@ -1377,6 +1392,7 @@ class ReferenceFolderScanTask(BaseTask):
         sidecar_type: str,
         suffix: str | None,
         *,
+        own: tuple[str | None, str],
         stored_path: str | None,
         stored_mtime: float | None,
         sync: bool,
@@ -1397,6 +1413,9 @@ class ReferenceFolderScanTask(BaseTask):
         picture is not the tag set. A file that will not open is left for the
         next pass rather than imported as empty, and an empty file other than
         the one the picture tracks is nothing to import, not a cleared caption.
+
+        *own* is what `CaptionOwners.own_sidecar` says of the picture. A
+        recorded file that is another picture's is neither read nor written.
         """
         if self._is_root and not sync:
             return
@@ -1404,9 +1423,17 @@ class ReferenceFolderScanTask(BaseTask):
         path_key = "tags_file" if is_tags else "description_file"
         mtime_key = "tags_file_mtime" if is_tags else "description_file_mtime"
 
+        own_path, own_ext = own
+        if own_path != stored_path:
+            # The record stays: with it, a file its owner leaves behind is not
+            # read in here as a new one.
+            stored_path = stored_mtime = None
+
         current_path = recorded_sidecar(
             file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
+        ) or resolve_typed_sidecar(
+            file_path, sidecar_type, suffix, self._resolved_path, own_ext=own_ext
+        )
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
@@ -1444,7 +1471,7 @@ class ReferenceFolderScanTask(BaseTask):
 
         # Export: create the file from the database when there is content to write.
         if sync and export_content:
-            target = writeback_path(file_path, sidecar_type, suffix, None)
+            target = writeback_path(file_path, sidecar_type, suffix, None, own_ext)
             if target is None:
                 return
             new_mtime = write_sidecar(target, export_content, self._resolved_path)
@@ -1459,6 +1486,7 @@ class ReferenceFolderScanTask(BaseTask):
         pic: Picture,
         tags: list[str],
         *,
+        own: dict[str, tuple[str | None, str]],
         sync_tags: bool,
         sync_descriptions: bool,
     ) -> None:
@@ -1467,7 +1495,8 @@ class ReferenceFolderScanTask(BaseTask):
         Only for a recorded file `_reconcile_sidecar` had nothing to do for:
         one that changed is read in whole instead. A caption the owner edited
         while it was damaged was kept out of its file (`write_sidecar`), so a
-        synced one is queued to be written once it is applied.
+        synced one is queued to be written once it is applied, unless the file
+        is another picture's (*own*, `CaptionOwners.own_sidecar` by kind).
         """
         for sidecar_type, stored_path, content, sync, restore, new_key in (
             (
@@ -1497,7 +1526,9 @@ class ReferenceFolderScanTask(BaseTask):
                 continue
             update[new_key], edited = restored
             update["file_path"] = file_path
-            update.setdefault("restored", {})[sidecar_type] = edited and sync
+            update.setdefault("restored", {})[sidecar_type] = (
+                edited and sync and own[sidecar_type][0] == stored_path
+            )
 
     def _write_restored_captions(self, pic_db: Picture, update: dict) -> None:
         """Write the captions `_restore_misread_captions` queued for *pic_db*.
