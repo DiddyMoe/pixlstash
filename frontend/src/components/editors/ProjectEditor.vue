@@ -12,6 +12,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import { errorDetail } from "../../utils/apiError";
+import { changedFields } from "../../utils/changedFields";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -35,6 +36,13 @@ const saving = ref(false);
 const deleting = ref(false);
 const error = ref(null);
 
+const fields = () => ({
+  name: name.value.trim(),
+  description: description.value.trim(),
+});
+// The form as it was filled, to send only what the person changed.
+let opened = {};
+
 watch(
   () => props.open,
   (isOpen) => {
@@ -42,6 +50,7 @@ watch(
       name.value = props.project?.name ?? "";
       description.value = props.project?.description ?? "";
       error.value = null;
+      opened = fields();
     }
   },
   { immediate: true },
@@ -56,13 +65,8 @@ async function save() {
   error.value = null;
   try {
     if (props.project?.id) {
-      await updateProject(
-        props.project.id,
-        {
-          name: name.value.trim(),
-          description: description.value.trim() || null,
-        },
-      );
+      // An emptied description goes as "": the server reads null as unchanged.
+      await updateProject(props.project.id, changedFields(opened, fields()));
       emit("saved", null);
     } else {
       const created = await createProject(
