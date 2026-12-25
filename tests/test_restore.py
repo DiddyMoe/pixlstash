@@ -970,9 +970,9 @@ def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
 def test_a_restore_that_cannot_read_the_reference_folders_does_not_quote_the_query(
     server,
 ):
-    """The restore's 500 and its preview's warning say the reference folders
-    could not be read: the database error, with its SQL statement, goes to the
-    server log only."""
+    """The restore's 500, its preview's warning and the two reads of the
+    reference folders say that the database failed: the error itself, with its
+    SQL statement, goes to the server log only."""
     from fastapi.testclient import TestClient
 
     _create_file(server, "roots_unreadable.jpg")
@@ -1002,6 +1002,8 @@ def test_a_restore_that_cannot_read_the_reference_folders_does_not_quote_the_que
         restore = owner.post(
             f"/api/v1/snapshots/{cp.id}/restore", json={"dry_run": True}
         )
+        with pytest.raises(LibraryRootsUnavailable) as roots:
+            server.vault.reference_folder_roots()
         with pytest.raises(LibraryRootsUnavailable) as mounts:
             server.vault.reference_folder_mount_points()
     finally:
@@ -1021,10 +1023,18 @@ def test_a_restore_that_cannot_read_the_reference_folders_does_not_quote_the_que
     assert (
         restore.status_code,
         restore.json()["detail"],
+        str(roots.value),
         str(mounts.value),
         len(computation_errors),
         [w for w in computation_errors if "reference_folder" in w],
-    ) == (500, expected, expected, 1, [])
+    ) == (
+        500,
+        "The library database failed this request. The server log says why.",
+        expected,
+        expected,
+        1,
+        [],
+    )
 
 
 def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):
