@@ -1559,7 +1559,7 @@ PixlStash, a ComfyUI on the same machine and (later) AI-toolkit do not fit in on
 5. **LIGHT** is refused while a heavy lease on its device waits *for memory* (`vram`, `ram`, `exclusive_held`) - not while one waits for a busy ComfyUI, which LIGHT cannot help. URGENT and `submit_and_wait` tasks are fit-checked only.
 6. **ComfyUI must be ours to fill.** A ComfyUI lease waits (`comfyui_busy`) while ComfyUI's `/queue` holds a prompt PixlStash did not submit (a different `client_id` than `RUN_CLIENT_ID`).
 7. **RAM** is checked for leases that state `ram_mb` (training, later).
-8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. ComfyUI is not limited by it.
+8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. A task that needs more than the cap by itself (JoyCaption at the default cap of a 16 GB card) is granted while no other PIXLSTASH lease is held, if the card has the room. ComfyUI is not limited by it.
 
 A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at a time (`unmeasurable`) and LIGHT freely.
 
