@@ -145,6 +145,74 @@ describe("the pinned person block", () => {
   });
 });
 
+// The Person picker says what an assignment did (F1). A picture scanned with no
+// face is not assigned, so the picker must not say it was, and must not tell
+// the host it was (the Unassigned view would drop its tile).
+describe("assigning pictures to a person", () => {
+  async function assignToWren(answer) {
+    addCharacterFaces.mockResolvedValueOnce({
+      status: "success",
+      character_id: 7,
+      face_ids: [],
+      assigned_picture_ids: [],
+      pending_picture_ids: [],
+      no_face_picture_ids: [],
+      ...answer,
+    });
+    const wrapper = mount(AddToEntityControl, {
+      props: {
+        type: "character",
+        subjectIds: ["10", "11"],
+        backendUrl: "http://x",
+      },
+      global: { stubs: { "v-icon": true, Tooltip: true, teleport: true } },
+      attachTo: document.body,
+    });
+    await wrapper.find(".ate-btn").trigger("click");
+    await flushPromises();
+    const wren = wrapper
+      .findAll(".ate-item")
+      .find((row) => row.find(".ate-item-name").text() === "Wren");
+    await wren.trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("says no face was found when no picture had one", async () => {
+    const wrapper = await assignToWren({ no_face_picture_ids: [10, 11] });
+    expect(wrapper.find(".ate-status").text()).toBe(
+      "No face found in these 2 pictures",
+    );
+    expect(wrapper.emitted("added")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("counts the pictures that joined when some had no face", async () => {
+    const wrapper = await assignToWren({
+      face_ids: [5],
+      assigned_picture_ids: [10],
+      no_face_picture_ids: [11],
+      left_out_picture_ids: [11],
+    });
+    expect(wrapper.find(".ate-status").text()).toBe(
+      "Assigned 1 of 2 to Wren; 1 has no face",
+    );
+    expect(wrapper.emitted("added")).toEqual([
+      [{ characterId: 7, pictureIds: ["10"] }],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("counts a picture still waiting for face detection as assigned", async () => {
+    const wrapper = await assignToWren({ pending_picture_ids: [10, 11] });
+    expect(wrapper.find(".ate-status").text()).toBe("Assigned to Wren");
+    expect(wrapper.emitted("added")).toEqual([
+      [{ characterId: 7, pictureIds: ["10", "11"] }],
+    ]);
+    wrapper.unmount();
+  });
+});
+
 // The server records each write, and the action receipt narrates it with Undo.
 // The control's own "Added to …" line was a second notice for the same action.
 describe("one notice for one write", () => {
@@ -180,7 +248,10 @@ describe("one notice for one write", () => {
   });
 
   it("assigns to a person without a line of its own", async () => {
-    addCharacterFaces.mockResolvedValueOnce({});
+    addCharacterFaces.mockResolvedValueOnce({
+      face_ids: [5],
+      assigned_picture_ids: [10],
+    });
     const wrapper = mount(AddToEntityControl, {
       props: { type: "character", subjectIds: ["10"], backendUrl: "http://x" },
       global: { stubs: { "v-icon": true, Tooltip: true, teleport: true } },
