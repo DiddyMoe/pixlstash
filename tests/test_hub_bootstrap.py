@@ -5,6 +5,7 @@ login still works, share links survive, the library they already had becomes
 library 1, and a lost hub costs preferences rather than pictures.
 """
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -1853,7 +1854,10 @@ class TestTheRecoveryReport:
         assert "docker exec" not in text
         assert all(line.strip().startswith(one_off) for line in commands)
 
-        # What the one-off container runs acts on this server's own hub.
+        # What the one-off container runs acts on this server's own hub. By then
+        # the start that failed has ended and let go of it.
+        del raised
+        gc.collect()
         activate = next(line for line in commands if "libraries activate" in line)
         arguments = activate.strip().removeprefix(one_off).removesuffix("(Kept)")
         assert cli.main(shlex.split(arguments)) == 0
