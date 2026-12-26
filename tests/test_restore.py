@@ -39,7 +39,7 @@ from pixlstash.db_models.picture_likeness import (
 )
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_stack import PictureStack
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
@@ -1881,7 +1881,11 @@ def test_restore_resource_picture_copies_every_column_of_its_dependents(server):
                 "features": b"\x01\x02",
                 "model_pack": "auraface",
             },
-            Tag: {"picture_id": pic.id, "tag": "every_column"},
+            Tag: {
+                "picture_id": pic.id,
+                "tag": "every_column",
+                "source": TAG_SOURCE_HUMAN,
+            },
             PictureSetMember: {
                 "set_id": picture_set.id,
                 "picture_id": pic.id,
