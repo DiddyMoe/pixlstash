@@ -1489,6 +1489,7 @@ def test_the_gpu_setting_is_advised_only_when_the_cpu_was_configured(
     class _SlowCpuWorkflow(_PluginWorkflow):
         _engine = SimpleNamespace(device="cpu")
         tagger_settings = {}
+        undesired_tags = ()
 
         def tag_images(self, image_paths, out_raw_scores=None, **kwargs):
             clock.now += 60
