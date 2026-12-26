@@ -26,6 +26,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 from sqlalchemy.engine import URL
+from sqlmodel import Session
 
 from pixlstash import schema_compat
 from pixlstash.database import (
@@ -37,6 +38,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.operation_log_service import turn_picture_row
 from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.services.scrapheap_service import (
     file_is_the_row_picture,
@@ -71,11 +73,14 @@ _LOCATION_COLUMNS = (
     *CAPTION_MARK_COLUMNS,
 )
 
+# What turning a picture writes on its row about the file.
+_TURN_COLUMNS = ("orientation", "size_bytes")
+
 
 def _read_locations(connection) -> tuple[dict[int, dict], dict[int, dict]]:
     """Every picture's identity and location, and every reference folder, by id."""
     picture = Picture.__table__
-    columns = ("id", *PICTURE_IDENTITY_FIELDS, *_LOCATION_COLUMNS)
+    columns = ("id", *PICTURE_IDENTITY_FIELDS, *_LOCATION_COLUMNS, *_TURN_COLUMNS)
     pictures, folders = (
         {row["id"]: dict(row) for row in connection.execute(query).mappings()}
         for query in (
@@ -123,6 +128,23 @@ def _bring_folder(
         )
     folders[live["id"]] = live
     return True
+
+
+def _turn_rows(connection, turned: dict[int, dict]) -> None:
+    """Turn the copy's pictures the way their files are turned now.
+
+    Args:
+        connection: Open transaction on the scratch copy.
+        turned: The live rows of the pictures turned since the snapshot, by id.
+    """
+    with Session(connection) as session:
+        for pic_id, live in turned.items():
+            picture = session.get(Picture, pic_id)
+            turn_picture_row(session, picture, picture.orientation, live["orientation"])
+            picture.pixel_sha = live["pixel_sha"]
+            picture.size_bytes = live["size_bytes"]
+            picture.metadata_hash = None
+        session.commit()
 
 
 def _take_live(connection, snap: dict, live: dict, columns: tuple[str, ...]) -> None:
@@ -403,6 +425,10 @@ class SchemaUpgradeMixin:
         older time stamp from the snapshot, the next scan would read it as an
         edit made outside, over the restored tags or description.
 
+        A picture turned since the snapshot stays turned: the turn is in the
+        file, which a restore does not write. The older row's boxes are turned
+        to match it.
+
         Args:
             snapshot_path: The upgraded scratch copy.
             installs_folders: True for a full restore and its preview, where the
@@ -500,6 +526,14 @@ class SchemaUpgradeMixin:
                     .where(folder.c.id.in_(protected - {None}))
                     .values(allow_delete_file=False)
                 )
+                turned = {
+                    pid: live
+                    for pid, live in same.items()
+                    if live["orientation"]
+                    and pictures[pid]["orientation"]
+                    and live["orientation"] != pictures[pid]["orientation"]
+                }
+                _turn_rows(connection, turned)
         finally:
             engine.dispose()
         if followed:
