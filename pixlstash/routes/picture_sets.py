@@ -293,6 +293,19 @@ def _building_run_keys(building) -> list[str]:
     )
 
 
+def _live_picture_ids(session: Session, picture_ids: list[int]) -> set[int]:
+    """The ids in *picture_ids* of pictures that exist and are not in the
+    Scrapheap, in one read whatever the list's length."""
+    return set(
+        session.exec(
+            select(Picture.id).where(
+                Picture.id.in_(scope_id_subquery(session, picture_ids)),
+                Picture.deleted.is_(False),
+            )
+        ).all()
+    )
+
+
 def _in_scope_stack_mates(
     session: Session,
     ids: list[int],
@@ -2301,13 +2314,11 @@ def create_router(server) -> APIRouter:
                     )
                 ).all()
             )
+            live = _live_picture_ids(session, picture_ids)
             added = 0
             added_ids: list[int] = []
             for pic_id in picture_ids:
-                if pic_id in existing:
-                    continue
-                pic = session.get(Picture, pic_id)
-                if not pic or pic.deleted:
+                if pic_id in existing or pic_id not in live:
                     continue
                 session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))
                 added_ids.append(pic_id)
@@ -2403,11 +2414,10 @@ def create_router(server) -> APIRouter:
             )
             # Sets are atomic for stacks: keep every member of any stack together.
             picture_ids = expand_picture_ids_to_stacks(session, picture_ids)
-            member_ids: list[int] = []
-            for pic_id in dict.fromkeys(picture_ids):
-                pic = session.get(Picture, pic_id)
-                if pic and not pic.deleted:
-                    member_ids.append(pic_id)
+            live = _live_picture_ids(session, picture_ids)
+            member_ids = [
+                pic_id for pic_id in dict.fromkeys(picture_ids) if pic_id in live
+            ]
             existing_members = session.exec(
                 select(PictureSetMember).where(PictureSetMember.set_id == set_id)
             ).all()
