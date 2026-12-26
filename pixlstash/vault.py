@@ -822,14 +822,16 @@ class Vault:
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
         self._task_runner.start()
+        # Before the planner, whose finders set watches: watchdog never starts a
+        # watch that is set while its observer is starting.
+        self._ref_folder_watcher.start()
+        if self._model_folder_watcher is not None:
+            self._model_folder_watcher.start()
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
         self._arbiter.add_listener(self._on_resource_lease)
         self._arbiter.set_suspender(self._queue_cuda_suspend)
-        self._ref_folder_watcher.start()
         self._start_existing_folder_watches()
-        if self._model_folder_watcher is not None:
-            self._model_folder_watcher.start()
         # Reconcile before the training worker starts: a trainer that survived a
         # restart is re-attached (or finalized, if it died) before the worker can
         # claim a queued job and ask the arbiter for the card. The yielder is
@@ -1389,7 +1391,7 @@ class Vault:
         try:
             resolved = effective_mapper.resolve(folder_path)
             if renew:
-                self._ref_folder_watcher.unwatch_folder(folder_id)
+                self._ref_folder_watcher.unwatch_folder(folder_id, keep_pending=True)
             self._ref_folder_watcher.watch_folder(folder_id, resolved)
         except Exception as exc:
             logger.warning(

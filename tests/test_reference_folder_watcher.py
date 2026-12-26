@@ -306,3 +306,29 @@ def test_the_rescan_is_told_every_file_that_changed():
     watcher._schedule_rescan(5, "/refs/b.png")
     assert called.wait(timeout=5)
     assert calls == [(5, {"/refs/a.png", "/refs/b.png"})]
+
+
+def test_a_renewed_watch_still_reports_what_the_old_one_saw(tmp_path):
+    """A folder whose drive is back gets a new watch. A picture edited just
+    before that is hashed again only if its change is still reported."""
+    calls: list = []
+    called = threading.Event()
+
+    def on_folder_changed(folder_id, paths):
+        calls.append((folder_id, paths))
+        called.set()
+
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=on_folder_changed, debounce_s=0.5
+    )
+    watcher._observer = _LockedObserver()
+    watcher.watch_folder(5, str(tmp_path))
+    watcher._schedule_rescan(5, "/refs/a.png")
+
+    watcher.unwatch_folder(5, keep_pending=True)
+    watcher.watch_folder(5, str(tmp_path))
+
+    assert len(watcher._observer.unscheduled) == 1
+    assert watcher.watched_ids() == {5}
+    assert called.wait(timeout=5), "the change went with the old watch"
+    assert calls == [(5, {"/refs/a.png"})]

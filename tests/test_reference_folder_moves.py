@@ -2160,9 +2160,9 @@ class _RecordingWatcher:
     def watch_folder(self, folder_id, path):
         self.watched.append((folder_id, path))
 
-    def unwatch_folder(self, folder_id):
+    def unwatch_folder(self, folder_id, keep_pending=False):
         # With how many watches were set by then, so a test sees the order.
-        self.unwatched.append((folder_id, len(self.watched)))
+        self.unwatched.append((folder_id, len(self.watched), keep_pending))
 
 
 def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
@@ -2204,7 +2204,9 @@ def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
         assert not scan_offered(ReferenceFolderStatus.ACTIVE)
         os.mkdir(folder_dir)
         assert scan_offered(ReferenceFolderStatus.MOUNT_ERROR)
-        assert watcher.unwatched == [(folder_id, 1)], "the old watch goes first"
+        assert watcher.unwatched == [(folder_id, 1, True)], (
+            "the old watch goes first, and the changes it saw are still reported"
+        )
         assert watcher.watched == [watch, watch]
     finally:
         # Not left due, or a later test's finder would take this folder first.

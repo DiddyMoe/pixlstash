@@ -7263,7 +7263,9 @@ and updates `file_path` on the existing row instead.
   not enter.
   The system drops a folder's watch when its drive goes, and start-up sets none
   on a folder it cannot reach. So the finder asks `Vault.watch_reference_folder`
-  for a new watch before the first scan of a folder that was unreachable.
+  for a new watch before the first scan of a folder that was unreachable. The
+  changes the old watch saw are still reported. Both watchers start before the
+  planner, whose finders set watches.
   A row in the scrapheap is left alone, checked at the write: Delete forever
   removes a reference-folder file only while it matches the row's `pixel_sha`,
   so a file saved over a binned one is kept.
@@ -13562,8 +13564,9 @@ hub finder registered in `vault.py`) now keeps every scanned folder
 - **When its watch comes up.** The finder sets the watches up itself, on each
   check, and a folder whose watch has just been set is due: whatever changed
   before the watch existed has no event. That is every folder at start-up (an
-  edit made while PixlStash was closed), a drive that was unplugged and is back,
-  and a folder in the second after it was added, before its watch was set
+  edit made while PixlStash was closed), a drive that was unplugged and is back
+  (each check ends the watch of a folder that is gone, since the system tells
+  nobody), and a folder in the second after it was added, before its watch was set
   (registration wakes the planner so that second is short).
 - **On a timer.** PixlStash's own roots (its downloads, InsightFace, the
   HuggingFace cache) are re-declared from their index rather than walked
