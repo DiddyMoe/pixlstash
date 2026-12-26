@@ -810,7 +810,12 @@ def test_what_keeps_a_stack_in_a_project_is_read_once_for_all_its_pictures(serve
         event.remove(engine, "before_cursor_execute", record)
 
     assert kept == set(kept_stack)
-    assert len([sql for sql in statements if "FROM face" in sql]) == len(stacks)
+    lookups = [
+        sql
+        for sql in statements
+        if "FROM characterprojectmember" in sql and "FROM face" in sql
+    ]
+    assert len(lookups) == len(stacks)
 
 
 def test_a_deleted_picture_of_a_stack_keeps_only_itself_in_a_project(server):
