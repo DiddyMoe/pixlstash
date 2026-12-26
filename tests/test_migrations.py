@@ -2802,6 +2802,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 _COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "undesired_tags")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "mount_points")}
 _COLUMNS_ADDED_AFTER_0156 |= {
     ("tag", "source"),
     ("tag_suggestion", "removed_tag_source"),
