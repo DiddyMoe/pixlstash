@@ -75,6 +75,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
     TagPrediction,
+    is_tag_sentinel,
 )
 from pixlstash.db_models.operation import (
     STATUS_APPLIED,
@@ -128,6 +129,12 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 FACET_TAGS = "tags"
+# Who added each tag (``Tag.source``), ``{tag: source}`` for the rows that have
+# one. A row missing from the map has no source. Its own facet, beside the tag
+# names, so a confirm that only turns a tagger's tag into the person's is undone
+# too, and so a row written before it existed is read back with no source. A
+# value of ``None`` means the picture did not exist on that side.
+FACET_TAG_SOURCES = "tag_sources"
 FACET_TAG_PREDICTIONS = "tag_predictions"
 FACET_DESCRIPTION = "description"
 FACET_SCORE = "score"
@@ -143,6 +150,10 @@ FACET_STACK = "stack"
 # out, which the restore rebuilds (:func:`_resequence_stacks`). A stack value
 # without it is written back as stored, as every older row is; older builds
 # read only ``id``, ``name`` and ``position`` and ignore it.
+# A cleared duplicate group's operation also keeps a copy of its verdict here,
+# under ``"dedup_verdict"`` in one picture's stack value
+# (``dedup_verdict_service._with_verdict``). A reader of stack values must
+# expect and skip keys it does not know.
 STACK_RESEQUENCE = "resequence"
 FACET_DELETED = "deleted"
 # The EXIF orientation tag, 1-8 (§21.5). The only facet whose applier writes a
@@ -160,6 +171,7 @@ FACET_LOCATION = "location"
 
 FACETS = (
     FACET_TAGS,
+    FACET_TAG_SOURCES,
     FACET_TAG_PREDICTIONS,
     FACET_DESCRIPTION,
     FACET_SCORE,
@@ -227,6 +239,7 @@ HIGH_SCORE = 4
 # refresh the sidebar counts.
 _FACET_EVENTS = {
     FACET_TAGS: (EventType.CHANGED_TAGS, EventType.CHANGED_PICTURES),
+    FACET_TAG_SOURCES: (EventType.CHANGED_TAGS,),
     FACET_TAG_PREDICTIONS: (EventType.CHANGED_TAGS, EventType.CHANGED_PICTURES),
     FACET_DESCRIPTION: (EventType.CHANGED_DESCRIPTIONS, EventType.CHANGED_PICTURES),
     FACET_SCORE: (EventType.CHANGED_PICTURES,),
@@ -378,6 +391,7 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
             FACET_ORIENTATION: picture.orientation,
             FACET_LOCATION: picture.file_path,
             FACET_TAGS: [],
+            FACET_TAG_SOURCES: {},
             FACET_TAG_PREDICTIONS: {},
             FACET_SETS: [],
             FACET_PROJECTS: [],
@@ -399,10 +413,15 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
     if not state:
         return {}
 
-    for picture_id, tag in session.exec(
-        select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(picture_scope))
+    for picture_id, tag, source in session.exec(
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(picture_scope)
+        )
     ).all():
-        state[str(int(picture_id))][FACET_TAGS].append(tag)
+        entry = state[str(int(picture_id))]
+        entry[FACET_TAGS].append(tag)
+        if source is not None:
+            entry[FACET_TAG_SOURCES][tag] = source
 
     for (
         picture_id,
@@ -1245,7 +1264,18 @@ def run_recorded_metadata_task(
 # ---------------------------------------------------------------------------
 
 
-def _apply_tags(session: Session, picture_id: int, tags) -> None:
+def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
+    """Make the picture's tag rows match the recorded tag names.
+
+    Args:
+        session: Active DB session.
+        picture_id: The picture to restore.
+        tags: The recorded tag names.
+        sources: The recorded :data:`FACET_TAG_SOURCES` value of the same side, or
+            ``None`` when the operation recorded none. A row put back takes its
+            source from it; without it the row has no source, as every row written
+            back by an operation recorded before the facet existed.
+    """
     wanted = {str(tag) for tag in tags or []}
     existing = {
         row.tag: row
@@ -1255,7 +1285,26 @@ def _apply_tags(session: Session, picture_id: int, tags) -> None:
         if tag not in wanted:
             session.delete(row)
     for tag in sorted(wanted - set(existing)):
-        session.add(Tag(picture_id=picture_id, tag=tag))
+        source = sources.get(tag) if isinstance(sources, dict) else None
+        session.add(Tag(picture_id=picture_id, tag=tag, source=source))
+
+
+def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
+    """Write the recorded source back onto each tag row the picture has.
+
+    The map holds every row that had a source, so a row missing from it gets
+    none. A row the map names but the picture no longer has is left to
+    :func:`_apply_tags`, which puts it back with the same map. Returns whether a
+    row changed.
+    """
+    wrote = False
+    for row in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
+        source = sources.get(row.tag)
+        if row.source != source:
+            row.source = source
+            session.add(row)
+            wrote = True
+    return wrote
 
 
 def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> None:
@@ -2317,8 +2366,16 @@ def apply_state_in_session(
                     session.add(picture)
                 elif facet == FACET_TAGS:
                     if value is not None:
-                        _apply_tags(session, picture_id, value)
+                        _apply_tags(
+                            session,
+                            picture_id,
+                            value,
+                            (facets or {}).get(FACET_TAG_SOURCES),
+                        )
                         wrote = True
+                elif facet == FACET_TAG_SOURCES:
+                    if isinstance(value, dict):
+                        wrote |= _apply_tag_sources(session, picture_id, value)
                 elif facet == FACET_TAG_PREDICTIONS:
                     if value is not None:
                         _apply_tag_predictions(session, picture_id, value)
@@ -2680,6 +2737,157 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
     return sorted(live - moved)
 
 
+def _keep_later_memberships(
+    session: Session, state: dict[str, dict], replaced: dict[str, dict]
+) -> dict[str, dict]:
+    """Return *state* with the tags, sets and projects added or removed since.
+
+    These facets are recorded as whole lists, but a tagger run, a caption-file
+    sync or a picture joining a stack changes them without an operation.
+    Writing the recorded list back would drop what those added, so a restore
+    reverses only the difference between the two recorded sides.
+
+    The pending-tagging sentinel is not put back once the picture has tags
+    written since: it has been tagged, or waits under a newer sentinel.
+
+    Args:
+        session: Pre-opened DB session.
+        state: The recorded side being restored.
+        replaced: The same operations' other side, which the restore takes away.
+
+    Returns:
+        A copy of *state*. A list recorded on one side only is left as it is.
+    """
+    kept = {picture_id: dict(facets or {}) for picture_id, facets in state.items()}
+    for facet, owner, item in (
+        (FACET_TAGS, Tag.picture_id, Tag.tag),
+        (FACET_SETS, PictureSetMember.picture_id, PictureSetMember.set_id),
+        (
+            FACET_PROJECTS,
+            PictureProjectMember.picture_id,
+            PictureProjectMember.project_id,
+        ),
+    ):
+        present: dict[str, set] = {
+            picture_id: set()
+            for picture_id, facets in kept.items()
+            if facets.get(facet) is not None
+            and (replaced.get(picture_id) or {}).get(facet) is not None
+        }
+        if not present:
+            continue
+        scope = scope_id_subquery(
+            session,
+            [int(picture_id) for picture_id in present],
+            name="_pixlstash_restored_list_ids",
+        )
+        for picture_id, value in session.exec(
+            select(owner, item).where(owner.in_(scope))
+        ).all():
+            present[str(int(picture_id))].add(value)
+        for picture_id, current in present.items():
+            facets = kept[picture_id]
+            wanted, left = set(facets[facet]), set(replaced[picture_id][facet])
+            added, later = wanted - left, current - left - wanted
+            if facet == FACET_TAGS and later:
+                added = {tag for tag in added if not is_tag_sentinel(tag)}
+            result = (current - (left - wanted)) | added
+            facets[facet] = sorted(result)
+    _keep_later_tag_sources(session, kept, replaced)
+    _settle_main_projects(session, state, kept)
+    return kept
+
+
+def _keep_later_tag_sources(
+    session: Session, kept: dict[str, dict], replaced: dict[str, dict]
+) -> None:
+    """Keep in *kept* the source of every tag the operations did not change.
+
+    Writing the recorded map back would take the source from a tag written
+    since, and *Retag* would then remove the person's tag as the tagger's own.
+
+    Args:
+        session: Pre-opened DB session.
+        kept: The state that will be written; changed in place.
+        replaced: The same operations' other side, which the restore takes away.
+    """
+    present: dict[str, dict[str, str]] = {
+        picture_id: {}
+        for picture_id, facets in kept.items()
+        if facets.get(FACET_TAG_SOURCES) is not None
+        and (replaced.get(picture_id) or {}).get(FACET_TAG_SOURCES) is not None
+    }
+    if not present:
+        return
+    scope = scope_id_subquery(
+        session,
+        [int(picture_id) for picture_id in present],
+        name="_pixlstash_restored_tag_source_ids",
+    )
+    for picture_id, tag, source in session.exec(
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(scope), Tag.source.is_not(None)
+        )
+    ).all():
+        present[str(int(picture_id))][tag] = source
+    for picture_id, sources in present.items():
+        wanted = kept[picture_id][FACET_TAG_SOURCES]
+        left = replaced[picture_id][FACET_TAG_SOURCES]
+        for tag in wanted.keys() | left.keys():
+            if wanted.get(tag) == left.get(tag):
+                continue
+            if tag in wanted:
+                sources[tag] = wanted[tag]
+            else:
+                sources.pop(tag, None)
+        kept[picture_id][FACET_TAG_SOURCES] = sources
+
+
+def _settle_main_projects(
+    session: Session, recorded: dict[str, dict], kept: dict[str, dict]
+) -> None:
+    """Point the main project in *kept* at one the picture ends up in.
+
+    The recorded main project may be one the picture has left since. Where the
+    projects come out as recorded, the recorded main project is kept as it is.
+
+    Args:
+        session: Pre-opened DB session.
+        recorded: The recorded side being restored.
+        kept: The state that will be written; changed in place.
+    """
+    projects: dict[str, set[int]] = {}
+    main_only: list[int] = []
+    for picture_id, facets in kept.items():
+        if facets.get(FACET_PROJECTS) is not None:
+            if set(facets[FACET_PROJECTS]) != set(recorded[picture_id][FACET_PROJECTS]):
+                projects[picture_id] = set(facets[FACET_PROJECTS])
+        elif FACET_PROJECTS not in facets and facets.get(FACET_PROJECT_ID) is not None:
+            projects[picture_id] = set()
+            main_only.append(int(picture_id))
+    if main_only:
+        scope = scope_id_subquery(
+            session, main_only, name="_pixlstash_restored_main_project_ids"
+        )
+        for picture_id, project_id in session.exec(
+            select(
+                PictureProjectMember.picture_id, PictureProjectMember.project_id
+            ).where(PictureProjectMember.picture_id.in_(scope))
+        ).all():
+            projects[str(int(picture_id))].add(int(project_id))
+    for picture_id, members in projects.items():
+        picture = session.get(Picture, int(picture_id))
+        if picture is None:
+            continue
+        main = kept[picture_id].get(FACET_PROJECT_ID, picture.project_id)
+        if main in members:
+            continue
+        # A deleted one stays: writing it reports the skip and falls back.
+        if main is not None and not _alive_ids(session, Project, {int(main)}):
+            continue
+        kept[picture_id][FACET_PROJECT_ID] = min(members, default=None)
+
+
 def _restore(
     session: Session,
     operations: list[Operation],
@@ -2753,6 +2961,11 @@ def _restore(
             # they are returned and announced like any other restore target.
             touched.update(int(pid) for pid in _loads(operation.target_ids, []))
             continue
+        state = _keep_later_memberships(
+            session,
+            state,
+            _loads(operation.after_state if to_before else operation.before_state, {}),
+        )
         touched.update(
             apply_state_in_session(
                 session,
@@ -3263,14 +3476,14 @@ def undo_state_in_session(session: Session) -> dict:
 
 def list_operations(vault: "Vault", **kwargs) -> list[dict]:
     """Vault wrapper for :func:`list_operations_in_session`."""
-    return vault.db.run_task(
+    return vault.db.run_immediate_read_task(
         lambda session: list_operations_in_session(session, **kwargs)
     )
 
 
 def undo_state(vault: "Vault") -> dict:
     """Vault wrapper for :func:`undo_state_in_session`."""
-    return vault.db.run_task(undo_state_in_session)
+    return vault.db.run_immediate_read_task(undo_state_in_session)
 
 
 def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:
