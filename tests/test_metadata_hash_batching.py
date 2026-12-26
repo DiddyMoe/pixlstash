@@ -415,6 +415,9 @@ class _HashHookStatementCounter:
       flush's own ``INSERT INTO tag`` and any ``UPDATE picture SET <other>`` are
       excluded, so what remains grows only if the hook goes back to per-picture
       work.
+
+    ``statements`` keeps a truncated copy for failure messages; ``full_statements``
+    keeps the whole SQL, for assertions on a statement's WHERE clause.
     """
 
     def __init__(self, server):
@@ -422,6 +425,7 @@ class _HashHookStatementCounter:
         self._thread_ident = None
         self.count = 0
         self.statements: list[str] = []
+        self.full_statements: list[str] = []
 
     def bind_current_thread(self) -> None:
         self._thread_ident = threading.get_ident()
@@ -437,6 +441,7 @@ class _HashHookStatementCounter:
         if is_hash_write or is_hash_read:
             self.count += 1
             self.statements.append(collapsed[:140])
+            self.full_statements.append(collapsed)
 
     def __enter__(self):
         event.listen(self._engine, "before_cursor_execute", self._on_execute)
@@ -588,3 +593,48 @@ def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
         assert response.status_code == 200, response.text
 
     assert _hash_writes_during(server, _add_to_set) == 1
+
+
+def test_a_set_member_write_checks_its_pictures_in_one_read(server):
+    """Adding to or replacing a set's members checks every id in one read.
+
+    A ``session.get`` per id is a SELECT per picture on the single writer thread
+    inside the open write transaction.
+    """
+    picture_ids = _create_pictures(server, 6)
+    gone = _create_pictures(server, 1)[0]
+
+    def _create_set_with_scrapped_picture(session):
+        session.get(Picture, gone).deleted = True
+        picture_set = PictureSet(name="member check")
+        session.add(picture_set)
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_create_set_with_scrapped_picture)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+    url = f"/picture_sets/{set_id}/members"
+    requested = [*picture_ids, gone, 987654]
+
+    def body_and_single_reads(send) -> tuple[dict, int]:
+        with _HashHookStatementCounter(server) as counter:
+            server.vault.db.run_task(lambda session: counter.bind_current_thread())
+            response = send()
+        assert response.status_code == 200, response.text
+        single_reads = sum(
+            sql.endswith("from picture where picture.id = ?")
+            for sql in counter.full_statements
+        )
+        return response.json(), single_reads
+
+    # The scrapped picture and the unknown id are skipped.
+    assert body_and_single_reads(
+        lambda: client.post(url, json={"picture_ids": requested})
+    ) == ({"status": "success", "added": 6}, 0)
+    assert body_and_single_reads(
+        lambda: client.put(url, json={"picture_ids": requested[1:]})
+    ) == ({"status": "success", "members": 5, "removed": 1}, 0)
