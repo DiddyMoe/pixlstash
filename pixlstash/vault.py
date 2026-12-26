@@ -563,6 +563,8 @@ class Vault:
             library_picture_path=self.library_picture_path,
             # The reference scan refuses a folder that leads into one of these.
             own_folders=self.own_folders,
+            # It also watches a folder whose drive was away.
+            watch_reference_folder=self.watch_reference_folder,
         )
         # A picture is held while its library folder is unreachable, judged by
         # the same folders as the purge, so a picture is held exactly when the
@@ -820,14 +822,16 @@ class Vault:
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
         self._task_runner.start()
+        # Before the planner, whose finders set watches: watchdog never starts a
+        # watch that is set while its observer is starting.
+        self._ref_folder_watcher.start()
+        if self._model_folder_watcher is not None:
+            self._model_folder_watcher.start()
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
         self._arbiter.add_listener(self._on_resource_lease)
         self._arbiter.set_suspender(self._queue_cuda_suspend)
-        self._ref_folder_watcher.start()
         self._start_existing_folder_watches()
-        if self._model_folder_watcher is not None:
-            self._model_folder_watcher.start()
         # Reconcile before the training worker starts: a trainer that survived a
         # restart is re-attached (or finalized, if it died) before the worker can
         # claim a queued job and ask the arbiter for the card. The yielder is
@@ -1362,7 +1366,9 @@ class Vault:
                 return folder
         return None
 
-    def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
+    def watch_reference_folder(
+        self, folder_id: int, folder_path: str, renew: bool = False
+    ) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
 
         Should be called after a new reference folder is created so that
@@ -1371,6 +1377,9 @@ class Vault:
         Args:
             folder_id: Primary key of the reference folder.
             folder_path: Stored (host) path of the folder.
+            renew: Drop the folder's present watch first. The system ends the
+                watch of a folder whose drive goes, but the watcher still
+                counts it.
         """
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -1381,10 +1390,12 @@ class Vault:
             return
         try:
             resolved = effective_mapper.resolve(folder_path)
+            if renew:
+                self._ref_folder_watcher.unwatch_folder(folder_id, keep_pending=True)
             self._ref_folder_watcher.watch_folder(folder_id, resolved)
         except Exception as exc:
             logger.warning(
-                "Could not start FS watch for new reference folder %d (%s): %s",
+                "Could not start FS watch for reference folder %d (%s): %s",
                 folder_id,
                 folder_path,
                 exc,
