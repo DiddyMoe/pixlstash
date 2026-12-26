@@ -172,15 +172,17 @@ class ReferenceFolderWatcher:
         with self._lock:
             return {fid for fid, watch in self._watches.items() if watch is not None}
 
-    def unwatch_folder(self, folder_id: int | None) -> None:
+    def unwatch_folder(self, folder_id: int | None, keep_pending: bool = False) -> None:
         """Stop watching the directory for *folder_id*.
 
         Args:
             folder_id: Primary key of the reference folder to stop watching.
+            keep_pending: Still report the changes seen so far. For a folder
+                that stays registered and only its watch has to go.
         """
         with self._lock:
             watch = self._watches.pop(folder_id, None)
-            timer = self._timers.pop(folder_id, None)
+            timer = None if keep_pending else self._timers.pop(folder_id, None)
             if timer:
                 timer.cancel()
         # Outside our lock, for the reason given in `watch_folder`.
