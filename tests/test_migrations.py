@@ -3144,6 +3144,7 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
 
 # 0173 clears the text score of every fixture picture that scored 0.
 _VALUES_RESET_AFTER_0156 |= {("picture", "text_score")}
+_VALUES_RESET_AFTER_0156 |= {("quality", "sharpness")}
 
 
 def test_0173_scores_text_again_only_where_it_scored_zero():
@@ -3171,7 +3172,11 @@ def test_0173_scores_text_again_only_where_it_scored_zero():
             )
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        up = run_alembic(
+            ["upgrade", "0173_rescore_text_where_it_scored_zero"],
+            db_url,
+            MIGRATIONS_DIR,
+        )
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3443,3 +3448,41 @@ def test_0175_stores_an_mpo_picture_as_the_jpeg_it_is():
                 )
             }
     assert rows == {path: expected for path, (_, expected) in cases.items()}
+
+
+def test_0175_clears_failed_quality_and_text_scores_only():
+    """A picture whose quality and text score failed (-1.0) loses both, so the
+    finders read its file again; a picture scored 0.0 keeps its scores.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in (("failed.jpg", -1.0), ("scored.jpg", 0.0)):
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, sharpness=score
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0174_add_tag_source'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, picture.text_score, quality.sharpness "
+                    "FROM picture JOIN quality ON quality.picture_id = picture.id"
+                )
+            }
+        assert rows == {"failed.jpg": (None, None), "scored.jpg": (0.0, 0.0)}
