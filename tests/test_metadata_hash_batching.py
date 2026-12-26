@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, inspect as sa_inspect, select as sa_select
 
 from pixlstash.database import (
@@ -54,6 +55,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.db_models.tag import Tag
 from pixlstash.server import Server
+from pixlstash.tasks.text_score_task import TextScoreTask
 from tests.utils import wipe_tables
 
 
@@ -413,6 +415,9 @@ class _HashHookStatementCounter:
       flush's own ``INSERT INTO tag`` and any ``UPDATE picture SET <other>`` are
       excluded, so what remains grows only if the hook goes back to per-picture
       work.
+
+    ``statements`` keeps a truncated copy for failure messages; ``full_statements``
+    keeps the whole SQL, for assertions on a statement's WHERE clause.
     """
 
     def __init__(self, server):
@@ -420,6 +425,7 @@ class _HashHookStatementCounter:
         self._thread_ident = None
         self.count = 0
         self.statements: list[str] = []
+        self.full_statements: list[str] = []
 
     def bind_current_thread(self) -> None:
         self._thread_ident = threading.get_ident()
@@ -435,6 +441,7 @@ class _HashHookStatementCounter:
         if is_hash_write or is_hash_read:
             self.count += 1
             self.statements.append(collapsed[:140])
+            self.full_statements.append(collapsed)
 
     def __enter__(self):
         event.listen(self._engine, "before_cursor_execute", self._on_execute)
@@ -535,3 +542,110 @@ def test_all_dirty_pictures_get_their_own_hash_in_one_flush(server):
         "pictures dirtied in one flush share a hash; the executemany UPDATE is "
         "not binding per-row values"
     )
+
+
+def _hash_writes_during(server, call) -> int:
+    """How many metadata-hash UPDATEs the writer thread issues while *call* runs."""
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        call()
+    return sum(
+        sql.startswith("update picture set metadata_hash") for sql in counter.statements
+    )
+
+
+def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
+    """A writer job changes a picture, then looks up the next one.
+
+    A lookup that flushed the change before it would run the hook once per
+    picture inside the write transaction, instead of once for the batch.
+    """
+    picture_ids = _create_pictures(server, 5)
+    scores = [(pid, 0.5) for pid in picture_ids]
+
+    def _score():
+        server.vault.db.run_task(TextScoreTask._persist_text_scores, scores)
+
+    assert _hash_writes_during(server, _score) == 1
+
+
+def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
+    """Adding a selection to a set looks up each picture after adding the one before."""
+    picture_ids = _create_pictures(server, 5)
+
+    def _create_set(session):
+        picture_set = PictureSet(name="hash batch")
+        session.add(picture_set)
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_create_set)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+
+    def _add_to_set():
+        response = client.post(
+            f"/picture_sets/{set_id}/members", json={"picture_ids": picture_ids}
+        )
+        assert response.status_code == 200, response.text
+
+    assert _hash_writes_during(server, _add_to_set) == 1
+
+
+def test_changing_a_person_reads_their_pictures_in_one_read(server):
+    """A person's new description clears their pictures' derived text in one read.
+
+    A ``session.get`` per picture is a SELECT per picture on the single writer
+    thread inside the open write transaction.
+    """
+    picture_ids = _create_pictures(server, 6)
+
+    def _add_person(session):
+        character = Character(name="identity-batch")
+        session.add(character)
+        session.flush()
+        for pid in picture_ids:
+            picture = session.get(Picture, pid)
+            picture.description = f"described {pid}"
+            picture.text_embedding = b"\0" * 8
+            session.add(
+                Face(
+                    picture_id=pid,
+                    bbox=[0, 0, 10, 10],
+                    character_id=character.id,
+                )
+            )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_add_person)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        response = client.patch(
+            f"/characters/{character_id}", json={"description": "changed"}
+        )
+    assert response.status_code == 200, response.text
+    single_reads = sum(
+        sql.endswith("from picture where picture.id = ?")
+        for sql in counter.full_statements
+    )
+
+    derived = server.vault.db.run_task(
+        lambda session: {
+            picture.id: (picture.description, picture.text_embedding)
+            for picture in session.execute(
+                sa_select(Picture).where(Picture.id.in_(picture_ids))
+            ).scalars()
+        }
+    )
+    assert derived == dict.fromkeys(picture_ids, (None, None))
+    assert single_reads == 0
